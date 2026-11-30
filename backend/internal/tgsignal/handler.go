@@ -56,6 +56,8 @@ type handler struct {
 	r        *router
 	// note adds an outcome line to a message on the dashboard; nil = none.
 	note func(msgKey, line string)
+	// stage adds the same note as a timeline step; nil = none.
+	stage func(msgKey string, st model.TGStage)
 
 	mu         sync.Mutex
 	seen       map[string]time.Time
@@ -110,7 +112,11 @@ func (h *handler) replyText(m inMsg) string {
 // noteOutcome adds a line to a message's outcome (review log and
 // dashboard).
 func (h *handler) noteOutcome(chat int64, msgID int, line string) {
-	line = time.Now().In(time.Local).Format("15:04:05") + " " + line
+	now := time.Now()
+	if h.stage != nil {
+		h.stage(model.TGMsgKey(chat, msgID), model.TGStage{Event: "NOTE", TS: now, Detail: line})
+	}
+	line = now.In(time.Local).Format("15:04:05") + " " + line
 	if h.journal != nil {
 		if err := h.journal.AddOutcome(chat, msgID, line); err != nil {
 			log.Printf("[tgsignal] journal outcome: %v", err)
@@ -132,7 +138,8 @@ func (h *handler) show(e Entry, english string, d decision) {
 	h.sink(model.TGMessageView{
 		ChatID: e.ChatID, MsgID: e.MsgID, ReplyTo: e.ReplyTo, Edited: e.Edited, SentAt: e.SentAt,
 		Text: e.Text, English: english, Verdict: e.Verdict, Reason: e.Reason, Summary: d.summary(),
-		ReceivedAt: e.ReceivedAt, ReadMS: e.ReadMS,
+		ReceivedAt: e.ReceivedAt, ReadMS: e.ReadMS, RecvLagMS: recvLagMS(e.SentAt, e.ReceivedAt),
+		CallMsgID: d.callMsgID,
 	})
 }
 

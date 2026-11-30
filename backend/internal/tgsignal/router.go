@@ -751,9 +751,10 @@ func (r *router) publishCall(it *item, c model.TGSignal, verified bool) (*tradeC
 		return nil, 0, err
 	}
 	tc, ver := h.ctxs.open(c, verified, it.now)
-	log.Printf("[tgsignal] 📨 call %s (%s%s): BUY %s %d%s above %d SL %d (their targets %v) — sent→recv %dms, read %dms",
+	lo, hi := model.TGRecvLagRange(recvLagMS(m.Sent, it.now))
+	log.Printf("[tgsignal] 📨 call %s (%s%s): BUY %s %d%s above %d SL %d (their targets %v) — sent→recv %d–%dms (clock-corrected), read %dms",
 		c.Key(), c.Source, editTag(m.Edited), c.Underlying, c.Strike, c.OptionType, c.TriggerPaise, c.SLPaise, c.Targets,
-		it.now.Sub(m.Sent).Milliseconds(), c.ReadMS)
+		lo, hi, c.ReadMS)
 	return tc, ver, nil
 }
 

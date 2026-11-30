@@ -1,0 +1,62 @@
+import { describe as group, expect, it } from 'vitest';
+import { contract, describe, duration, hint, rupees, stepName } from './humanize';
+
+group('helpers', () => {
+    it('formats money, contracts and durations', () => {
+        expect(rupees(10500)).toBe('₹105.00');
+        expect(rupees(123456)).toBe('₹1,234.56');
+        expect(contract('NIFTY01DEC2625800PE')).toBe('NIFTY 25800 PE (1 Dec)');
+        expect(contract('SENSEX26N0564600CE')).toBe('SENSEX26N0564600CE');
+        expect(duration('1h30m0s')).toBe('1 h 30 min');
+        expect(duration('90m')).toBe('90 min');
+        expect(stepName('FIRST_TICK')).toBe('First price');
+        expect(stepName('SOMETHING_NEW')).toBe('something new');
+        expect(hint('FIRST_TICK')).toContain('snapshot');
+        expect(hint('ARMED')).toBe('');
+    });
+});
+
+group('describe', () => {
+    it('reads the events of the screenshot call', () => {
+        expect(describe('ARMED', 'NIFTY01DEC2625800PE above 10500 SL 10300 (REGEX_FIRST), waits 90m')).toBe(
+            'Watching NIFTY 25800 PE (1 Dec). Buy when the price goes above ₹105.00; stop loss ₹103.00. Waits up to 90 min. Read by: fast pattern read, LLM checks after.');
+        expect(describe('FIRST_TICK', 'premium=10635 feed lag 1088ms')).toBe('First live price after the call: ₹106.35. First price age 1.09 s.');
+        expect(describe('FIRST_TICK', 'premium=9445')).toBe('First live price after the call: ₹94.45.');
+        expect(describe('DROPPED', 'premium 10285 hit stop 10300 before entry 10500')).toBe(
+            'Not bought: the price fell to ₹102.85, below the stop loss ₹103.00, before it reached the entry ₹105.00.');
+        expect(describe('DROPPED', 'expired: no entry 10500 within 1h30m0s')).toBe('Not bought: the price did not reach the entry ₹105.00 within 1 h 30 min.');
+    });
+
+    it('reads entries and exits', () => {
+        expect(describe('ENTERED', 'NIFTY01DEC2625800PE premium=10520 sl=10300 target=13200 targets=[12000 13200] lots=3')).toBe(
+            'Buy 3 lots of NIFTY 25800 PE (1 Dec) at ₹105.20. Stop loss ₹103.00, targets ₹120.00, ₹132.00.');
+        expect(describe('FILLED', 'paper NIFTY01DEC2625800PE fill=10530 qty=225 (signal premium 10520)')).toBe(
+            'Paper order filled: 225 qty of NIFTY 25800 PE (1 Dec) at ₹105.30 (signal price ₹105.20).');
+        expect(describe('PARTIAL_EXIT', 'TG T1 premium=12010 t1=12000 entry=10520: sell 2 of 3 lots, rest to 13200')).toBe(
+            'First target ₹120.00 reached (price ₹120.10, bought at ₹105.20). Selling 2 of 3 lots; the rest aims for ₹132.00.');
+        expect(describe('EXIT', 'TG SL premium=10290 sl=10300 entry=10520')).toBe(
+            'Stop loss hit: the price fell to ₹102.90, at or below the stop ₹103.00 (bought at ₹105.20).');
+        expect(describe('EXIT', 'TG TARGET premium=13210 target=13200 entry=10520')).toBe(
+            'Sold at target: the price ₹132.10 reached the target ₹132.00 (bought at ₹105.20).');
+        expect(describe('SL_RAISED', 'T1 hit → stop 10520 (was 10300)')).toBe('Stop loss moved from ₹103.00 to ₹105.20 (T1 hit).');
+    });
+
+    it('keeps unknown text as it is', () => {
+        expect(describe('REFUSED', 'daily loss limit reached')).toBe('daily loss limit reached');
+        expect(describe('ARMED', 'something else')).toBe('something else');
+    });
+});
+
+group('wait for Active', () => {
+    it('reads the waiting call, the stop touch, Active and the expiry', () => {
+        expect(describe('ARMED', 'NIFTY01DEC2625800PE above 10500 SL 10300 (REGEX_FIRST), waits 90m for Active')).toBe(
+            'Waiting for the caller to confirm (Active) on NIFTY 25800 PE (1 Dec): entry ₹105.00, stop loss ₹103.00. Waits up to 90 min, then drops. Read by: fast pattern read, LLM checks after.');
+        expect(describe('AT_STOP_WAITING', 'premium 10285 at stop 10300, still waiting for Active')).toBe(
+            'Price ₹102.85 touched the stop loss ₹103.00. Still waiting for the caller; not cancelled.');
+        expect(describe('ACTIVE', 'caller 1:50 premium=11800 limit=11000')).toContain('already above the buy limit ₹110.00');
+        expect(describe('ACTIVE', 'caller 1:50 premium=10600 limit=11000')).toBe('Caller confirmed. Live price ₹106.00. Buy order up to ₹110.00 (entry + cap).');
+        expect(describe('DROPPED', 'expired: no Active from the caller within 1h30m0s (entry 10500)')).toBe(
+            'Dropped: the caller did not confirm (Active) within 1 h 30 min. Entry was ₹105.00.');
+        expect(stepName('AT_STOP_WAITING')).toBe('Price at stop');
+    });
+});

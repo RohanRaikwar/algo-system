@@ -1,126 +1,36 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Bot, CheckCircle, MessageSquare, RefreshCw, Send, XCircle } from 'lucide-react';
-import { fetchTelegram, type TelegramMessage, type TelegramView } from '../../services/api';
+import { useNavigate, useParams } from 'react-router-dom';
+import { Bot, ChevronDown, MessageSquare, RefreshCw, Send, XCircle } from 'lucide-react';
+import { fetchTelegram, type TelegramView } from '../../services/api';
 import { cn } from '@/lib/utils';
-import { Badge, type BadgeTone } from '@/components/ui/badge';
+import { Badge } from '@/components/ui/badge';
 import { Card } from '@/components/ui/card';
 import { Empty } from '@/components/ui/empty';
 import { Spinner } from '@/components/ui/spinner';
-import { Switch } from '@/components/ui/switch';
-import { errorText, footerNote, summaryGrid, summaryLabel, summaryValue } from '../signals/classes';
-import { timelineParts } from './timeline';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
+import { PHONE_PORTRAIT_QUERY, useMediaQuery } from '../../hooks/useMediaQuery';
+import { errorText, footerNote, summaryGrid } from '../signals/classes';
+import { GroupList } from './GroupList';
+import { GroupScreen } from './GroupScreen';
+import { buildGroups, buildTrades } from './groups';
+import { Field, StatePill, VERDICT, ago, has, queueSize, queueText, time } from './shared';
 
 const POLL_MS = 10_000;
 
-/** Verdict → badge tone and a plain-words label. */
-const VERDICT: Record<string, { tone: BadgeTone; label: string }> = {
-    SENT: { tone: 'profit', label: 'Call taken' },
-    FOLLOW_UP: { tone: 'accent', label: 'Follow-up' },
-    DISAGREE: { tone: 'loss', label: 'Readers disagree' },
-    REFUSED: { tone: 'warn', label: 'Refused' },
-    ERROR: { tone: 'loss', label: 'Error' },
-    NOISE: { tone: 'muted', label: 'Noise' },
-    SKIPPED: { tone: 'muted', label: 'Skipped' },
-    CONTEXT: { tone: 'muted', label: 'In trade context' },
-    LLM_STALE: { tone: 'warn', label: 'LLM too slow' },
-    AUDIT_DISAGREE: { tone: 'warn', label: 'Fast exit: LLM disagrees' },
-    OLD: { tone: 'muted', label: 'Too old' },
-};
-
-function queueSize(q?: Record<string, number>): number {
-    return q ? Object.values(q).reduce((a, b) => a + b, 0) : 0;
-}
-
-/** "2 waiting (exit 1, noise 1) · 1 running" */
-function queueText(q?: Record<string, number>, running?: number): string {
-    const n = queueSize(q);
-    const parts = q ? Object.entries(q).map(([k, v]) => `${k} ${v}`).join(', ') : '';
-    const run = running ? ` · ${running} running` : '';
-    return n ? `${n} waiting (${parts})${run}` : `empty${run}`;
-}
-
-/** Verdicts hidden by "Only trade messages". */
-const QUIET = new Set(['NOISE', 'SKIPPED', 'OLD', 'CONTEXT']);
-
-/** A real timestamp (Go sends year 1 for "never"). */
-function has(ts?: string): boolean {
-    if (!ts) return false;
-    const d = new Date(ts);
-    return !Number.isNaN(d.getTime()) && d.getFullYear() >= 2000;
-}
-
-function time(ts?: string): string {
-    if (!ts) return '—';
-    const d = new Date(ts);
-    if (Number.isNaN(d.getTime()) || d.getFullYear() < 2000) return '—';
-    return d.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false, timeZone: 'Asia/Kolkata' });
-}
-
-function ago(ts?: string): string {
-    if (!ts) return 'never';
-    const s = Math.round((Date.now() - new Date(ts).getTime()) / 1000);
-    if (Number.isNaN(s) || s < 0 || s > 86400 * 30) return 'never';
-    if (s < 60) return `${s}s ago`;
-    if (s < 3600) return `${Math.floor(s / 60)}m ago`;
-    return `${Math.floor(s / 3600)}h ago`;
-}
-
-function StatePill({ ok, okText, badText }: { ok: boolean; okText: string; badText: string }) {
-    return (
-        <Badge tone={ok ? 'profit' : 'loss'}>
-            {ok ? <CheckCircle size={13} /> : <XCircle size={13} />} {ok ? okText : badText}
-        </Badge>
-    );
-}
-
-function Field({ label, value, tone }: { label: string; value: string; tone?: string }) {
-    return (
-        <Card variant="summary-surface">
-            <div className={summaryLabel}>{label}</div>
-            <div className={summaryValue(tone, true)} title={value}>{value}</div>
-        </Card>
-    );
-}
-
-function MessageRow({ m }: { m: TelegramMessage }) {
-    const v = VERDICT[m.verdict] ?? { tone: 'muted' as BadgeTone, label: m.verdict };
-    const steps = timelineParts(m);
-    return (
-        <Card className="p-[12px] flex flex-col gap-[6px]">
-            <div className="flex items-center gap-[8px] flex-wrap text-[0.8rem] text-sg-muted">
-                <span className="tabular-nums">{time(m.sent_at)}</span>
-                <span className="text-sg-faint">#{m.msg_id}</span>
-                {m.reply_to ? <span className="text-sg-faint">↩ reply to #{m.reply_to}</span> : null}
-                {m.edited ? <Badge variant="kind">edited</Badge> : null}
-                <Badge tone={v.tone} className="ml-auto">{v.label}</Badge>
-            </div>
-            <div className="whitespace-pre-line text-[0.86rem] line-clamp-6">{m.text}</div>
-            {m.english && (
-                <div className="text-[0.84rem] text-sg-muted">
-                    <span className="font-semibold text-sg-text">English: </span>{m.english}
-                </div>
-            )}
-            {m.summary && <div className="font-mono text-[0.82rem] text-sg-accent">{m.summary}</div>}
-            {m.reason && <div className="text-[0.78rem] text-sg-faint">{m.reason}</div>}
-            {steps.length > 0 && (
-                <div className="text-[0.78rem] text-sg-muted tabular-nums" title="Time since the message was received">
-                    <span className="font-semibold text-sg-text">Latency: </span>{steps.join(' · ')}
-                </div>
-            )}
-            {m.outcome && (
-                <div className="text-[0.8rem] py-[6px] px-[10px] rounded-ctrl bg-sg-raised">
-                    <span className="font-semibold">Trade: </span>{m.outcome}
-                </div>
-            )}
-        </Card>
-    );
-}
-
+/**
+ * Telegram tab: the followed groups like a messaging app's chat list. A
+ * group opens its trades (/telegram/:chatId), each with its call, linked
+ * context messages, LLM reading and events.
+ */
 export function TelegramPanel() {
     const [view, setView] = useState<TelegramView | null>(null);
     const [loading, setLoading] = useState(true);
     const [failed, setFailed] = useState(false);
-    const [onlyTrade, setOnlyTrade] = useState(true);
+    const [statusOpen, setStatusOpen] = useState(false);
+    const isPhone = useMediaQuery(PHONE_PORTRAIT_QUERY);
+    const navigate = useNavigate();
+    const { chatId } = useParams();
+    const selected = chatId ? Number(chatId) : undefined;
 
     useEffect(() => {
         let alive = true;
@@ -139,10 +49,13 @@ export function TelegramPanel() {
         };
     }, []);
 
-    const messages = useMemo(
-        () => (view?.messages ?? []).filter(m => !onlyTrade || !QUIET.has(m.verdict)),
-        [view, onlyTrade],
-    );
+    const all = useMemo(() => view?.messages ?? [], [view]);
+    const chats = useMemo(() => view?.status?.telegram.chats ?? [], [view]);
+    const titles = view?.status?.telegram.chat_titles;
+    const groups = useMemo(() => buildGroups(all, chats, titles), [all, chats, titles]);
+    const group = selected !== undefined ? groups.find(g => g.id === selected) : undefined;
+    const groupMsgs = useMemo(() => (selected === undefined ? [] : all.filter(m => m.chat_id === selected)), [all, selected]);
+    const trades = useMemo(() => (selected === undefined ? [] : buildTrades(groupMsgs, selected)), [groupMsgs, selected]);
 
     if (loading) {
         return (
@@ -166,8 +79,12 @@ export function TelegramPanel() {
     const llm = st?.llm;
     const running = !!view?.running;
 
-    return (
-        <div className="flex flex-col gap-[12px]">
+    const tgOk = running && !!tg?.connected;
+    const llmOk = !!llm?.ok || !has(llm?.last_read_at);
+    const waiting = queueSize(llm?.queue);
+
+    const statusCards = (
+        <>
             <div className="grid grid-cols-[repeat(2,minmax(0,1fr))] gap-[12px] lte-900:grid-cols-[minmax(0,1fr)]">
                 {/* Telegram session */}
                 <Card className="p-[14px] flex flex-col gap-[10px]">
@@ -179,7 +96,7 @@ export function TelegramPanel() {
                     {tg?.last_error && <div className="text-sg-loss text-[0.82rem]">{tg.last_error}</div>}
                     <div className={summaryGrid}>
                         <Field label="Logged in as" value={tg?.user || '—'} />
-                        <Field label="Groups followed" value={tg?.chats?.join(', ') || '—'} />
+                        <Field label="Groups followed" value={groups.length ? groups.map(g => g.title).join(', ') : '—'} />
                         <Field label="Connected since" value={time(tg?.since)} />
                         <Field label="Last message" value={ago(tg?.last_message_at)} />
                     </div>
@@ -207,33 +124,76 @@ export function TelegramPanel() {
                 </Card>
             </div>
 
-            {/* Today's verdict counts */}
-            {st && Object.keys(st.verdicts).length > 0 && (
-                <div className="flex flex-wrap gap-[6px]">
-                    {Object.entries(st.verdicts).sort((a, b) => b[1] - a[1]).map(([k, n]) => (
-                        <Badge key={k} tone={(VERDICT[k]?.tone ?? 'muted')}>{VERDICT[k]?.label ?? k}: {n}</Badge>
-                    ))}
-                </div>
-            )}
+        </>
+    );
 
-            {/* Messages */}
-            <div className="flex items-center justify-between gap-[10px]">
-                <div className="flex items-center gap-[8px] font-semibold"><MessageSquare size={16} className="text-sg-muted" /> Messages read</div>
-                <label className="flex items-center gap-[8px] text-[0.84rem] text-sg-muted cursor-pointer">
-                    <Switch checked={onlyTrade} onCheckedChange={setOnlyTrade} aria-label="Only trade messages" />
-                    Only trade messages
-                </label>
+    const verdictChips = st && Object.keys(st.verdicts).length > 0
+        ? Object.entries(st.verdicts).sort((a, b) => b[1] - a[1]).map(([k, n]) => (
+            <Badge key={k} tone={(VERDICT[k]?.tone ?? 'muted')} className="shrink-0">{VERDICT[k]?.label ?? k}: {n}</Badge>
+        ))
+        : null;
+
+    const openGroup = (id: number) => navigate(`/telegram/${id}`);
+    const back = () => navigate('/telegram');
+
+    const screen = group ? (
+        <GroupScreen key={group.id} group={group} trades={trades} messages={groupMsgs} phone={isPhone} onBack={isPhone ? back : undefined} />
+    ) : selected !== undefined ? (
+        <Empty>
+            <MessageSquare size={36} strokeWidth={1.5} />
+            <p>Group {selected} is not followed.</p>
+        </Empty>
+    ) : null;
+
+    if (isPhone) {
+        if (screen) return screen;
+        return (
+            <div className="flex flex-col gap-[8px]">
+                {/* Status strip; tap for the full cards and today's counts. */}
+                <Collapsible open={statusOpen} onOpenChange={setStatusOpen}>
+                    <CollapsibleTrigger className="w-full flex items-center gap-[6px] h-[36px] px-[10px] rounded-ctrl bg-sg-surface border border-sg-line-soft text-[0.78rem] text-sg-muted">
+                        <span className={cn('inline-flex items-center gap-[4px] font-semibold', tgOk ? 'text-sg-profit' : 'text-sg-loss')}>
+                            <Send size={13} /> {tgOk ? 'Live' : running ? 'Down' : 'Off'}
+                        </span>
+                        <span className="text-sg-faint">·</span>
+                        <span className={cn('inline-flex items-center gap-[4px] font-semibold', !llm?.enabled ? 'text-sg-muted' : llmOk ? 'text-sg-profit' : 'text-sg-loss')}>
+                            <Bot size={13} /> {!llm?.enabled ? 'Regex' : llmOk ? 'LLM' : 'LLM failing'}
+                        </span>
+                        {waiting > 0 && <span className={cn('tabular-nums', waiting > 5 && 'text-sg-warn')}>· {waiting} queued</span>}
+                        <span className="ml-auto tabular-nums text-sg-faint">{ago(st?.updated_at)}</span>
+                        <ChevronDown size={16} className={cn('[transition:transform_0.15s]', statusOpen && 'rotate-180')} />
+                    </CollapsibleTrigger>
+                    <CollapsibleContent className="mt-[8px] flex flex-col gap-[8px]">
+                        {statusCards}
+                        {verdictChips && <div className="flex flex-wrap gap-[6px]">{verdictChips}</div>}
+                    </CollapsibleContent>
+                </Collapsible>
+
+                <div className="text-[0.74rem] font-semibold uppercase tracking-[0.04em] text-sg-faint mt-[4px]">Groups</div>
+                <GroupList groups={groups} onOpen={openGroup} />
             </div>
-            {messages.length === 0 ? (
-                <Empty>
-                    <MessageSquare size={40} strokeWidth={1.5} />
-                    <p>{onlyTrade ? 'No calls or follow-ups yet.' : 'No messages read yet.'}</p>
-                </Empty>
-            ) : (
-                <div className={cn('flex flex-col gap-[8px]')}>
-                    {messages.map(m => <MessageRow key={`${m.msg_id}-${m.sent_at}-${m.edited ? 'e' : ''}`} m={m} />)}
+        );
+    }
+
+    return (
+        <div className="flex flex-col gap-[12px]">
+            {statusCards}
+            {verdictChips && <div className="flex flex-wrap gap-[6px]">{verdictChips}</div>}
+
+            <div className="grid grid-cols-[340px_minmax(0,1fr)] gap-[12px] items-start lte-900:grid-cols-[minmax(0,1fr)]">
+                <div className="flex flex-col gap-[6px] sticky top-[12px]">
+                    <div className="text-[0.74rem] font-semibold uppercase tracking-[0.04em] text-sg-faint">Groups</div>
+                    <GroupList groups={groups} selected={selected} onOpen={openGroup} />
                 </div>
-            )}
+                <div className="min-w-0">
+                    {screen ?? (
+                        <Empty>
+                            <MessageSquare size={40} strokeWidth={1.5} />
+                            <p>Pick a group to see its trades.</p>
+                        </Empty>
+                    )}
+                </div>
+            </div>
             <div className={footerNote}><RefreshCw size={14} /> Refreshes every 10s · status {ago(st?.updated_at)}</div>
         </div>
     );

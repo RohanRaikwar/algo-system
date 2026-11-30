@@ -45,6 +45,10 @@ func TestArmTGSignal(t *testing.T) {
 	if len(*subs) != 1 || (*subs)[0] != "CE24500" {
 		t.Fatalf("subscribed %v", *subs)
 	}
+	// Outcomes of the call name its contract (dashboard live price).
+	if o := svc.tgOutcome(tgCall(now).Key(), "ARMED", "", now); o.Exchange != "NFO" || o.Token != "CE24500" {
+		t.Fatalf("outcome contract %s:%s", o.Exchange, o.Token)
+	}
 
 	// The armed call buys on the contract's premium crossing the trigger.
 	sig := svc.tgByName(strategy.TelegramSignalName).OnTick(model.Tick{Exchange: "NFO", Token: "CE24500", Price: 12050, EventTS: now.Add(time.Minute)})

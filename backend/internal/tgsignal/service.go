@@ -8,7 +8,9 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+	"trading-systemv1/internal/clockcheck"
 
 	"github.com/go-redis/redis/v8"
 	"github.com/gotd/td/session"
@@ -28,6 +30,9 @@ type Service struct {
 	journal *Journal
 	status  *statusTracker
 	h       *handler
+	// stageMu serializes addStage's read-modify-write (outcomeLoop and
+	// the handler's notes both append).
+	stageMu sync.Mutex
 	// seenBy notes whether push or poll brought each message first.
 	seenBy deliveries
 }
@@ -66,6 +71,7 @@ func New(cfg Config) (*Service, error) {
 	svc.h = newHandler(cfg, reader, journal, svc.publishCall, svc.publishFollowUp)
 	svc.h.status, svc.h.sink = svc.status, svc.showMessage
 	svc.h.note = func(key, line string) { svc.addOutcome(context.Background(), key, line) }
+	svc.h.stage = func(key string, st model.TGStage) { svc.addStage(context.Background(), key, st) }
 	svc.status.sched = svc.h.sched
 	if cfg.LLM {
 		for _, e := range cfg.LLMExtra {
@@ -109,12 +115,20 @@ func New(cfg Config) (*Service, error) {
 }
 
 func (svc *Service) publishCall(sig model.TGSignal) error {
+	sig.RecvLagMS = recvLagMS(sig.SentAt, sig.ReceivedAt)
 	return svc.publishJSON(model.TGSignalChannel, sig)
 }
 
 func (svc *Service) publishFollowUp(f model.TGFollowUp) error {
 	f.PublishedAt = time.Now()
+	f.RecvLagMS = recvLagMS(f.SentAt, f.ReceivedAt)
 	return svc.publishJSON(model.TGFollowUpChannel, f)
+}
+
+// recvLagMS is model.TGRecvLagMS with this host's last measured clock
+// offset (clockcheck.Loop runs in cmd/tgsignal).
+func recvLagMS(sent, recv time.Time) int64 {
+	return model.TGRecvLagMS(sent, recv, clockcheck.Offset())
 }
 
 func (svc *Service) publishJSON(channel string, v any) error {
@@ -263,9 +277,7 @@ func (svc *Service) outcomeLoop(ctx context.Context) {
 				log.Printf("[tgsignal] journal outcome: %v", err)
 			}
 			svc.addOutcome(ctx, o.CallKey, line)
-			if o.MS > 0 {
-				svc.addStage(ctx, o.CallKey, model.TGStage{Event: o.Event, MS: o.MS})
-			}
+			svc.addStage(ctx, o.CallKey, model.TGStage{Event: o.Event, MS: o.MS, TS: o.TS, Detail: o.Detail, Exchange: o.Exchange, Token: o.Token})
 		}
 		_ = sub.Close()
 		select {
@@ -361,9 +373,11 @@ func (svc *Service) addOutcome(ctx context.Context, callKey, line string) {
 	}
 }
 
-// addStage appends a step to the call's timeline (kept two days). Only
-// outcomeLoop writes it, so the read-modify-write does not race.
+// addStage appends a step to the call's timeline (kept two days).
+// outcomeLoop and the handler's notes write it, under stageMu.
 func (svc *Service) addStage(ctx context.Context, callKey string, st model.TGStage) {
+	svc.stageMu.Lock()
+	defer svc.stageMu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	var stages []model.TGStage

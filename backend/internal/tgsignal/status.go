@@ -1,6 +1,7 @@
 package tgsignal
 
 import (
+	"strconv"
 	"sync"
 	"time"
 
@@ -34,6 +35,18 @@ func (t *statusTracker) rollDay(now time.Time) {
 		t.day = d
 		t.st.Verdicts = map[string]int{}
 		t.st.LLM.ReadsToday, t.st.LLM.ErrorsToday, t.st.LLM.TokensToday, t.st.LLM.AvgTokens = 0, 0, 0, 0
+	}
+}
+
+// setTitles stores the followed chats' names (from the dialog scan).
+func (t *statusTracker) setTitles(titles map[int64]string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.st.Telegram.ChatTitles == nil {
+		t.st.Telegram.ChatTitles = map[string]string{}
+	}
+	for id, title := range titles {
+		t.st.Telegram.ChatTitles[strconv.FormatInt(id, 10)] = title
 	}
 }
 
@@ -94,6 +107,12 @@ func (t *statusTracker) snapshot(now time.Time) model.TGStatus {
 		s.LLM.Providers = q.Providers
 	}
 	s.Telegram.Chats = append([]int64(nil), t.st.Telegram.Chats...)
+	if len(t.st.Telegram.ChatTitles) > 0 {
+		s.Telegram.ChatTitles = make(map[string]string, len(t.st.Telegram.ChatTitles))
+		for k, v := range t.st.Telegram.ChatTitles {
+			s.Telegram.ChatTitles[k] = v
+		}
+	}
 	s.Verdicts = make(map[string]int, len(t.st.Verdicts))
 	for k, v := range t.st.Verdicts {
 		s.Verdicts[k] = v

@@ -1,0 +1,106 @@
+import { describe, expect, it } from 'vitest';
+import type { TelegramMessage } from '../../services/api';
+import { buildGroups, buildTrades, linkedCall, llmStatus, tradeStatus, tradeTimeline } from './groups';
+import type { TradeEvent } from './timeline';
+
+const at = (hms: string) => `2026-11-30T${hms}Z`;
+const m = (over: Partial<TelegramMessage>): TelegramMessage => ({
+    chat_id: 42, msg_id: 1, sent_at: at('04:53:22'), text: 'x', verdict: 'NOISE', ...over,
+});
+const ev = (event: string, detail = ''): TradeEvent => ({ time: '', event, ms: 0, detail });
+
+describe('tradeStatus', () => {
+    it('follows the events', () => {
+        expect(tradeStatus([ev('ARMED'), ev('FIRST_TICK')]).label).toBe('Waiting for entry');
+        expect(tradeStatus([ev('ARMED'), ev('ENTERED'), ev('FILLED')])).toEqual({ label: 'In trade', tone: 'profit', open: true });
+        expect(tradeStatus([ev('ARMED'), ev('FILLED'), ev('PARTIAL_EXIT', 'TG T1 premium=120: sell 2 of 3 lots')]).label).toBe('Partly sold');
+        expect(tradeStatus([ev('FILLED'), ev('PARTIAL_EXIT'), ev('EXIT', 'TG TARGET premium=132 target=132 entry=105')]).label).toBe('Closed at target');
+        expect(tradeStatus([ev('FILLED'), ev('EXIT', 'TG SL premium=100 sl=103 entry=105')]).label).toBe('Stopped out');
+        expect(tradeStatus([ev('FILLED'), ev('EXIT', 'dashboard exit')])).toEqual({ label: 'Closed', tone: 'warn', open: false });
+        expect(tradeStatus([ev('ARMED'), ev('DROPPED')]).label).toBe('Dropped');
+        expect(tradeStatus([ev('REFUSED')]).label).toBe('Refused');
+    });
+
+    it('a re-arm after a drop waits again; a later FIRST_TICK does not undo an entry', () => {
+        expect(tradeStatus([ev('ARMED'), ev('DROPPED'), ev('ARMED')]).label).toBe('Waiting for entry');
+        expect(tradeStatus([ev('ARMED'), ev('ENTERED'), ev('FIRST_TICK')]).label).toBe('In trade');
+    });
+
+    it('uses the verdict when there is no event', () => {
+        expect(tradeStatus([], 'DISAGREE').label).toBe('Not taken: readers disagree');
+        expect(tradeStatus([], 'SENT').open).toBe(true);
+    });
+});
+
+describe('llmStatus', () => {
+    it('reads verdict, reason and English', () => {
+        expect(llmStatus(m({ verdict: 'SENT', reason: 'armed on regex, regex + LLM agree: buy call' })).label).toBe('LLM agreed');
+        expect(llmStatus(m({ verdict: 'FOLLOW_UP', reason: 'exit (local, LLM audits)' })).label).toBe('LLM checking');
+        expect(llmStatus(m({ verdict: 'LLM_STALE' })).label).toBe('LLM too slow');
+        expect(llmStatus(m({ verdict: 'CONTEXT', english: 'wait for it' })).label).toBe('LLM read');
+        expect(llmStatus(m({ verdict: 'NOISE' })).label).toBe('Not sent to LLM');
+        expect(llmStatus(m({ verdict: 'CONTEXT' })).label).toBe('Regex only');
+    });
+});
+
+describe('linkedCall', () => {
+    const calls = new Set([10]);
+    it('prefers the field, then the summary, then a reply to a call', () => {
+        expect(linkedCall(m({ call_msg_id: 10 }), calls)).toBe(10);
+        expect(linkedCall(m({ summary: 'call 10: EXIT' }), calls)).toBe(10);
+        expect(linkedCall(m({ reply_to: 10 }), calls)).toBe(10);
+        expect(linkedCall(m({ reply_to: 99 }), calls)).toBe(0);
+    });
+});
+
+describe('buildTrades', () => {
+    const msgs: TelegramMessage[] = [
+        // newest first, as the API sends them
+        m({ msg_id: 12, verdict: 'CONTEXT', call_msg_id: 10, received_at: at('05:01:00') }),
+        m({ msg_id: 10, verdict: 'SENT', edited: true, received_at: at('05:00:07'), timeline: [{ event: 'ARMED', ms: 6, ts: at('05:00:07.006') }] }),
+        m({ msg_id: 11, verdict: 'FOLLOW_UP', summary: 'call 10: ACTIVATE', received_at: at('04:55:00') }),
+        m({ msg_id: 10, verdict: 'SENT', received_at: at('04:53:22'), timeline: [{ event: 'ARMED', ms: 6, ts: at('05:00:07.006') }] }),
+        m({ msg_id: 9, verdict: 'NOISE' }),
+        m({ chat_id: 7, msg_id: 10, verdict: 'SENT' }),
+    ];
+
+    it('groups versions and linked messages per call, one chat only', () => {
+        const ts = buildTrades(msgs, 42);
+        expect(ts).toHaveLength(1);
+        expect(ts[0].versions.map(v => !!v.edited)).toEqual([false, true]);
+        expect(ts[0].context.map(c => c.msg_id)).toEqual([11, 12]);
+        expect(ts[0].status.label).toBe('Waiting for entry');
+    });
+
+    it('lists followed groups with titles, trades and open counts', () => {
+        const gs = buildGroups(msgs, [42, 7], { '42': 'TCI Calls' }, Date.parse(at('06:00:00')));
+        expect(gs.map(g => [g.title, g.tradesToday, g.openTrades])).toEqual([['TCI Calls', 1, 1], ['Group 2', 1, 1]]);
+    });
+});
+
+describe('tradeTimeline', () => {
+    it('puts call and edit rows among the events by time', () => {
+        const t = buildTrades([
+            m({ msg_id: 10, verdict: 'SENT', edited: true, summary: 'BUY v2', received_at: at('05:00:07'), outcome: '10:23:24 ARMED +4ms: a | 10:30:07 ARMED +6ms: b' }),
+            m({ msg_id: 10, verdict: 'SENT', summary: 'BUY v1', received_at: at('04:53:22'), outcome: '10:23:24 ARMED +4ms: a | 10:30:07 ARMED +6ms: b' }),
+        ], 42)[0];
+        expect(tradeTimeline(t).map(e => `${e.event}:${e.detail}`)).toEqual(['CALL:BUY v1', 'ARMED:a', 'EDIT:BUY v2', 'ARMED:b']);
+    });
+});
+
+describe('wait for Active status', () => {
+    it('waits for the caller through a stop touch, then confirms', () => {
+        const armed = ev('ARMED', 'NIFTY01DEC2625800PE above 10500 SL 10300 (REGEX_FIRST), waits 90m for Active');
+        expect(tradeStatus([armed, ev('FIRST_TICK'), ev('AT_STOP_WAITING')]).label).toBe('Waiting for caller');
+        expect(tradeStatus([armed, ev('ACTIVE')]).label).toBe('Confirmed, buying');
+        expect(tradeStatus([armed, ev('ACTIVE'), ev('ENTERED')]).label).toBe('In trade');
+    });
+
+    it('picks the contract token and levels from the events', () => {
+        const t = buildTrades([m({
+            msg_id: 10, verdict: 'SENT', received_at: at('04:53:22'),
+            timeline: [{ event: 'ARMED', ms: 4, ts: at('04:53:24.004'), detail: 'X above 10500 SL 10300 (REGEX_FIRST), waits 90m for Active', exchange: 'NFO', token: '45001' }],
+        })], 42)[0];
+        expect([t.token, t.exchange, t.levels]).toEqual(['45001', 'NFO', { entry: 10500, stop: 10300 }]);
+    });
+});

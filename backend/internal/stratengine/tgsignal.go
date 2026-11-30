@@ -37,11 +37,11 @@ func (svc *Service) tgSignalLoop(ctx context.Context) {
 			return
 		}
 		now := time.Now()
-		svc.observeTGStages(call.SentAt, call.ReceivedAt, call.PublishedAt, now)
+		svc.observeTGStages(call.SentAt, call.ReceivedAt, call.PublishedAt, now, call.RecvLagMS)
 		svc.tgRecv.put(call.Key(), call.ReceivedAt, now)
 		if !call.ReceivedAt.IsZero() {
-			log.Printf("[stratengine] ⏱ telegram call %s: sent→recv %dms, read %dms, published→here %dms",
-				call.Key(), call.ReceivedAt.Sub(call.SentAt).Milliseconds(), call.ReadMS, now.Sub(call.PublishedAt).Milliseconds())
+			log.Printf("[stratengine] ⏱ telegram call %s: sent→recv %s, read %dms, published→here %dms",
+				call.Key(), recvLagText(call.SentAt, call.ReceivedAt, call.RecvLagMS), call.ReadMS, now.Sub(call.PublishedAt).Milliseconds())
 		}
 		tg := svc.tgForChat(call.ChatID)
 		res, err := svc.armTGSignal(ctx, call, now)
@@ -82,10 +82,10 @@ func (svc *Service) tgFollowUpLoop(ctx context.Context) {
 			return
 		}
 		now := time.Now()
-		svc.observeTGStages(f.SentAt, f.ReceivedAt, f.PublishedAt, now)
+		svc.observeTGStages(f.SentAt, f.ReceivedAt, f.PublishedAt, now, f.RecvLagMS)
 		if !f.PublishedAt.IsZero() {
-			log.Printf("[stratengine] ⏱ telegram follow-up %s %s: sent→recv %dms (1s clock), recv→publish %.1fms, publish→here %.1fms",
-				f.Key(), f.Action, f.ReceivedAt.Sub(f.SentAt).Milliseconds(),
+			log.Printf("[stratengine] ⏱ telegram follow-up %s %s: sent→recv %s, recv→publish %.1fms, publish→here %.1fms",
+				f.Key(), f.Action, recvLagText(f.SentAt, f.ReceivedAt, f.RecvLagMS),
 				float64(f.PublishedAt.Sub(f.ReceivedAt).Microseconds())/1000, float64(now.Sub(f.PublishedAt).Microseconds())/1000)
 		}
 		sig, res, err := svc.tgFollowUp(f, now)
@@ -108,10 +108,15 @@ func (svc *Service) tgFollowUpLoop(ctx context.Context) {
 }
 
 // observeTGStages records the Telegram stages of a call or follow-up:
-// Telegram send → tgsignal (1 s clock), tgsignal receive → publish, and
-// publish → stratengine. Zero stamps are skipped.
-func (svc *Service) observeTGStages(sent, recv, published, now time.Time) {
-	if !sent.IsZero() && !recv.IsZero() {
+// Telegram send → tgsignal, tgsignal receive → publish, and publish →
+// stratengine. Zero stamps are skipped. Send → receive uses recvLagMS
+// (clock-corrected by tgsignal) when set, at the middle of its 1 s range.
+func (svc *Service) observeTGStages(sent, recv, published, now time.Time, recvLagMS int64) {
+	switch {
+	case recvLagMS > 0:
+		lo, hi := model.TGRecvLagRange(recvLagMS)
+		svc.orderExecutor.ObserveStage("tg_sent_to_recv", time.Duration((lo+hi)/2)*time.Millisecond)
+	case !sent.IsZero() && !recv.IsZero():
 		svc.orderExecutor.ObserveStage("tg_sent_to_recv", recv.Sub(sent))
 	}
 	if !recv.IsZero() && !published.IsZero() {
@@ -182,6 +187,7 @@ func (svc *Service) armTGSignal(ctx context.Context, call model.TGSignal, now ti
 	if err := svc.tgMarketCheck(call, prof, info); err != nil {
 		return "", err
 	}
+	svc.tgContracts.put(call.Key(), tgContractRef{Exchange: prof.FNOExchange, Token: info.Token}, now)
 	if svc.subscribeHook != nil {
 		svc.subscribeHook([]string{info.Token})
 	} else if svc.redisWriter != nil {
@@ -210,6 +216,9 @@ func (svc *Service) armTGSignal(ctx context.Context, call model.TGSignal, now ti
 		return res, err
 	}
 	detail := fmt.Sprintf("%s above %d SL %d (%s), waits %dm", info.Symbol, call.TriggerPaise, call.SLPaise, call.Source, svc.cfg.TGArmMin)
+	if tg.WaitsActive() {
+		detail += " for Active"
+	}
 	if res != strategy.TGSLRaised { // the strategy reports its own SL moves
 		svc.publishTGOutcome(ctx, call.Key(), res, detail)
 	}
@@ -274,6 +283,9 @@ func (svc *Service) tgOutcome(callKey, event, detail string, now time.Time) mode
 	o := model.TGOutcome{CallKey: callKey, Event: event, Detail: detail, TS: now}
 	if recv, ok := svc.tgRecv.get(callKey); ok {
 		o.MS = now.Sub(recv).Milliseconds()
+	}
+	if c, ok := svc.tgContracts.get(callKey); ok {
+		o.Exchange, o.Token = c.Exchange, c.Token
 	}
 	return o
 }
@@ -518,6 +530,41 @@ func (r *tgReceipts) get(key string) (time.Time, bool) {
 	return t, ok
 }
 
+// tgContractRef is the option contract a call was armed on.
+type tgContractRef struct {
+	Exchange, Token string
+	at              time.Time
+}
+
+// tgContracts maps call key → contract, so outcomes carry the token the
+// dashboard shows a live price for. Entries older than a day are pruned.
+type tgContracts struct {
+	mu sync.Mutex
+	m  map[string]tgContractRef
+}
+
+func (r *tgContracts) put(key string, c tgContractRef, now time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.m == nil {
+		r.m = make(map[string]tgContractRef)
+	}
+	for k, v := range r.m {
+		if now.Sub(v.at) > 24*time.Hour {
+			delete(r.m, k)
+		}
+	}
+	c.at = now
+	r.m[key] = c
+}
+
+func (r *tgContracts) get(key string) (tgContractRef, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c, ok := r.m[key]
+	return c, ok
+}
+
 // tgEntryDropped forgets a Telegram entry whose exchange order ended
 // without a fill (cancelled, expired, rejected, or a paper price above the
 // cap), so the strategy does not think it holds the trade.
@@ -588,4 +635,14 @@ func (svc *Service) tgFilled(f orderexec.FillReport) {
 	}
 	detail := fmt.Sprintf("%s %s fill=%d qty=%d (signal premium %d)", mode, p.Arm.FNOSymbol, f.FillPricePaise, f.Qty, f.Signal.Price)
 	go svc.publishTGOutcome(context.Background(), p.Arm.Call.Key(), "FILLED", detail)
+}
+
+// recvLagText is the send → receive time for a log line: the clock-
+// corrected range when tgsignal measured it, else the raw difference.
+func recvLagText(sent, recv time.Time, lagMS int64) string {
+	if lagMS > 0 {
+		lo, hi := model.TGRecvLagRange(lagMS)
+		return fmt.Sprintf("%d–%dms (clock-corrected, 1s send clock)", lo, hi)
+	}
+	return fmt.Sprintf("%dms (raw, 1s send clock)", recv.Sub(sent).Milliseconds())
 }

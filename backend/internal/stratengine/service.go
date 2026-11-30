@@ -49,7 +49,8 @@ type Service struct {
 	// STRAT_TG_CHANNELS chat (tgChats routes those chats).
 	tgStrategies []*strategy.TelegramSignal
 	tgChats      map[int64]*strategy.TelegramSignal
-	tgRecv       tgReceipts // call key → tgsignal receipt time (latency timeline)
+	tgRecv       tgReceipts  // call key → tgsignal receipt time (latency timeline)
+	tgContracts  tgContracts // call key → armed option contract (live price on the dashboard)
 
 	redisReader   *redisstore.Reader
 	redisWriter   *redisstore.Writer

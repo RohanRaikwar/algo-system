@@ -39,6 +39,9 @@ type TGSignal struct {
 	SentAt      time.Time `json:"sent_at,omitzero"`
 	ReadMS      int64     `json:"read_ms,omitempty"`
 	PublishedAt time.Time `json:"published_at,omitzero"`
+	// RecvLagMS is SentAt → ReceivedAt with the host clock's NTP offset
+	// taken out (TGRecvLagMS); 0 = not measured.
+	RecvLagMS int64 `json:"recv_lag_ms,omitempty"`
 	// Edited marks a call the caller changed after posting: a waiting
 	// call takes the new levels, an open trade only a higher stop.
 	Edited bool `json:"edited,omitempty"`
@@ -82,3 +85,20 @@ func (s TGSignal) Key() string { return TGMsgKey(s.ChatID, s.MsgID) }
 
 // TGMsgKey is "<chat>:<msg>", the key of a Telegram message.
 func TGMsgKey(chatID int64, msgID int) string { return fmt.Sprintf("%d:%d", chatID, msgID) }
+
+// TGRecvLagMS is the Telegram send → receive time in ms, with the host
+// clock's offset (true time − host clock) taken out of recv. Telegram's
+// send time is whole seconds (rounded down), so the true lag is between
+// the result − 1000 and the result. At least 1 (0 means not measured).
+func TGRecvLagMS(sent, recv time.Time, offset time.Duration) int64 {
+	if sent.IsZero() || recv.IsZero() {
+		return 0
+	}
+	return max(1, recv.Add(offset).Sub(sent).Milliseconds())
+}
+
+// TGRecvLagRange is the true lag's bounds in ms for a TGRecvLagMS value:
+// [lag − 1000 (at least 0), lag].
+func TGRecvLagRange(lagMS int64) (lo, hi int64) {
+	return max(0, lagMS-1000), lagMS
+}

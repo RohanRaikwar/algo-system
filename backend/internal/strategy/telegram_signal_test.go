@@ -442,12 +442,43 @@ func TestTGWaitActive(t *testing.T) {
 		t.Fatalf("chased on Active: %+v %s", sig, res)
 	}
 
-	// The stop still drops a waiting call that was above it.
+	// Before Active the stop does not drop the call: it keeps waiting and
+	// notes the touch once. Active at the stop refuses it then.
+	s = newWait(t)
+	var evs []string
+	s.SetOnEvent(func(_, ev, d string) { evs = append(evs, ev+" "+d) })
+	s.OnTick(tgTick("45001", 11000, time.Minute))
+	s.OnTick(tgTick("45001", 9900, 2*time.Minute))
+	s.OnTick(tgTick("45001", 9800, 3*time.Minute))
+	if len(s.Arms()) != 1 {
+		t.Fatal("waiting call dropped on its stop before Active")
+	}
+	if strings.Join(evs, "|") != "FIRST_TICK premium=11000|AT_STOP_WAITING premium 9900 at stop 10000, still waiting for Active" {
+		t.Fatalf("events %q", evs)
+	}
+	if sig, res, _ := s.FollowUp(active); sig != nil || res != "DROPPED" || len(s.Arms()) != 0 {
+		t.Fatalf("Active at the stop: %+v %s", sig, res)
+	}
+	if !strings.HasPrefix(evs[len(evs)-1], "DROPPED premium 9800 at stop 10000 when Active") {
+		t.Fatalf("drop reason %q", evs[len(evs)-1])
+	}
+
+	// Price back above the stop, then Active: buys.
 	s = newWait(t)
 	s.OnTick(tgTick("45001", 11000, time.Minute))
 	s.OnTick(tgTick("45001", 9900, 2*time.Minute))
-	if len(s.Arms()) != 0 {
-		t.Fatal("call kept after its stop")
+	s.OnTick(tgTick("45001", 11500, 3*time.Minute))
+	if sig, res, _ := s.FollowUp(active); sig == nil || res != "ENTERED" || sig.Price != 11500 {
+		t.Fatalf("Active after recovery: %+v %s", sig, res)
+	}
+
+	// No Active within the window: dropped, saying the caller did not confirm.
+	s = newWait(t)
+	evs = nil
+	s.SetOnEvent(func(_, ev, d string) { evs = append(evs, ev+" "+d) })
+	s.OnTick(tgTick("45001", 11000, 16*time.Minute))
+	if len(s.Arms()) != 0 || len(evs) == 0 || evs[0] != "DROPPED expired: no Active from the caller within 15m0s (entry 12000)" {
+		t.Fatalf("expire %q", evs)
 	}
 
 	// A strategy that buys on price ignores Active, and Active never exits a held trade.

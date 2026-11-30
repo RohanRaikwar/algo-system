@@ -286,25 +286,37 @@ func (sc *SmartConnect) PreWarmConnections() {
 	go sc.WarmOnce()
 }
 
-// WarmOnce sends one HEAD to the API host so the pooled TCP/TLS connection
-// stays open (the transport drops idle connections after 90s); the next
-// order then skips the handshake. It reports whether the request went
-// through.
+// warmRoute is the API route WarmOnce calls. It must be a real API path:
+// Angel's firewall answers the bare host (and unknown paths) with a
+// "Request Rejected" page and Connection: close, which keeps nothing warm.
+const warmRoute = "api.user.profile"
+
+// WarmOnce sends one GET to a real API route, with the API headers, so the
+// pooled TCP/TLS connection stays open (the transport drops idle
+// connections after 90s; Angel keeps an API connection open at least 50s);
+// the next order then skips the handshake. It reports whether the server
+// answered and kept the connection.
 func (sc *SmartConnect) WarmOnce() bool {
-	req, err := http.NewRequest(http.MethodHead, sc.rootURL, nil)
+	u, err := sc.buildURL(warmRoute)
 	if err != nil {
 		return false
 	}
+	req, err := http.NewRequest(http.MethodGet, u, nil)
+	if err != nil {
+		return false
+	}
+	req.Header = sc.requestHeaders()
 	resp, err := sc.httpClient.Do(req)
 	if err != nil {
 		return false
 	}
 	io.Copy(io.Discard, resp.Body)
 	resp.Body.Close()
+	kept := !resp.Close
 	if sc.debug {
-		log.Printf("[smartconnect] warmed connection to %s", sc.rootURL)
+		log.Printf("[smartconnect] warm %s: HTTP %d, connection kept %v", u, resp.StatusCode, kept)
 	}
-	return true
+	return kept
 }
 
 func firstNonEmpty(vals ...string) string {

@@ -70,10 +70,17 @@ type Config struct {
 	// defaultsErr is a bad TG_DEFAULT_*_POINTS value, reported by Validate.
 	defaultsErr error
 	// PollInterval is how often each followed channel's difference is
-	// fetched in market hours (TG_POLL_INTERVAL, default 2s, 0 = off);
+	// fetched in market hours (TG_POLL_INTERVAL, default 1s, 0 = off;
+	// 2s or slower for 30 min after a FLOOD_WAIT);
 	// PollIdle outside them (TG_POLL_IDLE, default 30s). Telegram does
 	// not push every update of a large channel.
 	PollInterval, PollIdle time.Duration
+	// PollCold is how often a channel with no open call (armed, waiting
+	// or held) is polled in market hours (TG_POLL_COLD, default 3s; 0 or
+	// at most PollInterval = every round). Fewer requests per round keep
+	// the account under Telegram's FLOOD_WAIT limit; a channel with an
+	// open call keeps PollInterval.
+	PollCold time.Duration
 }
 
 // LoadConfig reads all environment variables and returns a Config.
@@ -126,8 +133,9 @@ func LoadConfig() Config {
 		},
 		LLMCtxReason: config.GetEnv("TG_LLM_CTX_REASONING", ""),
 		DefaultSLPct: int64(config.GetEnvInt("TG_DEFAULT_SL_PCT", 0)),
-		PollInterval: envDuration("TG_POLL_INTERVAL", 2*time.Second),
+		PollInterval: envDuration("TG_POLL_INTERVAL", time.Second),
 		PollIdle:     envDuration("TG_POLL_IDLE", 30*time.Second),
+		PollCold:     envDuration("TG_POLL_COLD", 3*time.Second),
 
 		DefaultSLPoints:     slPoints,
 		DefaultTargetPoints: tgtPoints,

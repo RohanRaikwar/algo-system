@@ -349,6 +349,8 @@ export interface TelegramStatus {
         connected: boolean;
         user?: string;
         chats: number[];
+        /** Followed chat names keyed by chat id (channels only; others missing). */
+        chat_titles?: Record<string, string>;
         since?: string;
         last_message_at?: string;
         last_error?: string;
@@ -376,6 +378,18 @@ export interface TelegramStatus {
     verdicts: Record<string, number>;
 }
 
+/** One step of a call after it was read. ts and detail are missing on older rows. */
+export interface TelegramStage {
+    event: string;
+    /** ms after receipt, 0 = unknown. */
+    ms: number;
+    ts?: string;
+    detail?: string;
+    /** The call's option contract, when known (live price). */
+    exchange?: string;
+    token?: string;
+}
+
 export interface TelegramMessage {
     chat_id: number;
     msg_id: number;
@@ -388,11 +402,15 @@ export interface TelegramMessage {
     reason?: string;
     summary?: string;
     outcome?: string;
+    /** The call a follow-up or context message is about (missing on older rows). */
+    call_msg_id?: number;
     /** When tgsignal got the message, and how long the regex + LLM read took. */
     received_at?: string;
     read_ms?: number;
+    /** Send → receipt in ms, host clock corrected by NTP; the true lag is up to 1s less (send time is whole seconds). */
+    recv_lag_ms?: number;
     /** What stratengine did with the call, ms after receipt. */
-    timeline?: { event: string; ms: number }[];
+    timeline?: TelegramStage[];
 }
 
 export interface TelegramView {

@@ -40,6 +40,8 @@ type TGFollowUp struct {
 	// tgsignal published this follow-up. Latency stamps only.
 	SentAt      time.Time `json:"sent_at,omitzero"`
 	PublishedAt time.Time `json:"published_at,omitzero"`
+	// RecvLagMS as TGSignal.RecvLagMS.
+	RecvLagMS int64 `json:"recv_lag_ms,omitempty"`
 }
 
 // CallKey is the TGSignal.Key of the call replied to, "" without a reply.
@@ -76,4 +78,8 @@ type TGOutcome struct {
 	// MS is the time since tgsignal received the call's message, when
 	// stratengine knows it (0 = unknown).
 	MS int64 `json:"ms,omitempty"`
+	// Exchange and Token name the option contract the call was armed on
+	// (empty when unknown), for the dashboard's live price.
+	Exchange string `json:"exchange,omitempty"`
+	Token    string `json:"token,omitempty"`
 }

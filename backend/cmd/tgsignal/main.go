@@ -7,6 +7,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"trading-systemv1/internal/clockcheck"
 	"trading-systemv1/internal/tgsignal"
 )
 
@@ -32,6 +33,8 @@ func main() {
 		<-sigCh
 		cancel()
 	}()
+
+	go clockcheck.Loop(ctx, "tgsignal")
 
 	if err := svc.Run(ctx); err != nil && ctx.Err() == nil {
 		log.Fatalf("[tgsignal] fatal: %v", err)

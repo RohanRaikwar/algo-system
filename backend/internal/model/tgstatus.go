@@ -13,12 +13,15 @@ type TGStatus struct {
 
 // TGTelegramStatus is the Telegram user session.
 type TGTelegramStatus struct {
-	Connected     bool      `json:"connected"`
-	User          string    `json:"user,omitempty"`
-	Chats         []int64   `json:"chats"`
-	Since         time.Time `json:"since,omitzero"`           // connected at
-	LastMessageAt time.Time `json:"last_message_at,omitzero"` // last message from a followed chat
-	LastError     string    `json:"last_error,omitempty"`
+	Connected bool    `json:"connected"`
+	User      string  `json:"user,omitempty"`
+	Chats     []int64 `json:"chats"`
+	// ChatTitles names the followed chats, keyed by chat id as a string
+	// (channels found by the poller's dialog scan; others are missing).
+	ChatTitles    map[string]string `json:"chat_titles,omitempty"`
+	Since         time.Time         `json:"since,omitzero"`           // connected at
+	LastMessageAt time.Time         `json:"last_message_at,omitzero"` // last message from a followed chat
+	LastError     string            `json:"last_error,omitempty"`
 }
 
 // TGLLMStatus is the LLM reader.
@@ -57,18 +60,30 @@ type TGMessageView struct {
 	Reason  string    `json:"reason,omitempty"`
 	Summary string    `json:"summary,omitempty"` // what was read: "BUY NIFTY 22800PE above 172 SL 166"
 	Outcome string    `json:"outcome,omitempty"` // filled by the gateway from TGOutcomesKey
+	// CallMsgID is the call a follow-up or context message is about
+	// (0 = none, or the message is the call itself).
+	CallMsgID int `json:"call_msg_id,omitempty"`
 	// ReceivedAt and ReadMS time the read: receipt and regex + LLM
 	// duration. Timeline is what stratengine did, with ms since receipt
 	// (filled by the gateway from TGTimelineKey).
 	ReceivedAt time.Time `json:"received_at,omitzero"`
 	ReadMS     int64     `json:"read_ms,omitempty"`
-	Timeline   []TGStage `json:"timeline,omitempty"`
+	// RecvLagMS as TGSignal.RecvLagMS.
+	RecvLagMS int64     `json:"recv_lag_ms,omitempty"`
+	Timeline  []TGStage `json:"timeline,omitempty"`
 }
 
-// TGStage is one step of a call after it was read, ms after receipt.
+// TGStage is one step of a call after it was read: ms after receipt
+// (0 = unknown), when it happened and what it was. Rows written before TS
+// and Detail existed carry only Event and MS.
 type TGStage struct {
-	Event string `json:"event"`
-	MS    int64  `json:"ms"`
+	Event  string    `json:"event"`
+	MS     int64     `json:"ms"`
+	TS     time.Time `json:"ts,omitzero"`
+	Detail string    `json:"detail,omitempty"`
+	// Exchange and Token: the call's option contract, when known.
+	Exchange string `json:"exchange,omitempty"`
+	Token    string `json:"token,omitempty"`
 }
 
 // Key is the message's TGSignal/TGFollowUp key.
