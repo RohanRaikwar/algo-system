@@ -655,6 +655,10 @@ func (svc *Service) tgFilled(f orderexec.FillReport) {
 	if p == nil {
 		return
 	}
+	if p.LateApplied {
+		// The late fill moved the stop and T1: keep them across a restart.
+		go svc.saveTGPosition(context.Background(), f.Signal.StrategyName)
+	}
 	mode := "paper"
 	if f.Real {
 		mode = "real"

@@ -6,10 +6,13 @@ import { time } from './shared';
 
 /** Two letters for a group's round icon. */
 export function initials(title: string): string {
-    const words = title.replace(/[^\p{L}\p{N} ]/gu, ' ').trim().split(/\s+/).filter(Boolean);
+    // NFKC turns styled letters ("𝗦𝗧𝗢𝗖𝗞") into plain ones; Array.from
+    // splits by character, never inside one.
+    const words = title.normalize('NFKC').replace(/[^\p{L}\p{N} ]/gu, ' ').trim().split(/\s+/).filter(Boolean);
     if (words.length === 0) return 'TG';
-    if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
-    return (words[0][0] + words[1][0]).toUpperCase();
+    const chars = words.map(w => Array.from(w));
+    if (chars.length === 1) return chars[0].slice(0, 2).join('').toUpperCase();
+    return (chars[0][0] + chars[1][0]).toUpperCase();
 }
 
 export function GroupAvatar({ id, title, size = 44 }: { id: number; title: string; size?: number }) {
@@ -36,7 +39,7 @@ export function GroupList({ groups, selected, onOpen }: Props) {
         return (
             <Empty>
                 <Users size={40} strokeWidth={1.5} />
-                <p>No groups followed (TG_CHAT_IDS is empty).</p>
+                <p>No groups followed. Add one with Manage.</p>
             </Empty>
         );
     }

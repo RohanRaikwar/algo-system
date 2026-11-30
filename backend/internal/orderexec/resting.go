@@ -132,3 +132,79 @@ func (oe *OrderExecutor) paperRestingFill(sig model.Signal, token string, ltp in
 	}
 	return fill, fill > 0 && fill <= limit
 }
+
+// paperRestPoll is how often a waiting paper resting BUY checks the price.
+var paperRestPoll = 500 * time.Millisecond
+
+// restPaper records a paper resting BUY whose price is above its limit as
+// Pending (it blocks a second BUY) and waits for the price to come back,
+// like the real LIMIT resting at the exchange. Caller holds the position
+// lock.
+func (oe *OrderExecutor) restPaper(sig model.Signal, posKey, token, symbol, key string, qty, price int64) {
+	limit, _ := oe.restingOrderSpec(sig, 0)
+	oe.setPositionInstrument(sig, token, symbol)
+	rec := OrderRecord{
+		OrderID:       fmt.Sprintf("PAPER_%s_BUY_%d", sig.StrategyName, time.Now().UnixMilli()),
+		ClientOrderID: key,
+		Symbol:        symbol,
+		Token:         token,
+		Side:          "BUY",
+		Quantity:      qty,
+		Price:         limit, // the limit while it waits; the fill once filled
+		Timestamp:     time.Now(),
+		StrategyName:  sig.StrategyName,
+		PositionSide:  string(sig.Side),
+		IndexToken:    sig.Token,
+		IndexExchange: sig.Exchange,
+		Pending:       true,
+		Resting:       true,
+		RestUntil:     sig.EntryExpiresAt,
+	}
+	oe.mu.Lock()
+	oe.entryOrders[posKey] = rec
+	oe.mu.Unlock()
+	log.Printf("%s 📋 paper resting BUY %s waits: price %d above limit %d, until %s", oe.logPrefix(), symbol, price, limit, rec.RestUntil.Format("15:04:05"))
+	go oe.waitPaperResting(sig, posKey, rec.OrderID, paperRestPoll)
+}
+
+// waitPaperResting fills a waiting paper resting BUY at the first price at
+// or below its limit, or drops it when its window ends. It stops when the
+// entry is gone (an exit withdrew it).
+func (oe *OrderExecutor) waitPaperResting(sig model.Signal, posKey, orderID string, every time.Duration) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for range t.C {
+		if oe.paperRestStep(sig, posKey, orderID, time.Now()) {
+			return
+		}
+	}
+}
+
+// paperRestStep checks a waiting paper resting BUY once; true = done.
+func (oe *OrderExecutor) paperRestStep(sig model.Signal, posKey, orderID string, now time.Time) bool {
+	kl := oe.keyLock(posKey)
+	kl.Lock()
+	defer kl.Unlock()
+	rec, ok := oe.entry(posKey)
+	if !ok || rec.Real || !rec.Pending || rec.OrderID != orderID {
+		return true
+	}
+	ltp := oe.GetLTP(rec.Token)
+	fill := oe.paperFill("BUY", rec.Token, ltp)
+	if fill > 0 && fill <= rec.Price {
+		oe.updateEntry(posKey, func(r *OrderRecord) {
+			r.Pending, r.Resting, r.RestUntil, r.Price = false, false, time.Time{}, fill
+		})
+		log.Printf("%s 📋 paper resting BUY %s filled at %d (limit %d)", oe.logPrefix(), rec.Symbol, fill, rec.Price)
+		oe.reportFill(sig, "BUY", fill, rec.Quantity, false)
+		return true
+	}
+	if !now.Before(rec.RestUntil) {
+		oe.dropEntry(sig)
+		why := fmt.Sprintf("paper resting BUY %s not filled within the window: last price %d above limit %d", rec.Symbol, fill, rec.Price)
+		log.Printf("%s 📋 %s", oe.logPrefix(), why)
+		oe.notifyEntryDropped(sig, why)
+		return true
+	}
+	return false
+}

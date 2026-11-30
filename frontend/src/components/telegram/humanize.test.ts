@@ -51,6 +51,9 @@ group('wait for Active', () => {
     it('reads the waiting call, the stop touch, Active and the expiry', () => {
         expect(describe('ARMED', 'NIFTY01DEC2625800PE above 10500 SL 10300 (REGEX_FIRST), waits 90m for Active')).toBe(
             'Waiting for the caller to confirm (Active) on NIFTY 25800 PE (1 Dec): entry ₹105.00, stop loss ₹103.00. Waits up to 90 min, then drops. Read by: fast pattern read, LLM checks after.');
+        expect(describe('LATE_FILL', 'fill 17900 is 700 above entry 17200: stop 15700→16400, T1 18000→18700')).toBe(
+            "Bought ₹7.00 above the caller's entry ₹172.00: stop loss moved ₹157.00 → ₹164.00, first target ₹180.00 → ₹187.00.");
+        expect(stepName('LATE_FILL')).toBe('Late fill');
         expect(describe('AT_STOP_WAITING', 'premium 10285 at stop 10300, still waiting for Active')).toBe(
             'Price ₹102.85 touched the stop loss ₹103.00. Still waiting for the caller; not cancelled.');
         expect(describe('ACTIVE', 'caller 1:50 premium=11800 limit=11000')).toContain('already above the buy limit ₹110.00');

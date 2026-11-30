@@ -157,3 +157,56 @@ func TestTGEntryCapActiveAtStop(t *testing.T) {
 		t.Fatalf("Active above the stop: %+v %s", sig, res)
 	}
 }
+
+// A fill above the call's entry moves the stop and T1 up by what we paid
+// extra, once; T1 never passes T2; a fill at or below the entry changes
+// nothing.
+func TestTGLateFillShiftsStopAndT1(t *testing.T) {
+	enter := func(t *testing.T, a TGArm) (*TelegramSignal, *[]string) {
+		s := NewTelegramSignal("TG_TCI", 65, TelegramSignalConfig{MaxPriceGapPct: 40, ArmFor: 15 * time.Minute, WaitActive: true,
+			EntryCapPaise: 1000, CallTargets: true, Lots: 3, T1ExitLots: 2})
+		var evs []string
+		s.SetOnEvent(func(_, ev, d string) {
+			if ev == TGLateFill {
+				evs = append(evs, d)
+			}
+		})
+		if _, err := s.Arm(a); err != nil {
+			t.Fatal(err)
+		}
+		if sig, _, err := s.FollowUp(tgFollow(9, model.TGActivate, 0)); err != nil || sig == nil {
+			t.Fatalf("active: %v", err)
+		}
+		return s, &evs
+	}
+
+	s, evs := enter(t, tgArm()) // entry 120, SL 100, T 140/160
+	s.FillEntry(SideCall, 12700)
+	p := s.Position()
+	if p.Entry != 12700 || p.SL != 10700 || p.Targets[0] != 14700 || p.Target != 14700 || p.Targets[1] != 16000 || !p.LateApplied {
+		t.Fatalf("late fill %+v", p)
+	}
+	if len(*evs) != 1 || (*evs)[0] != "fill 12700 is 700 above entry 12000: stop 10000→10700, T1 14000→14700" {
+		t.Fatalf("events %q", *evs)
+	}
+	s.FillEntry(SideCall, 12700) // a second report does not shift again
+	if p := s.Position(); p.SL != 10700 || p.Targets[0] != 14700 || len(*evs) != 1 {
+		t.Fatalf("shifted twice %+v", p)
+	}
+
+	// T1 capped at T2.
+	close := tgArm()
+	close.Call.Targets = []int64{12500, 13000}
+	s, _ = enter(t, close)
+	s.FillEntry(SideCall, 12800)
+	if p := s.Position(); p.Targets[0] != 13000 || p.SL != 10800 {
+		t.Fatalf("T1 past T2 %+v", p)
+	}
+
+	// At or below the entry: nothing moves.
+	s, evs = enter(t, tgArm())
+	s.FillEntry(SideCall, 11950)
+	if p := s.Position(); p.SL != 10000 || p.Targets[0] != 14000 || p.LateApplied || len(*evs) != 0 {
+		t.Fatalf("early fill shifted %+v", p)
+	}
+}

@@ -472,7 +472,23 @@ func (r *router) inContext(tc *tradeCtx, link ctxLink, it *item) {
 	switch {
 	case link == linkReply && h.ctxs.isClosed(tc):
 		h.ctxs.add(tc, m, "call closed")
-		r.finish(it, decision{verdict: VerdictContext, reason: fmt.Sprintf("call %d is closed", callID)}, "")
+		d := decision{verdict: VerdictContext, reason: fmt.Sprintf("call %d is closed", callID)}
+		if h.sched == nil || !needsLLM(m.Text, true) {
+			r.finish(it, d, "")
+			return
+		}
+		// Words on a closed call ("Active nhi hua") are still read by the
+		// LLM, at the lowest priority, for the dashboard: the reading is
+		// shown and never applied.
+		r.read(prioNoise, it, h.ctxs.prompt(tc, link), func(res LLMResult, err error) {
+			tc.w.box.push(func() {
+				english := r.readDone(it, res, err)
+				if err == nil {
+					d.reason += fmt.Sprintf("; LLM reads %s %s, not applied: %s", res.Kind, res.Action, res.Reason)
+				}
+				r.finish(it, d, english)
+			})
+		})
 		return
 	case link == linkReply && price > 0:
 		if h.ctxs.addPrice(tc, m, price) {

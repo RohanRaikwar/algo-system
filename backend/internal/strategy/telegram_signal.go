@@ -110,10 +110,17 @@ type TGPosition struct {
 	Lots     int64 `json:"lots,omitempty"`
 	LotsLeft int64 `json:"lots_left,omitempty"`
 	T1Done   bool  `json:"t1_done,omitempty"`
+	// LateApplied: the fill was above the call's entry and the stop and
+	// T1 were moved up by that much (once).
+	LateApplied bool `json:"late_applied,omitempty"`
 }
 
 // TGPartialExit is the event of the lots sold at the first target.
 const TGPartialExit = "PARTIAL_EXIT"
+
+// TGLateFill is the event of a fill above the call's entry: the stop and
+// T1 moved up by the difference.
+const TGLateFill = "LATE_FILL"
 
 // Arm results.
 const (
@@ -547,6 +554,36 @@ func (s *TelegramSignal) FillEntry(side PositionSide, price int64) {
 	if s.cfg.TargetPct > 0 && !(s.cfg.CallTargets && len(s.pos.Targets) > 0) {
 		s.pos.Target = price * (100 + s.cfg.TargetPct) / 100
 	}
+	s.shiftForLateFill(s.pos, price)
+}
+
+// shiftForLateFill keeps the caller's risk and first reward when we bought
+// above the call's entry: the stop and T1 move up by what we paid extra
+// (T1 never past T2). Once per trade; a stop set by hand is kept. The
+// caller holds s.mu.
+func (s *TelegramSignal) shiftForLateFill(p *TGPosition, fill int64) {
+	late := fill - p.Arm.Call.TriggerPaise
+	if late <= 0 || p.LateApplied {
+		return
+	}
+	p.LateApplied = true
+	oldSL, oldT1, newT1 := p.SL, int64(0), int64(0)
+	if !p.ManualSL && p.SL > 0 {
+		p.SL += late
+	}
+	if len(p.Targets) > 0 {
+		oldT1 = p.Targets[0]
+		newT1 = oldT1 + late
+		if len(p.Targets) > 1 && newT1 > p.Targets[1] {
+			newT1 = p.Targets[1]
+		}
+		p.Targets[0] = newT1
+		if p.Target == oldT1 {
+			p.Target = newT1
+		}
+	}
+	s.event(p.Arm.Call.Key(), TGLateFill, fmt.Sprintf("fill %d is %d above entry %d: stop %d→%d, T1 %d→%d",
+		fill, late, p.Arm.Call.TriggerPaise, oldSL, p.SL, oldT1, newT1))
 }
 
 // CancelEntry forgets an entry stratengine refused, so the strategy does

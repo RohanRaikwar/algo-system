@@ -76,6 +76,12 @@ describe('buildTrades', () => {
         const gs = buildGroups(msgs, [42, 7], { '42': 'TCI Calls' }, Date.parse(at('06:00:00')));
         expect(gs.map(g => [g.title, g.tradesToday, g.openTrades])).toEqual([['TCI Calls', 1, 1], ['Group 2', 1, 1]]);
     });
+
+    it('drops a removed group unless it has an open trade', () => {
+        const chatter = [...msgs.filter(x => x.chat_id !== 7), m({ chat_id: 7, msg_id: 20, verdict: 'NOISE' })];
+        expect(buildGroups(chatter, [42]).map(g => g.id)).toEqual([42]);
+        expect(buildGroups(msgs, [42]).map(g => g.id).sort((a, b) => a - b)).toEqual([7, 42]); // chat 7 still has an open call
+    });
 });
 
 describe('tradeTimeline', () => {
@@ -102,5 +108,16 @@ describe('wait for Active status', () => {
             timeline: [{ event: 'ARMED', ms: 4, ts: at('04:53:24.004'), detail: 'X above 10500 SL 10300 (REGEX_FIRST), waits 90m for Active', exchange: 'NFO', token: '45001' }],
         })], 42)[0];
         expect([t.token, t.exchange, t.levels]).toEqual(['45001', 'NFO', { entry: 10500, stop: 10300 }]);
+    });
+
+    it('shows the stop raised by a late fill', () => {
+        const t = buildTrades([m({
+            msg_id: 10, verdict: 'SENT', received_at: at('04:53:22'),
+            timeline: [
+                { event: 'ARMED', ms: 4, ts: at('04:53:24.004'), detail: 'X above 10500 SL 10300 (REGEX_FIRST), waits 90m for Active' },
+                { event: 'LATE_FILL', ms: 9, ts: at('04:55:00.000'), detail: 'fill 10900 is 400 above entry 10500: stop 10300→10700, T1 12000→12400' },
+            ],
+        })], 42)[0];
+        expect(t.levels).toEqual({ entry: 10500, stop: 10700 });
     });
 });
