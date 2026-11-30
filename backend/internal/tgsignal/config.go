@@ -61,12 +61,13 @@ type Config struct {
 	DefaultSLPct int64
 	// DefaultSLPoints is the stop for a call without one, in premium
 	// points below the trigger per underlying (TG_DEFAULT_SL_POINTS,
-	// default NIFTY=15,SENSEX=30,BANKNIFTY=30). It wins over DefaultSLPct.
+	// default NIFTY=10,SENSEX=30,BANKNIFTY=30). It wins over DefaultSLPct.
 	DefaultSLPoints map[string]int64
 	// DefaultTargetPoints are the targets for a call without any, in
-	// premium points above the trigger (TG_DEFAULT_TARGET_POINTS, default
-	// 20,30; "off" = none).
-	DefaultTargetPoints []int64
+	// premium points above the trigger per underlying
+	// (TG_DEFAULT_TARGET_POINTS, default NIFTY=10,SENSEX=20,BANKNIFTY=20;
+	// "off" = none).
+	DefaultTargetPoints map[string][]int64
 	// defaultsErr is a bad TG_DEFAULT_*_POINTS value, reported by Validate.
 	defaultsErr error
 	// PollInterval is how often each followed channel's difference is
@@ -95,8 +96,8 @@ func LoadConfig() Config {
 	if err != nil || maxAge <= 0 {
 		maxAge = 60 * time.Second
 	}
-	slPoints, slErr := parseSLPoints(config.GetEnv("TG_DEFAULT_SL_POINTS", "NIFTY=15,SENSEX=30,BANKNIFTY=30"))
-	tgtPoints, tgtErr := parseTargetPoints(config.GetEnv("TG_DEFAULT_TARGET_POINTS", "20,30"))
+	slPoints, slErr := parseSLPoints(config.GetEnv("TG_DEFAULT_SL_POINTS", "NIFTY=10,SENSEX=30,BANKNIFTY=30"))
+	tgtPoints, tgtErr := parseTargetPoints(config.GetEnv("TG_DEFAULT_TARGET_POINTS", "NIFTY=10,SENSEX=20,BANKNIFTY=20"))
 	defaultsErr := slErr
 	if defaultsErr == nil {
 		defaultsErr = tgtErr

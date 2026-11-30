@@ -85,3 +85,76 @@ func TestEditedActiveReported(t *testing.T) {
 		t.Fatalf("notes %v", notes)
 	}
 }
+
+// A dropped call that the caller edits and stratengine arms again is live:
+// its context opens again, so a price post at the entry confirms it.
+func TestEditReArmsClosedCall(t *testing.T) {
+	r := &scriptReader{res: agreeing}
+	h, s, _ := newPipeline(t, r, true)
+	h.r.dispatch(msg(1, realCall), tNow)
+	h.r.waitIdle()
+	h.ctxs.outcome("42:1", TGEventDropped, tNow)
+	h.r.dispatch(reply(2, 1, "195"), tNow)
+	h.r.waitIdle()
+	if got := s.actions(); len(got) != 0 {
+		t.Fatalf("closed call: follow-ups %v", got)
+	}
+
+	h.r.dispatch(edited(1, realCall), tNow)
+	h.r.waitIdle()
+	h.ctxs.outcome("42:1", TGEventArmed, tNow)
+	tc, _ := h.ctxs.link(reply(3, 1, ""), tNow)
+	if tc == nil || h.ctxs.isClosed(tc) {
+		t.Fatal("re-armed call still closed")
+	}
+	h.r.dispatch(reply(3, 1, "195 🔥"), tNow)
+	h.r.waitIdle()
+	h.r.dispatch(reply(4, 1, "Active"), tNow)
+	h.r.waitIdle()
+	if got := s.actions(); len(got) != 1 || got[0] != string(model.TGActivate) {
+		t.Fatalf("follow-ups %v, want one activate", got)
+	}
+}
+
+func TestApplyArmedReopens(t *testing.T) {
+	tc := &tradeCtx{}
+	tc.apply(TGEventActive, tNow)
+	tc.apply(TGEventArmed, tNow) // open call: only the state changes
+	if !tc.active || tc.closed {
+		t.Fatalf("armed on open call: %+v", tc)
+	}
+	tc.apply(TGEventExit, tNow)
+	tc.apply(TGEventArmed, tNow)
+	if tc.closed || tc.active || tc.state != TGEventArmed {
+		t.Fatalf("not re-opened: %+v", tc)
+	}
+}
+
+// Words on a closed call are read by the LLM for the dashboard and never
+// acted on.
+func TestClosedCallReplyReadNotApplied(t *testing.T) {
+	r := &scriptReader{res: agreeing}
+	h, s, j := newPipeline(t, r, true)
+	h.r.dispatch(msg(1, realCall), tNow)
+	h.r.waitIdle()
+	h.ctxs.outcome("42:1", TGEventDropped, tNow)
+	n := r.n()
+	h.r.dispatch(reply(2, 1, "Active nhi hua"), tNow)
+	h.r.waitIdle()
+	if r.n() != n+1 || len(s.actions()) != 0 {
+		t.Fatalf("LLM reads %d (want %d), follow-ups %v", r.n(), n+1, s.actions())
+	}
+	var reason, llm string
+	if err := j.db.QueryRow(`SELECT reason, llm FROM messages WHERE msg_id = 2`).Scan(&reason, &llm); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(reason, "call 1 is closed") || !strings.Contains(reason, "not applied") || llm == "" {
+		t.Fatalf("reason %q llm %q", reason, llm)
+	}
+	// A bare price on a closed call needs no read.
+	h.r.dispatch(reply(3, 1, "130🔥"), tNow)
+	h.r.waitIdle()
+	if r.n() != n+1 {
+		t.Fatalf("price post read by the LLM")
+	}
+}

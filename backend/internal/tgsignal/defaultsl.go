@@ -18,9 +18,11 @@ type Defaults struct {
 	// SLPct is the stop % below the trigger for an underlying without
 	// points (TG_DEFAULT_SL_PCT). 0 = such calls are refused.
 	SLPct int64
-	// TargetPoints are the targets above the trigger for a call that gives
-	// none (TG_DEFAULT_TARGET_POINTS, e.g. 20,30). Empty = none.
-	TargetPoints []int64
+	// TargetPoints are the targets above the trigger, per underlying, for
+	// a call that gives none (TG_DEFAULT_TARGET_POINTS, e.g.
+	// NIFTY=10,SENSEX=20). Key "*" = every underlying without its own
+	// entry. Empty = none.
+	TargetPoints map[string][]int64
 }
 
 // stopFor is the default stop for a call on underlying with trigger, 0
@@ -70,13 +72,21 @@ func llmWithDefaultSL(r LLMResult, d Defaults) LLMResult {
 	return r
 }
 
-// withDefaultTargets gives a call without targets the default ones.
+// withDefaultTargets gives a call without targets the default ones of
+// its underlying (else the "*" ones).
 func withDefaultTargets(c model.TGSignal, d Defaults) model.TGSignal {
-	if len(c.Targets) > 0 || len(d.TargetPoints) == 0 || c.TriggerPaise <= 0 {
+	if len(c.Targets) > 0 || c.TriggerPaise <= 0 {
 		return c
 	}
-	for _, pts := range d.TargetPoints {
-		c.Targets = append(c.Targets, c.TriggerPaise+pts*100)
+	pts, ok := d.TargetPoints[strings.ToUpper(c.Underlying)]
+	if !ok {
+		pts = d.TargetPoints["*"]
+	}
+	if len(pts) == 0 {
+		return c
+	}
+	for _, p := range pts {
+		c.Targets = append(c.Targets, c.TriggerPaise+p*100)
 	}
 	c.TargetsDefault = true
 	return c
@@ -100,17 +110,42 @@ func parseSLPoints(s string) (map[string]int64, error) {
 	return out, nil
 }
 
-// parseTargetPoints reads "20,30": ascending points above the trigger.
-func parseTargetPoints(s string) ([]int64, error) {
+// parseTargetPoints reads "NIFTY=10,SENSEX=20,BANKNIFTY=20/30" (several
+// targets of one underlying split by "/"), or the older "20,30" for every
+// underlying (key "*"). Targets are ascending points above 0.
+func parseTargetPoints(s string) (map[string][]int64, error) {
+	out := map[string][]int64{}
 	s = strings.TrimSpace(s)
 	if s == "" || strings.EqualFold(s, "off") {
-		return nil, nil
+		return out, nil
 	}
-	var out []int64
+	if !strings.Contains(s, "=") {
+		list, err := ascendingPoints(strings.Split(s, ","))
+		if err != nil {
+			return nil, fmt.Errorf("bad target points %q (want ascending numbers above 0)", s)
+		}
+		out["*"] = list
+		return out, nil
+	}
 	for _, part := range strings.Split(s, ",") {
+		k, v, ok := strings.Cut(strings.TrimSpace(part), "=")
+		k = strings.ToUpper(strings.TrimSpace(k))
+		list, err := ascendingPoints(strings.Split(v, "/"))
+		if !ok || k == "" || err != nil {
+			return nil, fmt.Errorf("bad entry %q (want INDEX=points, e.g. NIFTY=10 or BANKNIFTY=20/30)", part)
+		}
+		out[k] = list
+	}
+	return out, nil
+}
+
+// ascendingPoints parses ascending point values above 0.
+func ascendingPoints(parts []string) ([]int64, error) {
+	var out []int64
+	for _, part := range parts {
 		n, err := strconv.ParseInt(strings.TrimSpace(part), 10, 64)
 		if err != nil || n <= 0 || (len(out) > 0 && n <= out[len(out)-1]) {
-			return nil, fmt.Errorf("bad target points %q (want ascending numbers above 0)", s)
+			return nil, errors.New("not ascending points above 0")
 		}
 		out = append(out, n)
 	}

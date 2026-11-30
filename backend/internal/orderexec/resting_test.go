@@ -270,3 +270,123 @@ func TestResting_ActiveEntryLimitNow(t *testing.T) {
 	}
 	endResting(t, f, oe, s)
 }
+
+// A paper resting BUY above its limit waits like the real LIMIT: Pending
+// (a second BUY is blocked), filled at the first price at or below the
+// limit, dropped when the window ends, withdrawn by an exit.
+func TestResting_PaperWaits(t *testing.T) {
+	old := paperRestPoll
+	paperRestPoll = time.Hour // steps are driven by the test
+	t.Cleanup(func() { paperRestPoll = old })
+
+	paper := func(t *testing.T) (*OrderExecutor, *drops, func() []int64) {
+		oe := liveExecutor(t, &fakeAPI{})
+		oe.mu.Lock()
+		oe.live = false
+		oe.mu.Unlock()
+		d := &drops{}
+		oe.SetEntryDropListener(d.listen)
+		var mu sync.Mutex
+		var fills []int64
+		oe.SetFillListener(func(r FillReport) {
+			mu.Lock()
+			fills = append(fills, r.FillPricePaise)
+			mu.Unlock()
+		})
+		return oe, d, func() []int64 {
+			mu.Lock()
+			defer mu.Unlock()
+			return append([]int64(nil), fills...)
+		}
+	}
+	sig := restingSig()
+	sig.EntryTriggerPaise = 0 // Active entry: a LIMIT at the cap
+	sig.EntryExpiresAt = time.Now().Add(time.Hour)
+
+	// Waits, then fills when the price comes back.
+	oe, d, fills := paper(t)
+	oe.UpdateLTP(model.Tick{Token: "111", Price: 12600})
+	oe.ExecuteSignal(sig)
+	e, ok := entryFor(oe, sig)
+	if !ok || !e.Pending || e.Real || len(fills()) != 0 || d.n() != 0 {
+		t.Fatalf("waiting entry %+v ok=%v fills %v drops %d", e, ok, fills(), d.n())
+	}
+	oe.ExecuteSignal(sig) // blocked while waiting
+	if len(fills()) != 0 {
+		t.Fatalf("second BUY filled %v", fills())
+	}
+	if oe.paperRestStep(sig, oe.positionKey(sig), e.OrderID, time.Now()) {
+		t.Fatal("filled above the limit")
+	}
+	oe.UpdateLTP(model.Tick{Token: "111", Price: 12350})
+	if !oe.paperRestStep(sig, oe.positionKey(sig), e.OrderID, time.Now()) {
+		t.Fatal("not filled at the limit")
+	}
+	if f := fills(); len(f) != 1 || f[0] > 12400 {
+		t.Fatalf("fills %v, want one at most 12400", f)
+	}
+	if e, _ := entryFor(oe, sig); e.Pending || e.Price != fills()[0] {
+		t.Fatalf("filled entry %+v", e)
+	}
+
+	// Window ends: dropped.
+	oe, d, fills = paper(t)
+	oe.UpdateLTP(model.Tick{Token: "111", Price: 12600})
+	oe.ExecuteSignal(sig)
+	e, _ = entryFor(oe, sig)
+	if !oe.paperRestStep(sig, oe.positionKey(sig), e.OrderID, sig.EntryExpiresAt) {
+		t.Fatal("not dropped at the window end")
+	}
+	if _, ok := entryFor(oe, sig); ok || d.n() != 1 || len(fills()) != 0 {
+		t.Fatalf("after window: entry kept=%v drops %d fills %v", ok, d.n(), fills())
+	}
+
+	// Exit while waiting: withdrawn, nothing sold.
+	oe, d, fills = paper(t)
+	oe.UpdateLTP(model.Tick{Token: "111", Price: 12600})
+	oe.ExecuteSignal(sig)
+	exit := realSig(model.ActionExit)
+	oe.ExecuteSignal(exit)
+	if _, ok := entryFor(oe, sig); ok || d.n() != 1 || len(fills()) != 0 {
+		t.Fatalf("after exit: entry kept=%v drops %d fills %v", ok, d.n(), fills())
+	}
+}
+
+// A waiting paper resting BUY survives a restart: restored Pending, it
+// waits again and fills or drops like before.
+func TestResting_PaperWaitsAfterRestore(t *testing.T) {
+	old := paperRestPoll
+	paperRestPoll = time.Hour
+	t.Cleanup(func() { paperRestPoll = old })
+	sig := restingSig()
+	sig.EntryTriggerPaise, sig.EntryExpiresAt = 0, time.Now().Add(time.Hour)
+
+	oe := liveExecutor(t, &fakeAPI{})
+	oe.mu.Lock()
+	oe.live = false
+	oe.mu.Unlock()
+	oe.UpdateLTP(model.Tick{Token: "111", Price: 12600})
+	oe.ExecuteSignal(sig)
+	data, err := oe.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	oe2 := liveExecutor(t, &fakeAPI{})
+	oe2.mu.Lock()
+	oe2.live = false
+	oe2.mu.Unlock()
+	var d drops
+	oe2.SetEntryDropListener(d.listen)
+	if err := oe2.Restore(data); err != nil {
+		t.Fatal(err)
+	}
+	oe2.ResumeSettlement()
+	e, ok := entryFor(oe2, sig)
+	if !ok || !e.Pending || e.Real {
+		t.Fatalf("restored %+v ok=%v", e, ok)
+	}
+	if !oe2.paperRestStep(signalFor(e), oe2.positionKey(sig), e.OrderID, e.RestUntil) || d.n() != 1 {
+		t.Fatalf("restored wait not dropped at the window end (%d drops)", d.n())
+	}
+}

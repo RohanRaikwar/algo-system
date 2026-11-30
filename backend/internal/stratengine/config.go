@@ -102,7 +102,7 @@ type Config struct {
 	TGLadderTrailPct int64
 	TGMaxChasePct int64 // refuse an entry this % above the call's trigger (TGEntryCapPaise 0 only)
 	// TGEntryCapPaise: buy with one exchange order capped at trigger + this
-	// (STRAT_TG_ENTRY_CAP_PAISE, default 500 = ₹5; 0 = old software trigger
+	// (STRAT_TG_ENTRY_CAP_PAISE, default 1000 = ₹10; 0 = old software trigger
 	// and chased order).
 	TGEntryCapPaise int64
 	TGArmMin      int   // minutes a call waits for its trigger
@@ -267,7 +267,7 @@ func LoadConfig() Config {
 		TGTargetPct:           config.GetEnvInt64("STRAT_TG_TARGET_PCT", 0),
 		TGLadderTrailPct:      config.GetEnvInt64("STRAT_TG_LADDER_TRAIL_PCT", 10),
 		TGMaxChasePct:         config.GetEnvInt64("STRAT_TG_MAX_CHASE_PCT", 5),
-		TGEntryCapPaise:       config.GetEnvInt64("STRAT_TG_ENTRY_CAP_PAISE", 500),
+		TGEntryCapPaise:       config.GetEnvInt64("STRAT_TG_ENTRY_CAP_PAISE", 1000),
 		TGArmMin:              config.GetEnvInt("STRAT_TG_ARM_MIN", 30),
 		TGMaxStrikeGapPct:     config.GetEnvInt64("STRAT_TG_MAX_STRIKE_GAP_PCT", 3),
 		TGMaxPriceGapPct:      config.GetEnvInt64("STRAT_TG_MAX_PRICE_GAP_PCT", 40),

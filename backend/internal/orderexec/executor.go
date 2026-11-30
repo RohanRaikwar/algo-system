@@ -706,6 +706,13 @@ func (oe *OrderExecutor) ExecuteSignal(sig model.Signal) {
 		case realEntry && entry.ExitOrderID != "":
 			log.Printf("%s ⏳ EXIT already pending for %s (order %s) — not sending another SELL", prefix, posKey, entry.ExitOrderID)
 			return
+		case hasEntry && !entry.Real && entry.Pending:
+			// A paper resting BUY still waiting: nothing was bought, so
+			// the exit only withdraws it.
+			oe.dropEntry(sig)
+			log.Printf("%s ✋ paper resting BUY for %s withdrawn before a fill: %s", prefix, posKey, sig.Reason)
+			oe.notifyEntryDropped(sig, "exit before the entry filled: "+sig.Reason)
+			return
 		case realEntry && entry.Pending:
 			// The BUY's fill is not known yet. Remember the exit; it is sent
 			// the moment the BUY settles as filled (see onBuySettled). A
@@ -831,6 +838,12 @@ func (oe *OrderExecutor) executePaper(sig model.Signal, posKey, direction, fnoTo
 	fill := oe.paperFill(direction, fnoToken, ltp)
 	if direction == "BUY" && restingEntry(sig) {
 		f, ok := oe.paperRestingFill(sig, fnoToken, ltp)
+		if !ok && time.Until(sig.EntryExpiresAt) > 0 {
+			// Like the real LIMIT: rest until the price comes back to the
+			// limit or the call's window ends.
+			oe.restPaper(sig, posKey, fnoToken, fnoSymbol, key, qty, f)
+			return
+		}
 		if !ok {
 			why := fmt.Sprintf("paper resting BUY %s not filled: price %d above limit %d", fnoSymbol, f, sig.EntryLimitPaise)
 			log.Printf("%s 📋 %s", prefix, why)

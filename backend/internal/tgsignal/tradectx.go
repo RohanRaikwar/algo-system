@@ -154,10 +154,15 @@ func (cs *contexts) hold(tc *tradeCtx, m inMsg) {
 func (cs *contexts) verify(tc *tradeCtx, ver int) ([]inMsg, bool) {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
-	if ver != tc.version || tc.closed {
+	if ver != tc.version {
 		return nil, false
 	}
+	// Checked even while closed: an edit can re-arm the call (ARMED)
+	// after its check finished.
 	tc.verified = true
+	if tc.closed {
+		return nil, false
+	}
 	q := tc.queued
 	tc.queued = nil
 	return q, true
@@ -354,16 +359,25 @@ func (cs *contexts) outcome(callKey, event string, now time.Time) {
 // apply updates tc for one stratengine event. The caller holds cs.mu.
 func (tc *tradeCtx) apply(event string, now time.Time) {
 	switch event {
+	case TGEventArmed, TGEventReplaced:
+		// stratengine armed the call again (an edit of a dropped or
+		// replaced call): it is live, so its replies are read again and it
+		// waits for a new confirmation.
+		// REPLACED always waits for a new confirmation, whatever was
+		// confirmed before.
+		reopen := tc.closed
+		if reopen {
+			tc.closed, tc.closeAt, tc.queued = false, time.Time{}, nil
+		}
+		if reopen || event == TGEventReplaced {
+			tc.active, tc.held, tc.filled, tc.confirmSent = false, false, false, false
+		}
 	case TGEventActive:
 		tc.active = true
 	case TGEventEntered:
 		tc.held = true
 	case TGEventFilled:
 		tc.held, tc.filled = true, true
-	case TGEventReplaced:
-		// stratengine replaced the call (an edit): it waits for a new
-		// confirmation, whatever was confirmed before.
-		tc.active, tc.held, tc.filled, tc.confirmSent = false, false, false, false
 	case TGEventExit, TGEventDropped, TGEventRefused, TGEventEntryRefused:
 		if !tc.closed {
 			tc.closed, tc.closeAt = true, now

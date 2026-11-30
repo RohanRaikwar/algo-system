@@ -55,6 +55,7 @@ export const STEP: Record<string, string> = {
     FILLED: 'Order filled',
     PARTIAL_FILLED: 'Part sold',
     PARTIAL_EXIT: 'Target 1 hit',
+    LATE_FILL: 'Late fill',
     EXIT: 'Sold',
     SL_RAISED: 'Stop raised',
     LEVELS_SET: 'Levels set',
@@ -139,6 +140,11 @@ const RULES: Record<string, Rule[]> = {
         [/^caller (\S+) limit=(\d+)$/, m => `Caller confirmed. No live price yet. Buy order up to ${rupees(m[2])} (entry + cap).`],
         [/^caller (\S+) premium=(\d+)$/, m => `Caller confirmed at live price ${rupees(m[2])}.`],
         [/^caller (\S+)$/, () => `Caller confirmed. Buying on the next price.`],
+    ],
+    LATE_FILL: [
+        [/^fill (\d+) is (\d+) above entry (\d+): stop (\d+)→(\d+), T1 (\d+)→(\d+)$/, m =>
+            `Bought ${rupees(m[2])} above the caller's entry ${rupees(m[3])}: stop loss moved ${rupees(m[4])} → ${rupees(m[5])}` +
+            (m[6] !== '0' ? `, first target ${rupees(m[6])} → ${rupees(m[7])}.` : '.')],
     ],
     AT_STOP_WAITING: [
         [/^premium (\d+) at stop (\d+), still waiting for Active$/, m =>

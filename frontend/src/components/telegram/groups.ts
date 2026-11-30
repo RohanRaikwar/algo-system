@@ -174,6 +174,12 @@ export function buildTrades(messages: TelegramMessage[], chatId: number): Trade[
             }
         }
         for (const e of t.events) {
+            if (e.event === 'LATE_FILL' && t.levels) {
+                // The stop moved up with a late fill.
+                const m = /: stop \d+→(\d+)/.exec(e.detail);
+                if (m) t.levels = { ...t.levels, stop: Number(m[1]) };
+                continue;
+            }
             if (e.event !== 'ARMED' && e.event !== 'REPLACED') continue;
             const lv = armedLevels(e.detail);
             if (lv) t.levels = lv;
@@ -208,6 +214,9 @@ export function buildGroups(messages: TelegramMessage[], chats: number[], titles
                 openTrades: trades.filter(t => t.status.open).length,
             };
         })
+        // A chat no longer followed (removed in Manage) stays listed only
+        // while it has an open trade.
+        .filter((g, i) => i < chats.length || g.openTrades > 0)
         .sort((a, b) => b.lastAt - a.lastAt);
 }
 

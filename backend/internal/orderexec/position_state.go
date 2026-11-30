@@ -406,13 +406,22 @@ func toStr(v any) string {
 func (oe *OrderExecutor) ResumeSettlement() {
 	prefix := oe.logPrefix()
 	oe.mu.RLock()
-	var recs []OrderRecord
+	var recs, paper []OrderRecord
 	for _, r := range oe.entryOrders {
-		if r.Real && (r.Pending || r.ExitOrderID != "") {
+		switch {
+		case r.Real && (r.Pending || r.ExitOrderID != ""):
 			recs = append(recs, r)
+		case !r.Real && r.Pending:
+			paper = append(paper, r)
 		}
 	}
 	oe.mu.RUnlock()
+	// Waiting paper resting BUYs wait again (or drop if their window
+	// passed meanwhile).
+	for _, rec := range paper {
+		sig := signalFor(rec)
+		go oe.waitPaperResting(sig, oe.positionKey(sig), rec.OrderID, paperRestPoll)
+	}
 
 	for _, rec := range recs {
 		rec := rec

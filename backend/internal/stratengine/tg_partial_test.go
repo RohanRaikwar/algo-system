@@ -58,11 +58,11 @@ func TestTGHolds(t *testing.T) {
 	}
 }
 
-// A Telegram entry buys at most the call's price + ₹5 by default.
+// A Telegram entry buys at most the call's price + ₹10 by default.
 func TestTGEntryCapDefault(t *testing.T) {
 	t.Setenv("STRAT_TG_ENTRY_CAP_PAISE", "")
-	if got := LoadConfig().TGEntryCapPaise; got != 500 {
-		t.Fatalf("entry cap %d, want 500", got)
+	if got := LoadConfig().TGEntryCapPaise; got != 1000 {
+		t.Fatalf("entry cap %d, want 1000", got)
 	}
 }
 
