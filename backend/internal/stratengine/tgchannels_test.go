@@ -1,0 +1,54 @@
+package stratengine
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"trading-systemv1/internal/markethours"
+	"trading-systemv1/internal/model"
+	"trading-systemv1/internal/strategy"
+)
+
+// Dashboard channel edits apply live: a new channel gets its own
+// registered strategy, wait-for-Active follows the setting, a paused
+// channel takes no new call, and a removed one keeps its strategy.
+func TestApplyTGChannels(t *testing.T) {
+	now := time.Date(2026, 10, 27, 10, 0, 0, 0, markethours.IST) // Tuesday
+	svc, _ := tgService(&offlineFake{known: map[int64]bool{24500: true}})
+	svc.tfEngine = strategy.NewTFEngine(8)
+	ctx := context.Background()
+
+	svc.applyTGChannels(ctx, []model.TGChannel{{ChatID: 1, Strategy: "TG_HIMANSHU", WaitActive: true}}, false)
+	s := svc.tgForChat(1)
+	if s == nil || s.Name() != "TG_HIMANSHU" || !s.WaitsActive() {
+		t.Fatalf("chat 1 → %v", s)
+	}
+	if svc.tgForChat(2).Name() != strategy.TelegramSignalName {
+		t.Fatal("unlisted chat not on TELEGRAM_SIGNAL")
+	}
+	if res, err := svc.armTGSignal(ctx, tgCall(now), now); err != nil || res != strategy.TGArmed || len(s.Arms()) != 1 {
+		t.Fatalf("arm on the new channel: %s %v", res, err)
+	}
+
+	// Same strategy, now buy on price and paused: no new call.
+	svc.applyTGChannels(ctx, []model.TGChannel{{ChatID: 1, Strategy: "TG_HIMANSHU", Paused: true}}, false)
+	if svc.tgForChat(1) != s || s.WaitsActive() {
+		t.Fatal("strategy replaced or wait-for-Active not switched off")
+	}
+	call := tgCall(now)
+	call.MsgID = 3
+	if _, err := svc.armTGSignal(ctx, call, now); err == nil || !strings.Contains(err.Error(), "paused") {
+		t.Fatalf("paused channel armed: %v", err)
+	}
+
+	// Removed: routing falls back, the strategy (and its waiting call) stays.
+	svc.applyTGChannels(ctx, nil, false)
+	if svc.tgForChat(1).Name() != strategy.TelegramSignalName || svc.tgByName("TG_HIMANSHU") != s || len(s.Arms()) != 1 {
+		t.Fatal("removed channel lost its strategy")
+	}
+	if n := len(svc.tgAll()); n != 2 {
+		t.Fatalf("%d strategies, want 2", n)
+	}
+}

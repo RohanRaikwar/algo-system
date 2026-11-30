@@ -1,0 +1,180 @@
+/**
+ * Plain-words text for trade events. The detail strings come from
+ * backend/internal/strategy/telegram_signal.go and
+ * backend/internal/stratengine/tgsignal.go; prices there are paise.
+ * Anything not matched is shown as sent.
+ */
+
+/** Paise → "₹105.00". */
+export function rupees(paise: number | string): string {
+    const n = Number(paise);
+    if (!Number.isFinite(n)) return String(paise);
+    return `₹${(n / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+/** "NIFTY01DEC2625800PE" → "NIFTY 25800 PE (1 Dec)". Other symbols as they are. */
+export function contract(sym: string): string {
+    const m = /^([A-Z]+?)(\d{2})([A-Z]{3})(\d{2})(\d+)(CE|PE)$/.exec(sym);
+    if (!m) return sym;
+    const month = m[3][0] + m[3].slice(1).toLowerCase();
+    return `${m[1]} ${m[5]} ${m[6]} (${Number(m[2])} ${month})`;
+}
+
+/** "90m" / "1h30m0s" → "90 min" / "1 h 30 min". */
+export function duration(d: string): string {
+    const h = /(\d+)h/.exec(d)?.[1];
+    const mi = /(\d+)m(?!s)/.exec(d)?.[1];
+    const parts: string[] = [];
+    if (h && Number(h)) parts.push(`${h} h`);
+    if (mi && Number(mi)) parts.push(`${mi} min`);
+    return parts.length ? parts.join(' ') : d;
+}
+
+function ms(n: number | string): string {
+    const v = Number(n);
+    return v >= 1000 ? `${(v / 1000).toFixed(2)} s` : `${v} ms`;
+}
+
+const SOURCE: Record<string, string> = {
+    REGEX_FIRST: 'fast pattern read, LLM checks after',
+    REGEX: 'pattern read',
+    LLM: 'LLM read',
+    BOTH: 'pattern and LLM agree',
+};
+
+/** Short name of each step. */
+export const STEP: Record<string, string> = {
+    CALL: 'Call read',
+    EDIT: 'Call edited',
+    ARMED: 'Watching',
+    REPLACED: 'Re-armed',
+    ACTIVE: 'Caller confirmed',
+    AT_STOP_WAITING: 'Price at stop',
+    FIRST_TICK: 'First price',
+    ENTERED: 'Buy signal',
+    FILLED: 'Order filled',
+    PARTIAL_FILLED: 'Part sold',
+    PARTIAL_EXIT: 'Target 1 hit',
+    EXIT: 'Sold',
+    SL_RAISED: 'Stop raised',
+    LEVELS_SET: 'Levels set',
+    DROPPED: 'Cancelled',
+    REFUSED: 'Refused',
+    ENTRY_REFUSED: 'Entry refused',
+    EDIT_IGNORED: 'Edit ignored',
+    FOLLOW_UP_IGNORED: 'Follow-up ignored',
+    NOTE: 'Note',
+};
+
+export function stepName(event: string): string {
+    return STEP[event] ?? event.toLowerCase().replace(/_/g, ' ');
+}
+
+type Rule = [RegExp, (m: RegExpExecArray) => string];
+
+const RULES: Record<string, Rule[]> = {
+    ARMED: [
+        [/^(\S+) above (\d+) SL (\d+) \((\w+)\), waits (\S+) for Active$/, m =>
+            `Waiting for the caller to confirm (Active) on ${contract(m[1])}: entry ${rupees(m[2])}, stop loss ${rupees(m[3])}. Waits up to ${duration(m[5])}, then drops. Read by: ${SOURCE[m[4]] ?? m[4]}.`],
+        [/^(\S+) above (\d+) SL (\d+) \((\w+)\), waits (\S+)$/, m =>
+            `Watching ${contract(m[1])}. Buy when the price goes above ${rupees(m[2])}; stop loss ${rupees(m[3])}. Waits up to ${duration(m[5])}. Read by: ${SOURCE[m[4]] ?? m[4]}.`],
+    ],
+    FIRST_TICK: [
+        [/^premium=(\d+)(?: feed lag (-?\d+)ms)?$/, m =>
+            `First live price after the call: ${rupees(m[1])}.${m[2] ? ` First price age ${ms(m[2])}.` : ''}`],
+    ],
+    DROPPED: [
+        [/^premium (\d+) hit stop (\d+) before entry (\d+)$/, m =>
+            `Not bought: the price fell to ${rupees(m[1])}, below the stop loss ${rupees(m[2])}, before it reached the entry ${rupees(m[3])}.`],
+        [/^expired: no Active from the caller within (\S+) \(entry (\d+)\)$/, m =>
+            `Dropped: the caller did not confirm (Active) within ${duration(m[1])}. Entry was ${rupees(m[2])}.`],
+        [/^expired: no entry (\d+) within (\S+)$/, m =>
+            `Not bought: the price did not reach the entry ${rupees(m[1])} within ${duration(m[2])}.`],
+        [/^missed: premium (\d+) more than (\d+)% above entry (\d+)( when Active)?$/, m =>
+            `Not bought: the price ${rupees(m[1])} was already more than ${m[2]}% above the entry ${rupees(m[3])}${m[4] ? ' when the caller said Active' : ''}. Too late to buy.`],
+        [/^premium (\d+) at stop (\d+) when Active$/, m =>
+            `Not bought: the price ${rupees(m[1])} was at the stop loss ${rupees(m[2])} when the caller said Active.`],
+        [/^TG CALLER (\w+) msg=(\S+)$/, m => `Not bought: the caller's message said ${m[1].toLowerCase().replace(/_/g, ' ')}.`],
+    ],
+    ENTERED: [
+        [/^(\S+) premium=(\d+) sl=(\d+) target=(\d+) targets=\[([\d ]*)\] lots=(\d+)$/, m => {
+            const ts = m[5].trim() ? m[5].trim().split(/\s+/).map(rupees).join(', ') : rupees(m[4]);
+            return `Buy ${m[6]} lot${m[6] === '1' ? '' : 's'} of ${contract(m[1])} at ${rupees(m[2])}. Stop loss ${rupees(m[3])}, targets ${ts}.`;
+        }],
+    ],
+    FILLED: [
+        [/^(\w+) (\S+) fill=(\d+) qty=(\d+) \(signal premium (\d+)\)$/, m =>
+            `${m[1] === 'paper' ? 'Paper order' : 'Real order'} filled: ${m[4]} qty of ${contract(m[2])} at ${rupees(m[3])} (signal price ${rupees(m[5])}).`],
+    ],
+    PARTIAL_FILLED: [
+        [/^(\w+) (\S+) sold (\d+) lots \(qty (\d+)\) at (\d+), (\d+) lot\(s\) left for target (\d+)$/, m =>
+            `Sold ${m[3]} lots (${m[4]} qty) at ${rupees(m[5])}. ${m[6]} lot${m[6] === '1' ? '' : 's'} kept for the target ${rupees(m[7])}.`],
+    ],
+    PARTIAL_EXIT: [
+        [/^TG T1 premium=(\d+) t1=(\d+) entry=(\d+): sell (\d+) of (\d+) lots, rest to (\d+)$/, m =>
+            `First target ${rupees(m[2])} reached (price ${rupees(m[1])}, bought at ${rupees(m[3])}). Selling ${m[4]} of ${m[5]} lots; the rest aims for ${rupees(m[6])}.`],
+    ],
+    EXIT: [
+        [/^TG TARGET premium=(\d+) target=(\d+) entry=(\d+)$/, m =>
+            `Sold at target: the price ${rupees(m[1])} reached the target ${rupees(m[2])} (bought at ${rupees(m[3])}).`],
+        [/^TG SL premium=(\d+) sl=(\d+) entry=(\d+)$/, m =>
+            `Stop loss hit: the price fell to ${rupees(m[1])}, at or below the stop ${rupees(m[2])} (bought at ${rupees(m[3])}).`],
+        [/^TG (RAISED|MANUAL) STOP premium=(\d+) stop=(\d+) entry=(\d+) best=(\d+)$/, m =>
+            `${m[1] === 'RAISED' ? 'Raised' : 'Hand-set'} stop hit: the price fell to ${rupees(m[2])}, at or below the stop ${rupees(m[3])} (bought at ${rupees(m[4])}, best ${rupees(m[5])}).`],
+        [/^TG CALLER (\w+) msg=(\S+)$/, m => `Sold because the caller's message said ${m[1].toLowerCase().replace(/_/g, ' ')}.`],
+    ],
+    SL_RAISED: [
+        [/^(.*): stop (\d+) → (\d+)$/, m => `Stop loss moved from ${rupees(m[2])} to ${rupees(m[3])} (${m[1]}).`],
+        [/^(.*) → stop (\d+) \(was (\d+)\)$/, m => `Stop loss moved from ${rupees(m[3])} to ${rupees(m[2])} (${m[1]}).`],
+        [/^waiting call, caller (\S+)$/, () => `The caller moved the stop loss before entry.`],
+    ],
+    LEVELS_SET: [
+        [/^by hand: stop (\d+) target (\d+)$/, m => `Set by hand on the dashboard: stop loss ${rupees(m[1])}, target ${rupees(m[2])}.`],
+    ],
+    ACTIVE: [
+        [/^caller (\S+) premium=(\d+) limit=(\d+)$/, m =>
+            Number(m[2]) > Number(m[3])
+                ? `Caller confirmed. Live price ${rupees(m[2])} is already above the buy limit ${rupees(m[3])} (entry + cap): the order waits and fills only if the price comes back before the wait ends.`
+                : `Caller confirmed. Live price ${rupees(m[2])}. Buy order up to ${rupees(m[3])} (entry + cap).`],
+        [/^caller (\S+) limit=(\d+)$/, m => `Caller confirmed. No live price yet. Buy order up to ${rupees(m[2])} (entry + cap).`],
+        [/^caller (\S+) premium=(\d+)$/, m => `Caller confirmed at live price ${rupees(m[2])}.`],
+        [/^caller (\S+)$/, () => `Caller confirmed. Buying on the next price.`],
+    ],
+    AT_STOP_WAITING: [
+        [/^premium (\d+) at stop (\d+), still waiting for Active$/, m =>
+            `Price ${rupees(m[1])} touched the stop loss ${rupees(m[2])}. Still waiting for the caller; not cancelled.`],
+    ],
+};
+
+RULES.REPLACED = [
+    ...RULES.ARMED,
+    [/^(.*); entry order cancelled, waiting for a new Active$/, m => `The caller edited the call (${m[1]}). The entry order was cancelled; waiting for a new Active.`],
+];
+
+/** Longer explanation of a step, for the row tooltip; "" when none. */
+export function hint(event: string): string {
+    if (event === 'FIRST_TICK') {
+        return "First price age: time from the exchange's stamp on this price to our server. "
+            + 'The first price after subscribing is often a snapshot of the last update, so it can be older than the live feed delay. '
+            + 'Server clock not NTP-corrected.';
+    }
+    return '';
+}
+
+/** Entry and stop (paise) from a call's ARMED detail, if it has them. */
+export function armedLevels(detail: string): { entry: number; stop: number } | null {
+    const m = /above (\d+) SL (\d+)/.exec(detail);
+    return m ? { entry: Number(m[1]), stop: Number(m[2]) } : null;
+}
+
+/** Plain-words text of an event's detail; the raw detail when no rule matches. */
+export function describe(event: string, detail: string): string {
+    const d = detail.trim();
+    for (const [re, fn] of RULES[event] ?? []) {
+        const m = re.exec(d);
+        if (m) return fn(m);
+    }
+    if (event === 'CALL') return d ? `Message read as: ${d}` : 'Message read.';
+    if (event === 'EDIT') return d ? `Caller edited the call: ${d}` : 'Caller edited the call.';
+    return d;
+}

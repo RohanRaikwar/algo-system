@@ -87,7 +87,7 @@ func (r *router) waitIdle() {
 // dispatch takes one Telegram message. It never blocks on the LLM.
 func (r *router) dispatch(m inMsg, now time.Time) {
 	h := r.h
-	if !h.chats[m.ChatID] || m.Text == "" {
+	if !h.chats.has(m.ChatID) || m.Text == "" {
 		return
 	}
 	if h.status != nil {
@@ -149,7 +149,7 @@ func (r *router) callGone(tc *tradeCtx, it *item, how string) {
 // withdrawn (callGone); a deleted message in a call's thread is noted.
 func (r *router) deleted(chat int64, ids []int, now time.Time) {
 	h := r.h
-	if !h.chats[chat] {
+	if !h.chats.has(chat) {
 		return
 	}
 	for _, id := range ids {
@@ -414,6 +414,11 @@ func (r *router) verified(tc *tradeCtx, ver int, it *item, res LLMResult, err er
 // reFastExit is a reply that only says to get out of the trade.
 var reFastExit = regexp.MustCompile(`(?i)^[^\pL\d]*(exit( now| kar ?do| karo)?|ctc exit|exit at cost|(jaldi )?niklo( bhai)?|nikal jao( abhi)?|(trailing )?sl hit|all targets? done)[^\pL\d]*$`)
 
+// reTargetStep is a whole message saying one numbered target is done:
+// "FIRST TG DONE ✅", "2nd target hit", "T1 done", "Target 2 achieved".
+// It is context only, never an exit: "all targets done" is not matched.
+var reTargetStep = regexp.MustCompile(`(?i)^[^\pL\d]*((1st|2nd|3rd|[4-9]th|first|second|third|fourth|fifth)\s*(tg|tgt|trgt|target)|(tg|tgt|trgt|target|t)\s*-?\s*[1-9])\s*(done|hit|achieved|complete|completed|reached)[^\pL\d]*$`)
+
 var (
 	reSaysSLHit  = regexp.MustCompile(`(?i)\bsl hit\b`)
 	reSaysTgtHit = regexp.MustCompile(`(?i)\btargets? done\b`)
@@ -497,6 +502,13 @@ func (r *router) inContext(tc *tradeCtx, link ctxLink, it *item) {
 		return
 	case link == linkReply && !h.ctxs.isHeld(tc) && reLocalCancel.MatchString(m.Text):
 		r.localAct(tc, it, model.TGFollowUp{Action: model.TGCancel}, "cancel")
+		return
+	case reTargetStep.MatchString(m.Text):
+		// "FIRST TG DONE ✅": one target reached. Our own price ladder
+		// sells at T1 and raises the stop; the caller's note never closes
+		// the rest (only "all targets done" or an exit does).
+		h.ctxs.add(tc, m, "target step")
+		r.finish(it, decision{verdict: VerdictContext, reason: "caller's target step: the price ladder handles it", callMsgID: callID}, "")
 		return
 	case h.sched == nil:
 		r.finish(it, r.publish(it, decideRegex(it.rx, it.rxErr)), "")
@@ -751,9 +763,10 @@ func (r *router) publishCall(it *item, c model.TGSignal, verified bool) (*tradeC
 		return nil, 0, err
 	}
 	tc, ver := h.ctxs.open(c, verified, it.now)
-	log.Printf("[tgsignal] 📨 call %s (%s%s): BUY %s %d%s above %d SL %d (their targets %v) — sent→recv %dms, read %dms",
+	lo, hi := model.TGRecvLagRange(recvLagMS(m.Sent, it.now))
+	log.Printf("[tgsignal] 📨 call %s (%s%s): BUY %s %d%s above %d SL %d (their targets %v) — sent→recv %d–%dms (clock-corrected), read %dms",
 		c.Key(), c.Source, editTag(m.Edited), c.Underlying, c.Strike, c.OptionType, c.TriggerPaise, c.SLPaise, c.Targets,
-		it.now.Sub(m.Sent).Milliseconds(), c.ReadMS)
+		lo, hi, c.ReadMS)
 	return tc, ver, nil
 }
 

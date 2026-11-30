@@ -595,7 +595,7 @@ func (svc *Service) forceExitAllStrategies(reason string) []strategy.Signal {
 	for _, sr := range svc.srAll() {
 		sigs = append(sigs, sr.ForceExitAll(reason)...)
 	}
-	for _, tg := range svc.tgStrategies {
+	for _, tg := range svc.tgAll() {
 		sigs = append(sigs, tg.ForceExitAll(reason)...)
 	}
 	return sigs

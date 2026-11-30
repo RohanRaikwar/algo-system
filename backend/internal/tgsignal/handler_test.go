@@ -327,3 +327,16 @@ func TestOutcomeLine(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+func TestStatusChatTitles(t *testing.T) {
+	st := newStatusTracker(Config{ChatIDs: []int64{42, 7}})
+	st.setTitles(map[int64]string{42: "TCI Calls"})
+	snap := st.snapshot(time.Now())
+	if snap.Telegram.ChatTitles["42"] != "TCI Calls" || len(snap.Telegram.ChatTitles) != 1 {
+		t.Fatalf("titles %v", snap.Telegram.ChatTitles)
+	}
+	snap.Telegram.ChatTitles["42"] = "changed"
+	if st.snapshot(time.Now()).Telegram.ChatTitles["42"] != "TCI Calls" {
+		t.Fatal("snapshot shares the titles map")
+	}
+}

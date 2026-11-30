@@ -7,6 +7,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"trading-systemv1/internal/clockcheck"
 	"trading-systemv1/internal/mdengine"
 )
 
@@ -34,6 +35,8 @@ func main() {
 		log.Println("[mdengine] shutdown signal received")
 		cancel()
 	}()
+
+	go clockcheck.Loop(ctx, "mdengine")
 
 	if err := svc.Run(ctx); err != nil {
 		log.Fatalf("[mdengine] error: %v", err)

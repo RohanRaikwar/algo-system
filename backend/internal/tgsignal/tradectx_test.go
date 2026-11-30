@@ -39,6 +39,8 @@ func TestContextTCIConfirmsOnFirstPriceAtEntry(t *testing.T) {
 	defer f.Close()
 	h, s, j := newTestHandler(t, nil)
 	h.defs = Defaults{SLPct: 10}
+	shown := map[int]model.TGMessageView{}
+	h.sink = func(v model.TGMessageView) { shown[v.MsgID] = v }
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 1<<20), 1<<20)
 	for sc.Scan() {
@@ -59,6 +61,10 @@ func TestContextTCIConfirmsOnFirstPriceAtEntry(t *testing.T) {
 	}
 	if v, _ := verdictOf(t, j, 64); v != VerdictContext {
 		t.Fatalf("later price post verdict %s", v)
+	}
+	// The dashboard links the follow-up and the context post to their call.
+	if shown[62].CallMsgID != 0 || shown[63].CallMsgID != 62 || shown[64].CallMsgID != 62 {
+		t.Fatalf("call links 62=%d 63=%d 64=%d", shown[62].CallMsgID, shown[63].CallMsgID, shown[64].CallMsgID)
 	}
 }
 

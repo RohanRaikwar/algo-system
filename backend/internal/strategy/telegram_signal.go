@@ -84,6 +84,8 @@ type TGArm struct {
 	AboveSL bool
 	Seen    bool // a premium tick was checked against the trigger
 	Ticked  bool // FIRST_TICK reported
+	// StopNoted: AT_STOP_WAITING reported (WaitActive, before Active).
+	StopNoted bool
 }
 
 func (a TGArm) key() string { return a.FNOExchange + ":" + a.FNOToken }
@@ -125,6 +127,25 @@ const (
 // TGFirstTick is the first premium tick of an armed call's contract: the
 // subscription works and the feed delivers.
 const TGFirstTick = "FIRST_TICK"
+
+// TGAtStopWaiting: a call waiting for the caller's Active touched its
+// stop; it keeps waiting (reported once per call).
+const TGAtStopWaiting = "AT_STOP_WAITING"
+
+// WaitsActive reports whether calls wait for the caller's "Active".
+func (s *TelegramSignal) WaitsActive() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cfg.WaitActive
+}
+
+// SetWaitActive switches between buying on the caller's "Active" and on
+// price (dashboard channel settings). Waiting calls follow the new rule.
+func (s *TelegramSignal) SetWaitActive(v bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cfg.WaitActive = v
+}
 
 // firstTickDetail names the premium and the feed's lag (exchange time to
 // arrival) when both stamps are known.
@@ -393,8 +414,23 @@ func (s *TelegramSignal) activate(held bool, armIdx int, f model.TGFollowUp) (*S
 	}
 	a := &s.arms[armIdx]
 	a.Active = true
-	s.event(a.Call.Key(), "ACTIVE", "caller "+f.Key())
+	detail := "caller " + f.Key()
+	if a.Last > 0 {
+		detail += fmt.Sprintf(" premium=%d", a.Last)
+	}
 	if s.cfg.EntryCapPaise > 0 {
+		detail += fmt.Sprintf(" limit=%d", a.Call.TriggerPaise+s.cfg.EntryCapPaise)
+	}
+	s.event(a.Call.Key(), "ACTIVE", detail)
+	if s.cfg.EntryCapPaise > 0 {
+		// Before Active the stop does not drop a waiting call; refuse it
+		// here if our last price is at the stop after being above it.
+		if a.Last > 0 && a.AboveSL && a.Last <= a.Call.SLPaise {
+			drop := *a
+			s.arms = append(s.arms[:armIdx], s.arms[armIdx+1:]...)
+			s.drop(drop, fmt.Sprintf("premium %d at stop %d when Active", drop.Last, drop.Call.SLPaise))
+			return nil, "DROPPED", nil
+		}
 		price := a.Last
 		if price <= 0 {
 			price = a.Call.TriggerPaise
@@ -615,11 +651,24 @@ func (s *TelegramSignal) OnTick(tick model.Tick) *Signal {
 			drop = fmt.Sprintf("premium %d is more than %d%% from entry %d — call misread or wrong contract", price, s.cfg.MaxPriceGapPct, c.TriggerPaise)
 		case s.cfg.WaitActive && a.Active:
 			return s.tryActiveEntry(i, price, now)
+		case s.cfg.WaitActive:
+			// Waiting for the caller's "Active": the price only waits, the
+			// stop does not drop the call. Active at the stop refuses it
+			// (tryActiveEntry); no Active within ArmFor expires it.
+			if price <= c.SLPaise && a.AboveSL && !a.StopNoted {
+				a.StopNoted = true
+				s.event(c.Key(), TGAtStopWaiting, fmt.Sprintf("premium %d at stop %d, still waiting for Active", price, c.SLPaise))
+			}
+			a.Seen, a.Last = true, price
+			if price > c.SLPaise {
+				a.AboveSL = true
+			}
+			return nil
 		case price <= c.SLPaise && a.AboveSL:
 			drop = fmt.Sprintf("premium %d hit stop %d before entry %d", price, c.SLPaise, c.TriggerPaise)
-		case price <= c.SLPaise || price < c.TriggerPaise || s.cfg.WaitActive:
+		case price <= c.SLPaise || price < c.TriggerPaise:
 			// Below the entry (a premium still under the stop is a breakout
-			// call), or waiting for the caller's "Active", not for the price.
+			// call).
 			a.Seen, a.Last = true, price
 			if price > c.SLPaise {
 				a.AboveSL = true
@@ -686,7 +735,11 @@ func (s *TelegramSignal) expire(now time.Time) {
 	kept := s.arms[:0]
 	for _, a := range s.arms {
 		if now.Sub(a.ArmedAt) > s.cfg.ArmFor {
-			s.drop(a, fmt.Sprintf("expired: no entry %d within %s", a.Call.TriggerPaise, s.cfg.ArmFor))
+			if s.cfg.WaitActive && !a.Active {
+				s.drop(a, fmt.Sprintf("expired: no Active from the caller within %s (entry %d)", s.cfg.ArmFor, a.Call.TriggerPaise))
+			} else {
+				s.drop(a, fmt.Sprintf("expired: no entry %d within %s", a.Call.TriggerPaise, s.cfg.ArmFor))
+			}
 			continue
 		}
 		kept = append(kept, a)

@@ -17,8 +17,17 @@ func TestTGEntryCap(t *testing.T) {
 	if _, err := s.Arm(tgArm()); err != nil {
 		t.Fatal(err)
 	}
+	var active string
+	s.SetOnEvent(func(_, ev, d string) {
+		if ev == "ACTIVE" {
+			active = d
+		}
+	})
 	s.OnTick(tgTick("45001", 13000, time.Minute)) // 8% above 120: old chase limit would drop it
 	sig, res, err := s.FollowUp(tgFollow(9, model.TGActivate, 0))
+	if active != "caller 1:50 premium=13000 limit=12100" {
+		t.Fatalf("ACTIVE detail %q", active)
+	}
 	if err != nil || res != "ENTERED" || sig == nil {
 		t.Fatalf("active: %+v %s %v", sig, res, err)
 	}
@@ -117,5 +126,34 @@ func TestTGEditBeforeAndAfterFill(t *testing.T) {
 	res, err := s.Arm(edit)
 	if res != TGEditIgnored || err == nil || s.Position() == nil {
 		t.Fatalf("held edit: %s %v", res, err)
+	}
+}
+
+// With the cap, Active while the premium sits at the stop (after being
+// above it) is refused: before Active the stop no longer drops the call.
+func TestTGEntryCapActiveAtStop(t *testing.T) {
+	s := NewTelegramSignal("TG_VIKASH", 65, TelegramSignalConfig{MaxPriceGapPct: 40, ArmFor: 15 * time.Minute, WaitActive: true, EntryCapPaise: 100})
+	if _, err := s.Arm(tgArm()); err != nil { // trigger 120, SL 100
+		t.Fatal(err)
+	}
+	s.OnTick(tgTick("45001", 11000, time.Minute))
+	s.OnTick(tgTick("45001", 9900, 2*time.Minute))
+	if len(s.Arms()) != 1 {
+		t.Fatal("dropped on the stop before Active")
+	}
+	if sig, res, err := s.FollowUp(tgFollow(9, model.TGActivate, 0)); sig != nil || res != "DROPPED" || err != nil || len(s.Arms()) != 0 || s.Position() != nil {
+		t.Fatalf("Active at the stop: %+v %s %v", sig, res, err)
+	}
+
+	// Back above the stop before Active: buys as usual.
+	s = NewTelegramSignal("TG_VIKASH", 65, TelegramSignalConfig{MaxPriceGapPct: 40, ArmFor: 15 * time.Minute, WaitActive: true, EntryCapPaise: 100})
+	if _, err := s.Arm(tgArm()); err != nil {
+		t.Fatal(err)
+	}
+	s.OnTick(tgTick("45001", 11000, time.Minute))
+	s.OnTick(tgTick("45001", 9900, 2*time.Minute))
+	s.OnTick(tgTick("45001", 10500, 3*time.Minute))
+	if sig, res, _ := s.FollowUp(tgFollow(9, model.TGActivate, 0)); sig == nil || res != "ENTERED" {
+		t.Fatalf("Active above the stop: %+v %s", sig, res)
 	}
 }

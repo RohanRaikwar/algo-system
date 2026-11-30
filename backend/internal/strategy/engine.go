@@ -8,6 +8,7 @@ import (
 	"context"
 	"log"
 	"sort"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -121,7 +122,11 @@ type TFStrategy interface {
 // TFEngine manages registered TF strategies and routes TFCandles to them.
 // It enforces a hard gate: forming candles are never forwarded to strategies.
 type TFEngine struct {
-	strategies []TFStrategy
+	// strategies is copy-on-write: Register may run while Run/RunTicks
+	// iterate (a Telegram channel added from the dashboard). Readers load
+	// the slice once per candle/tick; no lock on the hot path.
+	strategies atomic.Pointer[[]TFStrategy]
+	regMu      sync.Mutex // serializes Register
 	signalCh   chan Signal
 	dropped    atomic.Int64
 
@@ -183,9 +188,23 @@ func NewTFEngine(signalBufferSize int) *TFEngine {
 	}
 }
 
-// Register adds a TF strategy to the engine.
+// Register adds a TF strategy to the engine. Safe while the engine runs.
 func (e *TFEngine) Register(s TFStrategy) {
-	e.strategies = append(e.strategies, s)
+	e.regMu.Lock()
+	defer e.regMu.Unlock()
+	cur := e.list()
+	next := make([]TFStrategy, len(cur), len(cur)+1)
+	copy(next, cur)
+	next = append(next, s)
+	e.strategies.Store(&next)
+}
+
+// list is the registered strategies (do not modify).
+func (e *TFEngine) list() []TFStrategy {
+	if p := e.strategies.Load(); p != nil {
+		return *p
+	}
+	return nil
 }
 
 // Signals returns the channel of signals emitted by strategies.
@@ -216,7 +235,7 @@ func (e *TFEngine) Run(ctx context.Context, tfCandleCh <-chan model.TFCandle) {
 
 			var batch []Signal
 			closeTS := tfc.TS.Add(time.Duration(tfc.TF) * time.Second)
-			for _, s := range e.strategies {
+			for _, s := range e.list() {
 				if sig := s.OnTFCandle(tfc); sig != nil {
 					if sig.SignalTS.IsZero() {
 						sig.SignalTS = closeTS
@@ -246,7 +265,7 @@ func (e *TFEngine) RunTicks(ctx context.Context, tickCh <-chan model.Tick) {
 			}
 
 			var batch []Signal
-			for _, s := range e.strategies {
+			for _, s := range e.list() {
 				if sig := s.OnTick(tick); sig != nil {
 					if sig.SignalTS.IsZero() {
 						sig.SignalTS = tick.CanonicalTS()

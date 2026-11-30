@@ -121,6 +121,7 @@ function AppShell() {
                     <Route path="/" element={<DashboardPage onOpenIndicators={() => setSettingsOpen(true)} />} />
                     <Route path="/signals" element={<SignalsPage />} />
                     <Route path="/telegram" element={<TelegramPage />} />
+                    <Route path="/telegram/:chatId" element={<TelegramPage />} />
                     <Route path="/options" element={<OptionChainPage />} />
                     <Route path="/health" element={<HealthPage />} />
                     <Route path="*" element={<Navigate to="/" replace />} />

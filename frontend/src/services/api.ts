@@ -349,6 +349,8 @@ export interface TelegramStatus {
         connected: boolean;
         user?: string;
         chats: number[];
+        /** Followed chat names keyed by chat id (channels only; others missing). */
+        chat_titles?: Record<string, string>;
         since?: string;
         last_message_at?: string;
         last_error?: string;
@@ -376,6 +378,18 @@ export interface TelegramStatus {
     verdicts: Record<string, number>;
 }
 
+/** One step of a call after it was read. ts and detail are missing on older rows. */
+export interface TelegramStage {
+    event: string;
+    /** ms after receipt, 0 = unknown. */
+    ms: number;
+    ts?: string;
+    detail?: string;
+    /** The call's option contract, when known (live price). */
+    exchange?: string;
+    token?: string;
+}
+
 export interface TelegramMessage {
     chat_id: number;
     msg_id: number;
@@ -388,17 +402,69 @@ export interface TelegramMessage {
     reason?: string;
     summary?: string;
     outcome?: string;
+    /** The call a follow-up or context message is about (missing on older rows). */
+    call_msg_id?: number;
     /** When tgsignal got the message, and how long the regex + LLM read took. */
     received_at?: string;
     read_ms?: number;
+    /** Send → receipt in ms, host clock corrected by NTP; the true lag is up to 1s less (send time is whole seconds). */
+    recv_lag_ms?: number;
     /** What stratengine did with the call, ms after receipt. */
-    timeline?: { event: string; ms: number }[];
+    timeline?: TelegramStage[];
 }
 
 export interface TelegramView {
     running: boolean;
     status: TelegramStatus | null;
     messages: TelegramMessage[];
+}
+
+/** A followed Telegram channel (GET/POST /api/telegram/channels). */
+export interface TelegramChannel {
+    chat_id: number;
+    title?: string;
+    /** Strategy name, TG_ + A-Z 0-9 _ (filled from the title when empty). */
+    strategy: string;
+    /** Buy only on the caller's "Active", not when the price crosses entry. */
+    wait_active: boolean;
+    /** Keep following, take no new calls. */
+    paused?: boolean;
+}
+
+/** A channel or group the Telegram account has joined. */
+export interface TelegramDialog {
+    chat_id: number;
+    title: string;
+    channel: boolean;
+}
+
+export interface TelegramChannelsView {
+    channels: TelegramChannel[];
+    dialogs: TelegramDialog[];
+    /** The gateway has TG_ADMIN_PIN set. */
+    editable: boolean;
+}
+
+export async function fetchTelegramChannels(): Promise<TelegramChannelsView | null> {
+    try {
+        const res = await fetch(`${BASE}/api/telegram/channels`);
+        if (!res.ok) return null;
+        return res.json();
+    } catch (error) {
+        console.error('Failed to fetch telegram channels:', error);
+        return null;
+    }
+}
+
+/** Replaces the followed channel list. Throws the gateway's message on refusal. */
+export async function saveTelegramChannels(list: TelegramChannel[], pin: string): Promise<TelegramChannel[]> {
+    const res = await fetch(`${BASE}/api/telegram/channels`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${pin}` },
+        body: JSON.stringify(list),
+    });
+    if (!res.ok) throw new Error((await res.text()).trim() || `HTTP ${res.status}`);
+    return (await res.json()).channels;
 }
 
 /** tgsignal health and the latest group messages it read. Null if the gateway is unreachable. */

@@ -32,6 +32,16 @@ func TestLocalFormats(t *testing.T) {
 		{"cancel", "cancel ❌", true},
 		{"cancel", "avoid karo", true},
 		{"cancel", "avoid gold today", false},
+		{"step", "FIRST TG DONE ✅", true},
+		{"step", "2ND TG DONE ✅", true},
+		{"step", "1st target done ✔️", true},
+		{"step", "Second target hit 🎯", true},
+		{"step", "T1 done", true},
+		{"step", "Target 2 achieved", true},
+		{"step", "TG1 DONE", true},
+		{"step", "All target done ✅", false},
+		{"step", "All targets done", false},
+		{"step", "First target done, exit all", false},
 	} {
 		var got bool
 		switch c.re {
@@ -41,6 +51,8 @@ func TestLocalFormats(t *testing.T) {
 			got = reLocalCTC.MatchString(c.text)
 		case "cancel":
 			got = reLocalCancel.MatchString(c.text)
+		case "step":
+			got = reTargetStep.MatchString(c.text)
 		}
 		if got != c.want {
 			t.Errorf("%s %q = %v, want %v", c.re, c.text, got, c.want)
@@ -94,5 +106,27 @@ func TestLocalNeedsReply(t *testing.T) {
 	h.onMessage(context.Background(), inMsg{ChatID: 42, MsgID: 2, Text: "Active", Sent: tNow}, tNow.Add(time.Second))
 	if r.calls != n+1 || len(activates(s)) != 0 {
 		t.Fatalf("reads %d (want %d), activates %v", r.calls, n+1, activates(s))
+	}
+}
+
+// "FIRST TG DONE ✅" on a held call never closes it: no follow-up and no
+// LLM read; the price ladder sells at T1 and keeps the rest.
+func TestLocalTargetStepKeepsTrade(t *testing.T) {
+	r := &fakeReader{res: llmCall(22750, "PE", "191", "182")}
+	h, s, _ := newTestHandler(t, r)
+	h.onMessage(context.Background(), msg(1, realCall), tNow)
+	h.ctxs.outcome("42:1", TGEventEntered, tNow)
+	n := r.calls
+	r.res = LLMResult{Kind: "follow_up", Action: "target_hit", Confidence: "high", AboutCall: true}
+	for i, text := range []string{"FIRST TG DONE ✅", "2ND TG DONE ✅"} {
+		h.onMessage(context.Background(), reply(2+i, 1, text), tNow)
+	}
+	if len(s.follows) != 0 || r.calls != n {
+		t.Fatalf("follow-ups %+v, LLM reads %d (want %d)", s.follows, r.calls, n)
+	}
+	// "All target done" still closes it.
+	h.onMessage(context.Background(), reply(4, 1, "All target done ✅"), tNow)
+	if len(s.follows) != 1 || s.follows[0].Action != model.TGTargetHit {
+		t.Fatalf("all done: %+v", s.follows)
 	}
 }

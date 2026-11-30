@@ -48,6 +48,10 @@ and a `GOMEMLIMIT` a little under each process's share of the container memory.
 
 tgsignal logs `Telegram DC <n>` at login. The account's home DC is fixed by Telegram; for Indian numbers it is usually DC 5 (Singapore). A server in Singapore or Mumbai is close to it either way.
 
+## 6. Warm broker connection
+
+stratengine keeps the HTTPS connection to Angel open between orders (`startKeepWarm`, every 30 s with live orders; `SmartConnect.WarmOnce`). The ping must be a real API route with the API headers: Angel's firewall answers the bare host with a "Request Rejected" page and `Connection: close`, so a ping there keeps nothing warm. Measured from Delhi on 2026-11-30: new connection 264 ms, reused 58–127 ms; Angel kept an idle API connection open for at least 65 s. From Singapore a cold order pays about three extra round trips (~180 ms).
+
 ## Measuring
 
 - tgsignal → stratengine, per call and follow-up: `⏱ telegram follow-up … sent→recv … recv→publish … publish→here …` (Telegram's sent time has 1-second resolution).

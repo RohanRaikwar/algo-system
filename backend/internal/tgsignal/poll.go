@@ -30,6 +30,10 @@ type polledChannel struct {
 	id   int64
 	hash int64
 	pts  int
+	// title is the channel's name, for the dashboard.
+	title string
+	// nextCold is when a cold channel (no open call) is asked again.
+	nextCold time.Time
 }
 
 // channelPoller fetches each channel's difference and delivers messages.
@@ -38,20 +42,53 @@ type channelPoller struct {
 	chans   []*polledChannel
 	deliver func(m tg.MessageClass, edited bool)
 	limit   int
+	// hot reports whether a channel has an open call (nil: every channel
+	// is hot). A hot channel is asked every round; a cold one at most
+	// every cold (0: every round too).
+	hot  func(id int64) bool
+	cold time.Duration
 }
 
-// pollOnce reads every channel's new messages and edits. It returns the
-// longest FLOOD_WAIT seen (0 = none) so the caller can back off.
+// pollOnce is pollAt now.
 func (p *channelPoller) pollOnce(ctx context.Context) (time.Duration, error) {
+	return p.pollAt(ctx, time.Now())
+}
+
+// due reports whether c is asked in the round at now: a hot channel
+// always, a cold one once its cold interval has passed.
+func (p *channelPoller) due(c *polledChannel, now time.Time) bool {
+	if p.cold <= 0 || p.hot == nil || p.hot(c.id) || !now.Before(c.nextCold) {
+		return true
+	}
+	return false
+}
+
+// pollAt reads the due channels' new messages and edits. Channels are
+// asked at the same time, so a call in the last channel does not wait for
+// the round trips of the others. It returns the longest FLOOD_WAIT seen
+// (0 = none) so the caller can back off. deliver may run concurrently.
+func (p *channelPoller) pollAt(ctx context.Context, now time.Time) (time.Duration, error) {
+	waits := make([]time.Duration, len(p.chans))
+	errs := make([]error, len(p.chans))
+	var wg sync.WaitGroup
+	for i, c := range p.chans {
+		if !p.due(c, now) {
+			continue
+		}
+		c.nextCold = now.Add(p.cold)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			waits[i], errs[i] = p.pollChannel(ctx, c)
+		}()
+	}
+	wg.Wait()
 	var wait time.Duration
 	var firstErr error
-	for _, c := range p.chans {
-		d, err := p.pollChannel(ctx, c)
-		if d > wait {
-			wait = d
-		}
-		if err != nil && firstErr == nil {
-			firstErr = fmt.Errorf("channel %d: %w", c.id, err)
+	for i, c := range p.chans {
+		wait = max(wait, waits[i])
+		if errs[i] != nil && firstErr == nil {
+			firstErr = fmt.Errorf("channel %d: %w", c.id, errs[i])
 		}
 	}
 	return wait, firstErr
@@ -126,6 +163,9 @@ func findChannels(ctx context.Context, api *tg.Client, ids []int64) ([]*polledCh
 			return nil
 		}
 		c := &polledChannel{id: p.ChannelID, hash: p.AccessHash}
+		if ch, ok := e.Entities.Channel(p.ChannelID); ok {
+			c.title = ch.Title
+		}
 		if d, ok := e.Dialog.(*tg.Dialog); ok {
 			c.pts, _ = d.GetPts()
 		}
@@ -158,6 +198,31 @@ func (c Config) pollInterval(now time.Time) time.Duration {
 	return c.idle()
 }
 
+// floodSlowFor is how long polling stays at floodSlowEvery or slower after
+// a FLOOD_WAIT, so a fast TG_POLL_INTERVAL does not keep hitting the limit.
+const (
+	floodSlowFor   = 30 * time.Minute
+	floodSlowEvery = 2 * time.Second
+)
+
+// pollPace is the poller's sleep between rounds: the configured interval,
+// at least floodSlowEvery for floodSlowFor after a FLOOD_WAIT, and at
+// least the FLOOD_WAIT itself.
+type pollPace struct {
+	slowUntil time.Time
+}
+
+func (p *pollPace) next(c Config, now time.Time, flood time.Duration) time.Duration {
+	if flood > 0 {
+		p.slowUntil = now.Add(flood + floodSlowFor)
+	}
+	d := c.pollInterval(now)
+	if now.Before(p.slowUntil) {
+		d = max(d, floodSlowEvery)
+	}
+	return max(d, flood)
+}
+
 func (c Config) idle() time.Duration {
 	if c.PollIdle < c.PollInterval {
 		return c.PollInterval
@@ -177,7 +242,7 @@ func (svc *Service) runPoller(ctx context.Context, api *tg.Client) {
 	var chans []*polledChannel
 	for ctx.Err() == nil {
 		var err error
-		if chans, err = findChannels(ctx, api, svc.cfg.ChatIDs); err == nil {
+		if chans, err = findChannels(ctx, api, svc.h.chats.ids()); err == nil {
 			break
 		}
 		log.Printf("[tgsignal] ⚠️ channel poll: dialog scan: %v (retry in 30s)", err)
@@ -186,17 +251,27 @@ func (svc *Service) runPoller(ctx context.Context, api *tg.Client) {
 		}
 	}
 	if len(chans) == 0 {
-		log.Printf("[tgsignal] channel poll: none of %v is a channel in the dialogs; push updates only", svc.cfg.ChatIDs)
+		log.Printf("[tgsignal] channel poll: none of %v is a channel in the dialogs; push updates only", svc.h.chats.ids())
 		return
 	}
 	ids := make([]int64, len(chans))
+	titles := make(map[int64]string, len(chans))
 	for i, c := range chans {
 		ids[i] = c.id
+		if c.title != "" {
+			titles[c.id] = c.title
+		}
 	}
-	log.Printf("[tgsignal] 🔁 channel poll on for %v: every %s in market hours, %s outside", ids, svc.cfg.PollInterval, svc.cfg.idle())
+	if svc.status != nil {
+		svc.status.setTitles(titles)
+	}
+	log.Printf("[tgsignal] 🔁 channel poll on for %v: every %s in market hours (channels without an open call every %s), %s outside",
+		ids, svc.cfg.PollInterval, max(svc.cfg.PollInterval, svc.cfg.PollCold), svc.cfg.idle())
 	p := &channelPoller{api: api, chans: chans, limit: 100,
+		hot: svc.h.ctxs.hasOpen, cold: svc.cfg.PollCold,
 		deliver: func(m tg.MessageClass, edited bool) { svc.onPolled(m, edited) }}
 	lastErr := time.Time{}
+	var pace pollPace
 	for ctx.Err() == nil {
 		wait, err := p.pollOnce(ctx)
 		if err != nil && ctx.Err() == nil && time.Since(lastErr) > time.Minute {
@@ -204,9 +279,9 @@ func (svc *Service) runPoller(ctx context.Context, api *tg.Client) {
 			log.Printf("[tgsignal] ⚠️ channel poll: %v", err)
 		}
 		if wait > 0 {
-			log.Printf("[tgsignal] ⚠️ channel poll: FLOOD_WAIT %s, pausing", wait)
+			log.Printf("[tgsignal] ⚠️ channel poll: FLOOD_WAIT %s, pausing, then at most every %s for %s", wait, floodSlowEvery, floodSlowFor)
 		}
-		if !sleepCtx(ctx, max(wait, svc.cfg.pollInterval(time.Now()))) {
+		if !sleepCtx(ctx, pace.next(svc.cfg, time.Now(), wait)) {
 			return
 		}
 	}

@@ -115,6 +115,19 @@ func (cs *contexts) open(c model.TGSignal, verified bool, now time.Time) (*trade
 	return tc, 0
 }
 
+// hasOpen reports whether chat has a call that is not closed: armed,
+// waiting for its confirmation, or held.
+func (cs *contexts) hasOpen(chat int64) bool {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	for _, tc := range cs.byChat[chat] {
+		if !tc.closed {
+			return true
+		}
+	}
+	return false
+}
+
 // isVerified reports tc.verified.
 func (cs *contexts) isVerified(tc *tradeCtx) bool {
 	cs.mu.Lock()
