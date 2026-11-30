@@ -174,6 +174,9 @@ func (svc *Service) armTGSignal(ctx context.Context, call model.TGSignal, now ti
 	if err := call.Validate(); err != nil {
 		return "", err
 	}
+	if svc.tgIsPaused(call.ChatID) {
+		return "", fmt.Errorf("channel %d is paused on the dashboard", call.ChatID)
+	}
 	if !call.ReceivedAt.IsZero() && now.Sub(call.ReceivedAt) > tgSignalMaxAge {
 		return "", fmt.Errorf("stale call from %s", call.ReceivedAt.Format(time.RFC3339))
 	}
@@ -324,19 +327,11 @@ func (svc *Service) onTGDrop(name string, a strategy.TGArm, reason string) {
 // buildTGStrategies makes TELEGRAM_SIGNAL plus one strategy per
 // STRAT_TG_CHANNELS chat, and the chat routing. Each holds its own trade.
 func (svc *Service) buildTGStrategies(cfg Config) []*strategy.TelegramSignal {
-	scfg := strategy.TelegramSignalConfig{
-		TargetPct:      cfg.TGTargetPct,
-		MaxChasePct:    cfg.TGMaxChasePct,
-		EntryCapPaise:  cfg.TGEntryCapPaise,
-		MaxPriceGapPct: cfg.TGMaxPriceGapPct,
-		LadderTrailPct: cfg.TGLadderTrailPct,
-		ArmFor:         time.Duration(cfg.TGArmMin) * time.Minute,
-		CallTargets:    cfg.TGCallTargets,
-		Lots:           max(cfg.TGLots, 0),
-		T1ExitLots:     max(cfg.TGT1ExitLots, 0),
-	}
+	scfg := svc.tgStrategyConfig(cfg)
 	main := scfg
 	main.WaitActive = slices.Contains(cfg.TGWaitActive, strategy.TelegramSignalName)
+	svc.tgMu.Lock()
+	defer svc.tgMu.Unlock()
 	svc.tgStrategies = []*strategy.TelegramSignal{strategy.NewTelegramSignal(strategy.TelegramSignalName, cfg.Qty, main)}
 	svc.tgChats = make(map[int64]*strategy.TelegramSignal)
 	byName := make(map[string]*strategy.TelegramSignal)
@@ -351,7 +346,29 @@ func (svc *Service) buildTGStrategies(cfg Config) []*strategy.TelegramSignal {
 		}
 		svc.tgChats[chat] = s
 	}
-	return svc.tgStrategies
+	return slices.Clone(svc.tgStrategies)
+}
+
+// tgStrategyConfig is the Telegram strategy settings shared by every channel.
+func (svc *Service) tgStrategyConfig(cfg Config) strategy.TelegramSignalConfig {
+	return strategy.TelegramSignalConfig{
+		TargetPct:      cfg.TGTargetPct,
+		MaxChasePct:    cfg.TGMaxChasePct,
+		EntryCapPaise:  cfg.TGEntryCapPaise,
+		MaxPriceGapPct: cfg.TGMaxPriceGapPct,
+		LadderTrailPct: cfg.TGLadderTrailPct,
+		ArmFor:         time.Duration(cfg.TGArmMin) * time.Minute,
+		CallTargets:    cfg.TGCallTargets,
+		Lots:           max(cfg.TGLots, 0),
+		T1ExitLots:     max(cfg.TGT1ExitLots, 0),
+	}
+}
+
+// tgAll is every Telegram strategy (a copy; channels added live append).
+func (svc *Service) tgAll() []*strategy.TelegramSignal {
+	svc.tgMu.RLock()
+	defer svc.tgMu.RUnlock()
+	return slices.Clone(svc.tgStrategies)
 }
 
 // tgQtyOf is a Telegram call's signal quantity: STRAT_QTY for NIFTY, lots
@@ -366,6 +383,13 @@ func (svc *Service) tgQtyOf(p underlying.Profile) int64 {
 
 // tgByName is the Telegram strategy called name, nil if none.
 func (svc *Service) tgByName(name string) *strategy.TelegramSignal {
+	svc.tgMu.RLock()
+	defer svc.tgMu.RUnlock()
+	return svc.tgByNameLocked(name)
+}
+
+// tgByNameLocked is tgByName for a caller holding tgMu.
+func (svc *Service) tgByNameLocked(name string) *strategy.TelegramSignal {
 	for _, s := range svc.tgStrategies {
 		if s.Name() == name {
 			return s
@@ -377,10 +401,12 @@ func (svc *Service) tgByName(name string) *strategy.TelegramSignal {
 // tgForChat is the strategy that trades chat's calls: its own channel
 // strategy, else TELEGRAM_SIGNAL.
 func (svc *Service) tgForChat(chat int64) *strategy.TelegramSignal {
+	svc.tgMu.RLock()
+	defer svc.tgMu.RUnlock()
 	if s := svc.tgChats[chat]; s != nil {
 		return s
 	}
-	return svc.tgByName(strategy.TelegramSignalName)
+	return svc.tgByNameLocked(strategy.TelegramSignalName)
 }
 
 // tgIndexOf is the index token and exchange of a call's underlying, empty
@@ -456,7 +482,7 @@ func (svc *Service) saveTGPosition(ctx context.Context, name string) {
 // restoreTGPosition reinstates each Telegram strategy's saved trade when
 // the executor still holds it, so its stop keeps working after a restart.
 func (svc *Service) restoreTGPosition(ctx context.Context) {
-	for _, tg := range svc.tgStrategies {
+	for _, tg := range svc.tgAll() {
 		svc.restoreTGPositionOf(ctx, tg)
 	}
 }

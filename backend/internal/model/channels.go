@@ -121,6 +121,14 @@ const (
 	// so a stratengine restart keeps the call's stop. Key only. A channel
 	// strategy (TG_VIKASH, …) uses TGPositionKeyFor.
 	TGPositionKey = "tgsignal:position"
+	// TGChannelsKey holds the followed Telegram channels ([]TGChannel,
+	// JSON), edited from the dashboard; TGChannelsChannel announces a
+	// change (gateway → tgsignal, stratengine), payload the same list.
+	// TGDialogsKey holds the channels/groups the Telegram account has
+	// joined ([]TGDialog), refreshed by tgsignal, for the "add" picker.
+	TGChannelsKey     = "tgsignal:channels"
+	TGChannelsChannel = "cmd:tgchannels"
+	TGDialogsKey      = "tgsignal:dialogs"
 
 	// TradingConfigChannel announces a dashboard config change stored in
 	// TradingConfigKey (gateway → stratengine).

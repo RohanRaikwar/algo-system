@@ -35,6 +35,8 @@ type Service struct {
 	stageMu sync.Mutex
 	// seenBy notes whether push or poll brought each message first.
 	seenBy deliveries
+	// chatsChanged restarts the channel poll after a dashboard edit.
+	chatsChanged chan struct{}
 }
 
 // New builds the service. The session file must exist (tglogin).
@@ -146,6 +148,9 @@ func (svc *Service) publishJSON(channel string, v any) error {
 func (svc *Service) Run(ctx context.Context) error {
 	defer svc.rdb.Close()
 	defer svc.journal.Close()
+	svc.chatsChanged = make(chan struct{}, 1)
+	svc.loadChannels(ctx)
+	go svc.channelsLoop(ctx)
 	go svc.outcomeLoop(ctx)
 	go svc.statusLoop(ctx)
 	defer svc.publishStatus() // final "disconnected" state
@@ -188,7 +193,7 @@ func (svc *Service) Run(ctx context.Context) error {
 		if !status.Authorized {
 			return fmt.Errorf("session %s not logged in — run: go run ./cmd/tools/tglogin", svc.cfg.SessionPath)
 		}
-		log.Printf("[tgsignal] 🟢 logged in as %s, following chats %v (Telegram DC %d)", status.User.Username, svc.cfg.ChatIDs, client.Config().ThisDC)
+		log.Printf("[tgsignal] 🟢 logged in as %s, following chats %v (Telegram DC %d)", status.User.Username, svc.h.chats.ids(), client.Config().ThisDC)
 		name := status.User.Username
 		if name == "" {
 			name = strings.TrimSpace(status.User.FirstName + " " + status.User.LastName)
@@ -197,7 +202,8 @@ func (svc *Service) Run(ctx context.Context) error {
 		svc.publishStatus()
 		pollCtx, stopPoll := context.WithCancel(ctx)
 		defer stopPoll()
-		go svc.runPoller(pollCtx, client.API())
+		go svc.pollerLoop(pollCtx, client.API())
+		go svc.dialogsLoop(pollCtx, client.API())
 		err = gaps.Run(ctx, client.API(), status.User.ID, updates.AuthOptions{})
 		svc.status.telegramDown(err)
 		return err
@@ -219,7 +225,7 @@ func (svc *Service) deliver(m tg.MessageClass, edited bool, src string) {
 		return
 	}
 	in, ok := toInMsg(msg, edited)
-	if !ok || !svc.h.chats[in.ChatID] {
+	if !ok || !svc.h.chats.has(in.ChatID) {
 		return
 	}
 	now := time.Now()

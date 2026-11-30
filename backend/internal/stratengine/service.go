@@ -49,8 +49,12 @@ type Service struct {
 	// STRAT_TG_CHANNELS chat (tgChats routes those chats).
 	tgStrategies []*strategy.TelegramSignal
 	tgChats      map[int64]*strategy.TelegramSignal
-	tgRecv       tgReceipts  // call key → tgsignal receipt time (latency timeline)
-	tgContracts  tgContracts // call key → armed option contract (live price on the dashboard)
+	tgPaused     map[int64]bool // chats paused on the dashboard: no new calls
+	// tgMu guards tgStrategies, tgChats and tgPaused: dashboard channel
+	// edits (tgChannelsLoop) change them while calls are routed.
+	tgMu        sync.RWMutex
+	tgRecv      tgReceipts  // call key → tgsignal receipt time (latency timeline)
+	tgContracts tgContracts // call key → armed option contract (live price on the dashboard)
 
 	redisReader   *redisstore.Reader
 	redisWriter   *redisstore.Writer
@@ -271,12 +275,8 @@ func (svc *Service) buildStrategies(cfg Config) {
 	}
 	if cfg.TGEnabled {
 		for _, s := range svc.buildTGStrategies(cfg) {
-			s.SetOnEvent(func(callKey, event, detail string) { svc.publishTGOutcomeAsync(s.Name(), callKey, event, detail) })
-			s.SetOnDrop(func(a strategy.TGArm, reason string) { svc.onTGDrop(s.Name(), a, reason) })
-			svc.tfEngine.Register(s)
+			svc.wireTGStrategy(s)
 			registered++
-			log.Printf("[stratengine] 🟢 registered %s (Telegram calls on %s, ladder trail %d%%, fixed target %d%%)",
-				s.Name(), model.TGSignalChannel, cfg.TGLadderTrailPct, cfg.TGTargetPct)
 		}
 	}
 	if registered == 0 {
@@ -360,6 +360,9 @@ func (svc *Service) Run(ctx context.Context) error {
 	log.Println("[stratengine] starting Strategy Engine...")
 
 	svc.restoreAndWire(ctx)
+	if svc.cfg.TGEnabled {
+		svc.loadTGChannels(ctx) // dashboard channel list over the env one
+	}
 	svc.restoreTGPosition(ctx)
 	svc.warmupRangeStrategies()
 	svc.refreshVolumeToken(ctx, time.Now())
@@ -444,12 +447,13 @@ func (svc *Service) Run(ctx context.Context) error {
 	}
 
 	// ── Dashboard position commands (cmd:position): paper SL/target/exit ──
-	if svc.cfg.SREnabled || len(svc.tgStrategies) > 0 {
+	if svc.cfg.SREnabled || len(svc.tgAll()) > 0 {
 		go svc.positionCommandLoop(ctx)
 	}
 
 	// ── Telegram group calls (cmd:tgsignal) for TELEGRAM_SIGNAL ──
-	if len(svc.tgStrategies) > 0 {
+	if len(svc.tgAll()) > 0 {
+		go svc.tgChannelsLoop(ctx)
 		go svc.tgSignalLoop(ctx)
 		go svc.tgFollowUpLoop(ctx)
 	}

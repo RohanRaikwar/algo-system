@@ -518,6 +518,8 @@ func RegisterRoutes(mux *http.ServeMux, hub *Hub, rdb *goredis.Client, ctx conte
 	// REST: NIFTY50_SR strike selection (live greeks pick, rules, last pick)
 	// REST: Telegram calls (tgsignal health + latest messages read)
 	mux.HandleFunc("/api/telegram", makeTelegramHandler(rdb, ctx))
+	// Followed Telegram channels: list (GET) and edit (POST, TG_ADMIN_PIN).
+	mux.HandleFunc("/api/telegram/channels", makeTGChannelsHandler(redisTGChannelStore{rdb}, strings.TrimSpace(os.Getenv("TG_ADMIN_PIN"))))
 
 	mux.HandleFunc("/api/strikesel", func(w http.ResponseWriter, r *http.Request) {
 		SetCORS(w, r)

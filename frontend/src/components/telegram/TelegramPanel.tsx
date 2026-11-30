@@ -10,6 +10,7 @@ import { Spinner } from '@/components/ui/spinner';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { PHONE_PORTRAIT_QUERY, useMediaQuery } from '../../hooks/useMediaQuery';
 import { errorText, footerNote, summaryGrid } from '../signals/classes';
+import { ChannelManager } from './ChannelManager';
 import { GroupList } from './GroupList';
 import { GroupScreen } from './GroupScreen';
 import { buildGroups, buildTrades } from './groups';
@@ -32,6 +33,9 @@ export function TelegramPanel() {
     const { chatId } = useParams();
     const selected = chatId ? Number(chatId) : undefined;
 
+    const [tick, setTick] = useState(0);
+    const reload = () => setTimeout(() => setTick(t => t + 1), 1500); // tgsignal applies, then its status shows the new list
+
     useEffect(() => {
         let alive = true;
         const load = async () => {
@@ -47,7 +51,7 @@ export function TelegramPanel() {
             alive = false;
             clearInterval(id);
         };
-    }, []);
+    }, [tick]);
 
     const all = useMemo(() => view?.messages ?? [], [view]);
     const chats = useMemo(() => view?.status?.telegram.chats ?? [], [view]);
@@ -169,7 +173,13 @@ export function TelegramPanel() {
                     </CollapsibleContent>
                 </Collapsible>
 
-                <div className="text-[0.74rem] font-semibold uppercase tracking-[0.04em] text-sg-faint mt-[4px]">Groups</div>
+                <div className="flex items-center justify-between mt-[4px]">
+                    <div className="flex items-center justify-between">
+                        <div className="text-[0.74rem] font-semibold uppercase tracking-[0.04em] text-sg-faint">Groups</div>
+                        <ChannelManager onSaved={reload} />
+                    </div>
+                    <ChannelManager onSaved={reload} />
+                </div>
                 <GroupList groups={groups} onOpen={openGroup} />
             </div>
         );
@@ -182,7 +192,10 @@ export function TelegramPanel() {
 
             <div className="grid grid-cols-[340px_minmax(0,1fr)] gap-[12px] items-start lte-900:grid-cols-[minmax(0,1fr)]">
                 <div className="flex flex-col gap-[6px] sticky top-[12px]">
-                    <div className="text-[0.74rem] font-semibold uppercase tracking-[0.04em] text-sg-faint">Groups</div>
+                    <div className="flex items-center justify-between">
+                        <div className="text-[0.74rem] font-semibold uppercase tracking-[0.04em] text-sg-faint">Groups</div>
+                        <ChannelManager onSaved={reload} />
+                    </div>
                     <GroupList groups={groups} selected={selected} onOpen={openGroup} />
                 </div>
                 <div className="min-w-0">

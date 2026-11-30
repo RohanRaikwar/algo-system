@@ -77,7 +77,7 @@ func TestParseDefaultPoints(t *testing.T) {
 func TestSensexSLPaidCallGetsPointDefaults(t *testing.T) {
 	h, s, _ := newTestHandler(t, nil)
 	h.defs = prodDefaults
-	h.chats[42] = true
+	h.chats.set(append(h.chats.ids(), 42))
 	h.onMessage(t.Context(), msg(1, "💠SENSEX 26 NOV 84100 PE💠\n\n↗️ BUY ABOVE :- 450 🔺\n\nStoploss : PAID"), tNow)
 	if len(s.calls) != 1 {
 		t.Fatalf("calls %+v", s.calls)

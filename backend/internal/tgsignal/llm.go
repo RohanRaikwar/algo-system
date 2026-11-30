@@ -137,7 +137,7 @@ First write "english": the message in plain English, at most 15 words. Then deci
 - activate: the caller says the call is live now: "Active", "Active 🔥", "entry active", "entry done", "abhi le lo", "entry le lo". Not: "active hone ka wait karna", "abi active nhi hua", "wait for entry" (those are noise).
 - exit: "exit", "ctc exit", "close", "book full profit", "niklo", "jaldi niklo", "nikal jao", "bahar aa jao", "exit kar do". An exit needs no price: English "get out"/"exit"/"close" about the call = exit.
 - sl_hit: "Sl hit", "Trailing sl hit"
-- target_hit: "All target done"
+- target_hit: "All target done". One numbered target ("First TG done ✅", "2nd target hit", "T1 done") is NOT target_hit: it is noise (the trade rides on to the later targets).
 - move_sl: "Sl ctc kar lena"/"SL cost" -> new_sl = the call's entry; "sl 112 par le aao" -> new_sl "112"; no price -> new_sl ""
 - cancel: "avoid", "cancel", "skip"
 Emojis are hints, not orders; a hint line explains them. Read them with the call's state: "✅" or "🎯" alone on a bought call after a target price = target_hit; "😵"/"☠" alone on a bought call = sl_hit; "❌"/"🛑" alone on a waiting call = cancel; "🔥"/"🚀" = price running (noise). When unsure, noise.`

@@ -242,7 +242,7 @@ func (svc *Service) runPoller(ctx context.Context, api *tg.Client) {
 	var chans []*polledChannel
 	for ctx.Err() == nil {
 		var err error
-		if chans, err = findChannels(ctx, api, svc.cfg.ChatIDs); err == nil {
+		if chans, err = findChannels(ctx, api, svc.h.chats.ids()); err == nil {
 			break
 		}
 		log.Printf("[tgsignal] ⚠️ channel poll: dialog scan: %v (retry in 30s)", err)
@@ -251,7 +251,7 @@ func (svc *Service) runPoller(ctx context.Context, api *tg.Client) {
 		}
 	}
 	if len(chans) == 0 {
-		log.Printf("[tgsignal] channel poll: none of %v is a channel in the dialogs; push updates only", svc.cfg.ChatIDs)
+		log.Printf("[tgsignal] channel poll: none of %v is a channel in the dialogs; push updates only", svc.h.chats.ids())
 		return
 	}
 	ids := make([]int64, len(chans))

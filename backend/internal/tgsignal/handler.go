@@ -36,7 +36,7 @@ const maxEditAge = 30 * time.Minute
 // reader, every message that can be an instruction is read by the LLM and
 // checked against the regex parser (decide).
 type handler struct {
-	chats   map[int64]bool
+	chats   *chatSet // followed chats (dashboard list; swapped live)
 	maxAge  time.Duration
 	defs    Defaults   // stop and targets for calls that leave them out
 	reader  CallReader // nil = regex only
@@ -66,11 +66,8 @@ type handler struct {
 
 func newHandler(cfg Config, reader CallReader, journal *Journal, publishCall func(model.TGSignal) error, publishFollowUp func(model.TGFollowUp) error) *handler {
 	h := &handler{
-		chats: make(map[int64]bool), maxAge: cfg.MaxAge, defs: cfg.Defaults(), reader: reader, journal: journal,
+		chats: newChatSet(cfg.ChatIDs), maxAge: cfg.MaxAge, defs: cfg.Defaults(), reader: reader, journal: journal,
 		publishCall: publishCall, publishFollowUp: publishFollowUp, seen: make(map[string]time.Time), ctxs: newContexts(),
-	}
-	for _, id := range cfg.ChatIDs {
-		h.chats[id] = true
 	}
 	if reader != nil {
 		lim := llmLimits{TPM: cfg.LLMTPM, RPM: cfg.LLMRPM, Workers: cfg.LLMWorkers, CacheTTL: cfg.LLMCacheTTL}

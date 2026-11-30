@@ -133,7 +133,19 @@ const TGFirstTick = "FIRST_TICK"
 const TGAtStopWaiting = "AT_STOP_WAITING"
 
 // WaitsActive reports whether calls wait for the caller's "Active".
-func (s *TelegramSignal) WaitsActive() bool { return s.cfg.WaitActive }
+func (s *TelegramSignal) WaitsActive() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cfg.WaitActive
+}
+
+// SetWaitActive switches between buying on the caller's "Active" and on
+// price (dashboard channel settings). Waiting calls follow the new rule.
+func (s *TelegramSignal) SetWaitActive(v bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cfg.WaitActive = v
+}
 
 // firstTickDetail names the premium and the feed's lag (exchange time to
 // arrival) when both stamps are known.

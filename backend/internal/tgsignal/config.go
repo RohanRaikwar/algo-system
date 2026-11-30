@@ -153,8 +153,6 @@ func (c Config) Validate() error {
 		return fmt.Errorf("TG_API_ID and TG_API_HASH are required (my.telegram.org)")
 	case c.SessionPath == "":
 		return fmt.Errorf("TG_SESSION_PATH cannot be empty")
-	case len(c.ChatIDs) == 0:
-		return fmt.Errorf("TG_CHAT_IDS is empty (go run ./cmd/tools/tglogin -list shows ids)")
 	case c.DefaultSLPct < 0 || c.DefaultSLPct >= 100:
 		return fmt.Errorf("TG_DEFAULT_SL_PCT %d must be 0-99", c.DefaultSLPct)
 	case c.LLM && (c.LLMAPIKey == "" || c.LLMModel == ""):

@@ -38,6 +38,13 @@ func (t *statusTracker) rollDay(now time.Time) {
 	}
 }
 
+// setChats replaces the followed chats (dashboard edit).
+func (t *statusTracker) setChats(ids []int64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.st.Telegram.Chats = append([]int64(nil), ids...)
+}
+
 // setTitles stores the followed chats' names (from the dialog scan).
 func (t *statusTracker) setTitles(titles map[int64]string) {
 	t.mu.Lock()
