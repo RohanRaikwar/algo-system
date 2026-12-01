@@ -66,6 +66,31 @@ func (l *optionLeases) pin(sub dynSub) {
 	}
 }
 
+// unpin forgets tokens stratengine no longer needs and returns sub with
+// only those no open lease still streams (they are unsubscribed now; a
+// leased one is dropped by its lease later).
+func (l *optionLeases) unpin(sub dynSub) dynSub {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := dynSub{Mode: sub.Mode, Unsub: true}
+	for _, e := range sub.Tokens {
+		var keep []string
+		for _, t := range e.Tokens {
+			k := leaseKey(e.ExchangeType, t)
+			delete(l.pinned, k)
+			if ls := l.leases[k]; ls != nil {
+				ls.live = true // the feed still carries it for the lease
+				continue
+			}
+			keep = append(keep, t)
+		}
+		if len(keep) > 0 {
+			out.Tokens = append(out.Tokens, smartconnect.TokenListEntry{ExchangeType: e.ExchangeType, Tokens: keep})
+		}
+	}
+	return out
+}
+
 // setFeed installs (or, with nil, removes) the live session's feed. A new
 // feed starts with no lease subscribed; the next renew or sweep sends them.
 func (l *optionLeases) setFeed(f feedSubscriber) {

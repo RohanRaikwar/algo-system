@@ -27,6 +27,10 @@ func TestParse(t *testing.T) {
 			"NIFTY", "PE", 22750, 19100, 18200, []int64{20200, 22100}},
 		{"stop loss words", "BUY NIFTY 24500 PUT ABOVE 120 STOP LOSS 100",
 			"NIFTY", "PE", 24500, 12000, 10000, nil},
+		{"TG keyword", "NIFTY 26200 PUT\nBUY ABOVE 250\nTG 260/290/\nSL 240",
+			"NIFTY", "PE", 26200, 25000, 24000, []int64{26000, 29000}},
+		{"TG one line", "SENSEX 83700 CALL BUY ABOVE 510 TG 530/570/600 SL 480",
+			"SENSEX", "CE", 83700, 51000, 48000, []int64{53000, 57000, 60000}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

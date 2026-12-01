@@ -208,3 +208,25 @@ func (oe *OrderExecutor) paperRestStep(sig model.Signal, posKey, orderID string,
 	}
 	return false
 }
+
+// paperStopBand is how far below its trigger a stop-limit SELL still
+// fills (its limit): the band of the exchange stop order (placeStop).
+const paperStopBand = 50
+
+// paperLevelFill is a paper exit's fill when the strategy exited at a
+// level, as the resting order would fill: a target LIMIT at the target; a
+// stop at its trigger while the price is still inside the stop's limit
+// band, else (the price gapped through) at the market fill. Other exits
+// keep the market fill.
+func paperLevelFill(sig model.Signal, ltp, market int64) int64 {
+	at := sig.ExitAtPaise
+	switch {
+	case at <= 0:
+		return market
+	case sig.ExitKind == "target":
+		return at
+	case sig.ExitKind == "stop" && ltp > 0 && ltp >= at-paperStopBand:
+		return at
+	}
+	return market
+}

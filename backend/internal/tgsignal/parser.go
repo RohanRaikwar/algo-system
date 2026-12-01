@@ -30,9 +30,9 @@ var (
 	reContract = regexp.MustCompile(`\b(\d{4,6})\s*(CE|PE|CALL|PUT)\b|\b(CE|PE|CALL|PUT)\s*(\d{4,6})\b`)
 	reTrigger  = regexp.MustCompile(`\b(?:ENTRY|ABOVE|NEAR|AROUND|BUY\s+AT)\b|@`)
 	reSL       = regexp.MustCompile(`\b(?:SL|STOP\s*LOSS|STOPLOSS)\b`)
-	reTarget   = regexp.MustCompile(`\b(?:TARGETS?|TGTS?)\b`)
+	reTarget   = regexp.MustCompile(`\b(?:TARGETS?|TGTS?|TG)\b`)
 	// "Target 1 ⛔️ 60": a numbered target line, one price each.
-	reTargetN = regexp.MustCompile(`\b(?:TARGETS?|TGTS?)\s*\d\b[^\d\n]*(\d+(?:\.\d+)?)`)
+	reTargetN = regexp.MustCompile(`\b(?:TARGETS?|TGTS?|TG)\s*\d\b[^\d\n]*(\d+(?:\.\d+)?)`)
 	// "ENTRY PRICE ➖ 50" with targets is a call even without the word BUY.
 	reEntry = regexp.MustCompile(`\bENTRY\b`)
 	// "SL 15 point" / "SL 15 pts": a distance below the entry, not a price.

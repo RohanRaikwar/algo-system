@@ -241,6 +241,8 @@ func (s *Service) shutdown() {
 type dynSub struct {
 	Mode   int
 	Tokens []smartconnect.TokenListEntry
+	// Unsub drops the tokens again (stratengine no longer needs them).
+	Unsub bool
 }
 
 // parseSubscribeCommand reads cmd:subscribe_token. Mode defaults to Quote (2)
@@ -250,6 +252,7 @@ func parseSubscribeCommand(payload string) (dynSub, bool) {
 		ExchangeType int      `json:"exchange_type"`
 		Tokens       []string `json:"tokens"`
 		Mode         int      `json:"mode"`
+		Action       string   `json:"action"` // "" / "subscribe", or "unsubscribe"
 	}
 	if err := json.Unmarshal([]byte(payload), &cmd); err != nil || len(cmd.Tokens) == 0 {
 		return dynSub{}, false
@@ -257,7 +260,8 @@ func parseSubscribeCommand(payload string) (dynSub, bool) {
 	if cmd.Mode == 0 {
 		cmd.Mode = smartconnect.ModeQuote
 	}
-	return dynSub{Mode: cmd.Mode, Tokens: []smartconnect.TokenListEntry{{ExchangeType: cmd.ExchangeType, Tokens: cmd.Tokens}}}, true
+	return dynSub{Mode: cmd.Mode, Tokens: []smartconnect.TokenListEntry{{ExchangeType: cmd.ExchangeType, Tokens: cmd.Tokens}},
+		Unsub: cmd.Action == "unsubscribe"}, true
 }
 
 // listenForDynamicSubscriptions subscribes to Redis PubSub channel "cmd:subscribe_token"
@@ -286,8 +290,18 @@ func (s *Service) listenForDynamicSubscriptions(ctx context.Context) {
 				log.Printf("[mdengine] ⚠️  invalid subscribe_token command: %s", msg.Payload)
 				continue
 			}
-			log.Printf("[mdengine] 📡 received dynamic subscribe command: mode=%d tokens=%v", sub.Mode, sub.Tokens)
-			s.leases.pin(sub)
+			if sub.Unsub {
+				// A contract the dashboard still charts keeps streaming;
+				// its lease drops it later.
+				sub = s.leases.unpin(sub)
+				if len(sub.Tokens) == 0 {
+					continue
+				}
+				log.Printf("[mdengine] 📡 received dynamic unsubscribe command: mode=%d tokens=%v", sub.Mode, sub.Tokens)
+			} else {
+				log.Printf("[mdengine] 📡 received dynamic subscribe command: mode=%d tokens=%v", sub.Mode, sub.Tokens)
+				s.leases.pin(sub)
+			}
 			select {
 			case s.dynamicSubCh <- sub:
 			default:

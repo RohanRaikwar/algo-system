@@ -390,3 +390,23 @@ func TestResting_PaperWaitsAfterRestore(t *testing.T) {
 		t.Fatalf("restored wait not dropped at the window end (%d drops)", d.n())
 	}
 }
+
+// Paper level exits fill where the resting order would: target at the
+// target, stop at the stop unless the price gapped past its band.
+func TestPaperLevelFill(t *testing.T) {
+	sig := func(at int64, kind string) model.Signal { return model.Signal{ExitAtPaise: at, ExitKind: kind} }
+	for _, c := range []struct {
+		s           model.Signal
+		ltp, market int64
+		want        int64
+	}{
+		{sig(14000, "target"), 13000, 12950, 14000},
+		{sig(12000, "stop"), 11960, 11900, 12000},
+		{sig(12000, "stop"), 11500, 11450, 11450}, // gapped through the band
+		{sig(0, ""), 11960, 11900, 11900},
+	} {
+		if got := paperLevelFill(c.s, c.ltp, c.market); got != c.want {
+			t.Errorf("%+v ltp %d: fill %d, want %d", c.s, c.ltp, got, c.want)
+		}
+	}
+}

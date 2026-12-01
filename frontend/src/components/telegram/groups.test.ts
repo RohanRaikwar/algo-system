@@ -79,8 +79,8 @@ describe('buildTrades', () => {
 
     it('drops a removed group unless it has an open trade', () => {
         const chatter = [...msgs.filter(x => x.chat_id !== 7), m({ chat_id: 7, msg_id: 20, verdict: 'NOISE' })];
-        expect(buildGroups(chatter, [42]).map(g => g.id)).toEqual([42]);
-        expect(buildGroups(msgs, [42]).map(g => g.id).sort((a, b) => a - b)).toEqual([7, 42]); // chat 7 still has an open call
+        expect(buildGroups(chatter, [42], {}, Date.parse(at('06:00:00'))).map(g => g.id)).toEqual([42]);
+        expect(buildGroups(msgs, [42], {}, Date.parse(at('06:00:00'))).map(g => g.id).sort((a, b) => a - b)).toEqual([7, 42]); // chat 7 still has an open call
     });
 });
 
@@ -119,5 +119,17 @@ describe('wait for Active status', () => {
             ],
         })], 42)[0];
         expect(t.levels).toEqual({ entry: 10500, stop: 10700 });
+    });
+
+    it('shows the stop moved by a buy below the stop', () => {
+        const t = buildTrades([m({
+            msg_id: 10, verdict: 'SENT', received_at: at('04:53:22'),
+            timeline: [
+                { event: 'ARMED', ms: 4, ts: at('04:53:24.004'), detail: 'X above 25000 SL 24000 (REGEX_FIRST), waits 90m for Active' },
+                { event: 'REBASED', ms: 9, ts: at('04:55:00.000'), detail: 'Active at premium 22670, at or below stop 24000: stop 24000→21670 (same distance from entry 25000)' },
+                { event: 'REBASED', ms: 9, ts: at('04:55:01.000'), detail: 'filled at 22700: stop 21700, targets [26000]' },
+            ],
+        })], 42)[0];
+        expect(t.levels).toEqual({ entry: 25000, stop: 21700 });
     });
 });

@@ -185,3 +185,21 @@ func (svc *Service) publishSubscriptionMode(ctx context.Context, exchType, mode 
 	}
 	log.Printf("[stratengine] 📡 published FNO subscribe command: mode=%d tokens=%v", mode, uniq)
 }
+
+// publishUnsubscribe asks mdengine to drop tokens it streams for us
+// (cmd:subscribe_token with action "unsubscribe"). A contract the
+// dashboard still charts keeps streaming until its lease ends.
+func (svc *Service) publishUnsubscribe(ctx context.Context, exchType, mode int, tokens ...string) {
+	if svc.redisWriter == nil || len(tokens) == 0 {
+		return
+	}
+	cmd, _ := json.Marshal(map[string]interface{}{
+		"exchange_type": exchType,
+		"tokens":        tokens,
+		"mode":          mode,
+		"action":        "unsubscribe",
+	})
+	if err := svc.redisWriter.Client().Publish(ctx, model.SubscribeTokenChannel, string(cmd)).Err(); err != nil {
+		log.Printf("[stratengine] ⚠️  failed to publish unsubscribe command: %v", err)
+	}
+}

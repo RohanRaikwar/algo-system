@@ -46,7 +46,7 @@ func (oe *OrderExecutor) placeStop(posKey string, rec OrderRecord) string {
 		oe.alertf("STOP not placed for %s: no broker session — position has NO exchange-side stop", posKey)
 		return ""
 	}
-	trigger, limit := gttStopLossPaise(rec.Price, oe.cfg.FNOStopLossPaise, oe.tickPaise())
+	trigger, limit := oe.stopLevels(rec)
 	tag := generateIdempotencyKey(model.Signal{StrategyName: rec.StrategyName, Side: model.PositionSide(rec.PositionSide), Action: "STOP"})
 	params := map[string]any{
 		"variety":         stopVariety,
@@ -109,7 +109,9 @@ func (oe *OrderExecutor) rearmStop(posKey string) {
 		return
 	}
 	if id := oe.placeStop(posKey, rec); id != "" {
-		oe.updateEntry(posKey, func(r *OrderRecord) { r.SLOrderID, r.SLPlacedAt = id, time.Now() })
+		oe.updateEntry(posKey, func(r *OrderRecord) { r.SLOrderID, r.SLPlacedAt, r.TargetMode = id, time.Now(), false })
+		rec.SLOrderID, rec.TargetMode = id, false
+		oe.watchLevels(posKey, rec)
 	}
 }
 
@@ -252,7 +254,11 @@ func (oe *OrderExecutor) sweepOne(posKey string) {
 	sig := signalFor(rec)
 	switch {
 	case f.Status == "complete":
-		log.Printf("%s 🛡️  stop %s FILLED for %s — closing position", oe.logPrefix(), rec.SLOrderID, posKey)
+		what := "stop"
+		if rec.TargetMode {
+			what = "target order"
+		}
+		log.Printf("%s 🛡️  %s %s FILLED for %s — closing position", oe.logPrefix(), what, rec.SLOrderID, posKey)
 		oe.updateEntry(posKey, func(r *OrderRecord) { r.SLOrderID = "" })
 		oe.finalizeExit(sig)
 		oe.reportFill(sig, "SELL", oe.fillPriceOr(f, rec.Token), rec.Quantity, true)

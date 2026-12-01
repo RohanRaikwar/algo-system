@@ -19,6 +19,9 @@ const (
 	// the waiting call now. Only strategies that wait for it
 	// (STRAT_TG_WAIT_ACTIVE) act on it.
 	TGActivate TGFollowUpAction = "activate"
+	// TGSetTargets gives the call the targets the LLM read from its
+	// message when the pattern read found none (defaults) or fewer.
+	TGSetTargets TGFollowUpAction = "set_targets"
 )
 
 // TGFollowUp is the caller's message about an earlier call. ReplyToMsgID
@@ -32,6 +35,7 @@ type TGFollowUp struct {
 	ReplyToMsgID int              `json:"reply_to_msg_id,omitempty"`
 	Action       TGFollowUpAction `json:"action"`
 	NewSLPaise   int64            `json:"new_sl_paise,omitempty"` // move_sl only
+	Targets      []int64          `json:"targets,omitempty"`      // set_targets only (paise, ascending)
 	Strike       int64            `json:"strike,omitempty"`
 	OptionType   string           `json:"option_type,omitempty"`
 	Text         string           `json:"text,omitempty"`
@@ -62,6 +66,15 @@ func (f TGFollowUp) Validate() error {
 	case TGMoveSL:
 		if f.NewSLPaise <= 0 {
 			return fmt.Errorf("move_sl without a stop")
+		}
+	case TGSetTargets:
+		if len(f.Targets) == 0 {
+			return fmt.Errorf("set_targets without targets")
+		}
+		for i, t := range f.Targets {
+			if t <= 0 || (i > 0 && t <= f.Targets[i-1]) {
+				return fmt.Errorf("set_targets: targets %v not ascending above 0", f.Targets)
+			}
 		}
 	default:
 		return fmt.Errorf("action %q", f.Action)

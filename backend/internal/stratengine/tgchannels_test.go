@@ -52,3 +52,19 @@ func TestApplyTGChannels(t *testing.T) {
 		t.Fatalf("%d strategies, want 2", n)
 	}
 }
+
+// A call's contract is in use while any Telegram call waits on it or a
+// trade holds it.
+func TestTGUsesToken(t *testing.T) {
+	svc, _ := tgService(&offlineFake{known: map[int64]bool{24500: true}})
+	svc.tfEngine = strategy.NewTFEngine(8)
+	svc.applyTGChannels(context.Background(), []model.TGChannel{{ChatID: 1, Strategy: "TG_A", WaitActive: true}}, false)
+	now := time.Date(2026, 10, 27, 10, 0, 0, 0, markethours.IST)
+	if _, err := svc.armTGSignal(context.Background(), tgCall(now), now); err != nil {
+		t.Fatal(err)
+	}
+	tok := svc.tgForChat(1).Arms()[0].FNOToken
+	if !svc.tgUsesToken(tok) || svc.tgUsesToken("999999") {
+		t.Fatalf("in use: %v / other %v", svc.tgUsesToken(tok), svc.tgUsesToken("999999"))
+	}
+}

@@ -158,3 +158,47 @@ func TestClosedCallReplyReadNotApplied(t *testing.T) {
 		t.Fatalf("price post read by the LLM")
 	}
 }
+
+// The pattern read missed the caller's targets (unknown wording): after
+// the LLM agrees with the call, its targets go to the armed call.
+func TestLLMTargetsFillMissedTargets(t *testing.T) {
+	const call = "BUY NIFTY PE 22750 ABOVE 191 SL 182 upside 202 / 221"
+	r := &scriptReader{res: func(text, _ string) (LLMResult, error) {
+		if text == call {
+			return llmCall(22750, "PE", "191", "182"), nil // targets 202, 221
+		}
+		return LLMResult{Kind: "noise", Action: "none", Confidence: "high"}, nil
+	}}
+	h, s, _ := newPipeline(t, r, true)
+	h.defs = Defaults{TargetPoints: map[string][]int64{"NIFTY": {10}}}
+	h.r.dispatch(msg(1, call), tNow)
+	h.r.waitIdle()
+	got := s.actions()
+	if len(got) != 1 || got[0] != string(model.TGSetTargets) {
+		t.Fatalf("follow-ups %v", got)
+	}
+	f := s.follows[0]
+	if f.CallKey() != "42:1" || len(f.Targets) != 2 || f.Targets[0] != 20200 || f.Targets[1] != 22100 {
+		t.Fatalf("set_targets %+v", f)
+	}
+}
+
+func TestBetterTargets(t *testing.T) {
+	rx := model.TGSignal{TriggerPaise: 25000, Targets: []int64{26000}, TargetsDefault: true}
+	if got := betterTargets(rx, []int64{26000, 29000}); len(got) != 2 {
+		t.Fatalf("default targets not replaced: %v", got)
+	}
+	if got := betterTargets(rx, []int64{24000}); got != nil {
+		t.Fatalf("target below entry taken: %v", got)
+	}
+	own := model.TGSignal{TriggerPaise: 25000, Targets: []int64{26000, 29000}}
+	if got := betterTargets(own, []int64{26000, 29000}); got != nil {
+		t.Fatalf("same targets resent: %v", got)
+	}
+	if got := betterTargets(own, []int64{26000, 29000, 31000}); len(got) != 3 {
+		t.Fatalf("more targets not taken: %v", got)
+	}
+	if got := betterTargets(own, []int64{27000}); got != nil {
+		t.Fatalf("fewer LLM targets replaced the caller's: %v", got)
+	}
+}

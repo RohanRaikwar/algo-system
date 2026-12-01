@@ -6,7 +6,7 @@ import {
 import { CHART, SG } from '../../styles/palette';
 import { IST_OFFSET } from '../../utils/helpers';
 import { useOptionLTPStore } from '../../store/useOptionLTPStore';
-import { fetchOptionCandles, watchOption, WATCH_EVERY_MS, type OptBar } from '../../services/optionChain';
+import { fetchOptionCandles, historyRetryDelay, watchOption, WATCH_EVERY_MS, type OptBar } from '../../services/optionChain';
 import { applyTick, rupees } from './liveBars';
 import { X } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -77,18 +77,31 @@ export function OptionChart({ exchange, token, symbol, fill = false, onClose }: 
 
     useEffect(() => {
         let cancelled = false;
-        setStatus('Loading 7 days…');
-        fetchOptionCandles(exchange, token, tf).then(res => {
-            if (cancelled) return;
-            bars.current = res.bars ?? [];
-            series.current?.setData(bars.current.map(toChart));
-            chart.current?.timeScale().scrollToRealTime();
-            const until = res.expires_at ? new Date(res.expires_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
-            setStatus(`${bars.current.length} bars${until ? ` · cached until ${until}` : ''}`);
-        }).catch((e: Error) => {
-            if (!cancelled) setStatus(`History unavailable: ${e.message}`);
-        });
-        return () => { cancelled = true; };
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const load = (attempt: number) => {
+            setStatus(attempt === 0 ? 'Loading 7 days…' : `Loading 7 days… (try ${attempt + 1})`);
+            fetchOptionCandles(exchange, token, tf).then(res => {
+                if (cancelled) return;
+                // Live ticks drawn while waiting stay on top of the history.
+                const live = bars.current.filter(b => !(res.bars ?? []).some(h => h.t === b.t));
+                bars.current = [...(res.bars ?? []), ...live].sort((a, b) => a.t - b.t);
+                series.current?.setData(bars.current.map(toChart));
+                chart.current?.timeScale().scrollToRealTime();
+                const until = res.expires_at ? new Date(res.expires_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+                setStatus(`${bars.current.length} bars${until ? ` · cached until ${until}` : ''}`);
+            }).catch((e: Error) => {
+                if (cancelled) return;
+                const wait = historyRetryDelay(e, attempt);
+                if (wait == null) {
+                    setStatus(`History unavailable: ${e.message}`);
+                    return;
+                }
+                setStatus(`Angel is busy, retrying history in ${wait} s…`);
+                timer = setTimeout(() => load(attempt + 1), wait * 1000);
+            });
+        };
+        load(0);
+        return () => { cancelled = true; if (timer) clearTimeout(timer); };
     }, [exchange, token, tf]);
 
     // Live ticks (pub:tick reaches every client; this picks our token).

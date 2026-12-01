@@ -34,16 +34,22 @@ function Section({ title, count, children }: { title: string; count?: number; ch
 
 /** The armed contract's live price (any pub:tick for its token), with entry and stop. */
 function LivePrice({ t }: { t: Trade }) {
-    const ltp = useOptionLTPStore(s => (t.token ? s.ltp[t.token] : undefined));
+    const live = useOptionLTPStore(s => (t.token ? s.ltp[t.token] : undefined));
     if (!t.token && !t.levels) return null;
+    // A finished call's contract is unsubscribed: its last price is stale.
+    const ltp = t.status.open ? live : undefined;
     const entry = t.levels?.entry;
     const stop = t.levels?.stop;
     const tone = !ltp || !entry ? 'text-sg-muted' : stop && ltp <= stop ? 'text-sg-loss' : ltp >= entry ? 'text-sg-profit' : 'text-sg-text';
     return (
         <div className="flex items-center gap-[10px] flex-wrap text-[0.76rem] tabular-nums" title="Live price of the picked option (ticks stream while stratengine is subscribed to it)">
-            <span className="text-sg-muted">Live</span>
-            <span className={cn('font-semibold', tone)}>{ltp ? rupees(ltp) : '—'}</span>
-            {!ltp && t.token && <span className="text-sg-faint">no tick yet (not subscribed now)</span>}
+            {t.status.open && (
+                <>
+                    <span className="text-sg-muted">Live</span>
+                    <span className={cn('font-semibold', tone)}>{ltp ? rupees(ltp) : '—'}</span>
+                    {!ltp && t.token && <span className="text-sg-faint">no tick yet (not subscribed now)</span>}
+                </>
+            )}
             {entry !== undefined && <span className="text-sg-muted">entry {rupees(entry)}</span>}
             {stop !== undefined && <span className="text-sg-muted">stop {rupees(stop)}</span>}
         </div>

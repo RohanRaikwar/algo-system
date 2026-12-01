@@ -15,9 +15,13 @@ type Tick struct {
 	// DayVolume is the exchange's cumulative traded volume for the day
 	// (Angel Quote/SnapQuote volume_trade_for_the_day); 0 when the feed
 	// doesn't provide it (LTP mode, staging sim).
-	DayVolume int64     `json:"day_volume,omitempty"`
-	TickTS    time.Time `json:"tick_ts"`            // UTC arrival timestamp
-	EventTS   time.Time `json:"event_ts,omitempty"` // exchange-provided canonical time
+	DayVolume int64 `json:"day_volume,omitempty"`
+	// DayHigh is the exchange's high of the day (paise, Quote/SnapQuote
+	// high_price_of_the_day; 0 otherwise). A rise between two snapshots
+	// shows a price the LTP of either snapshot missed.
+	DayHigh int64     `json:"day_high,omitempty"`
+	TickTS  time.Time `json:"tick_ts"`            // UTC arrival timestamp
+	EventTS time.Time `json:"event_ts,omitempty"` // exchange-provided canonical time
 
 	// SnapQuote only (options): best bid/ask (paise) and open interest.
 	// QuoteTS is the local receive time of this bid/ask; zero when the
