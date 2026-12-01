@@ -1,6 +1,7 @@
 package stratengine
 
 import (
+	"maps"
 	"path/filepath"
 	"testing"
 
@@ -71,5 +72,29 @@ func TestSRDisabledByDefault(t *testing.T) {
 	t.Setenv("STRAT_SR_ENABLED", "")
 	if LoadConfig().SREnabled {
 		t.Fatal("SR enabled by default")
+	}
+}
+
+// The entry cap is per option underlying: NIFTY 5 premium points, SENSEX
+// and BANKNIFTY 10; every channel waits for the caller's confirmation.
+func TestTGEntryCapPointsDefault(t *testing.T) {
+	t.Setenv("STRAT_TG_ENTRY_CAP_POINTS", "")
+	t.Setenv("STRAT_TG_CONFIRM_ALL", "")
+	cfg := LoadConfig()
+	want := map[string]int64{"NIFTY": 500, "SENSEX": 1000, "BANKNIFTY": 1000}
+	if !maps.Equal(cfg.TGEntryCapByIndex, want) {
+		t.Fatalf("caps %v, want %v", cfg.TGEntryCapByIndex, want)
+	}
+	if !cfg.TGConfirmAll {
+		t.Fatal("confirm-all off by default")
+	}
+	if got := parseCapPoints("NIFTY=7.5,sensex=12"); !maps.Equal(got, map[string]int64{"NIFTY": 750, "SENSEX": 1200}) {
+		t.Fatalf("parsed %v", got)
+	}
+	if got := parseCapPoints("NIFTY=x"); !maps.Equal(got, want) {
+		t.Fatalf("bad value not defaulted: %v", got)
+	}
+	if got := parseCapPoints("off"); len(got) != 0 {
+		t.Fatalf("off: %v", got)
 	}
 }

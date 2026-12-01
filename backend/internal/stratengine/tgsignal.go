@@ -335,7 +335,10 @@ func (svc *Service) onTGDrop(name string, a strategy.TGArm, reason string) {
 func (svc *Service) buildTGStrategies(cfg Config) []*strategy.TelegramSignal {
 	scfg := svc.tgStrategyConfig(cfg)
 	main := scfg
-	main.WaitActive = slices.Contains(cfg.TGWaitActive, strategy.TelegramSignalName)
+	main.WaitActive = cfg.TGConfirmAll || slices.Contains(cfg.TGWaitActive, strategy.TelegramSignalName)
+	if cfg.TGConfirmAll {
+		log.Printf("[stratengine] Telegram: every call waits for the caller's Active or price post (STRAT_TG_CONFIRM_ALL); entry cap %v paise, else %d", cfg.TGEntryCapByIndex, cfg.TGEntryCapPaise)
+	}
 	svc.tgMu.Lock()
 	defer svc.tgMu.Unlock()
 	svc.tgStrategies = []*strategy.TelegramSignal{strategy.NewTelegramSignal(strategy.TelegramSignalName, cfg.Qty, main)}
@@ -345,7 +348,7 @@ func (svc *Service) buildTGStrategies(cfg Config) []*strategy.TelegramSignal {
 		s := byName[name]
 		if s == nil {
 			c := scfg
-			c.WaitActive = slices.Contains(cfg.TGWaitActive, name)
+			c.WaitActive = cfg.TGConfirmAll || slices.Contains(cfg.TGWaitActive, name)
 			s = strategy.NewTelegramSignal(name, cfg.Qty, c)
 			byName[name] = s
 			svc.tgStrategies = append(svc.tgStrategies, s)
@@ -358,15 +361,16 @@ func (svc *Service) buildTGStrategies(cfg Config) []*strategy.TelegramSignal {
 // tgStrategyConfig is the Telegram strategy settings shared by every channel.
 func (svc *Service) tgStrategyConfig(cfg Config) strategy.TelegramSignalConfig {
 	return strategy.TelegramSignalConfig{
-		TargetPct:      cfg.TGTargetPct,
-		MaxChasePct:    cfg.TGMaxChasePct,
-		EntryCapPaise:  cfg.TGEntryCapPaise,
-		MaxPriceGapPct: cfg.TGMaxPriceGapPct,
-		LadderTrailPct: cfg.TGLadderTrailPct,
-		ArmFor:         time.Duration(cfg.TGArmMin) * time.Minute,
-		CallTargets:    cfg.TGCallTargets,
-		Lots:           max(cfg.TGLots, 0),
-		T1ExitLots:     max(cfg.TGT1ExitLots, 0),
+		TargetPct:       cfg.TGTargetPct,
+		MaxChasePct:     cfg.TGMaxChasePct,
+		EntryCapPaise:   cfg.TGEntryCapPaise,
+		EntryCapByIndex: cfg.TGEntryCapByIndex,
+		MaxPriceGapPct:  cfg.TGMaxPriceGapPct,
+		LadderTrailPct:  cfg.TGLadderTrailPct,
+		ArmFor:          time.Duration(cfg.TGArmMin) * time.Minute,
+		CallTargets:     cfg.TGCallTargets,
+		Lots:            max(cfg.TGLots, 0),
+		T1ExitLots:      max(cfg.TGT1ExitLots, 0),
 	}
 }
 
@@ -661,8 +665,13 @@ func (svc *Service) tgFilled(f orderexec.FillReport) {
 	if p == nil {
 		return
 	}
-	if p.LateApplied {
-		// The late fill moved the stop and T1: keep them across a restart.
+	if p.StopLowered && svc.orderExecutor != nil {
+		// Filled below the call's entry: the exchange stop follows the
+		// strategy's lower stop, once.
+		svc.orderExecutor.LowerStopAfterFill(strategy.Signal{StrategyName: f.Signal.StrategyName, Side: p.Arm.Call.Side()}, p.SL)
+	}
+	if p.LateApplied || p.Rebased {
+		// The fill moved the levels: keep them across a restart.
 		go svc.saveTGPosition(context.Background(), f.Signal.StrategyName)
 	}
 	mode := "paper"

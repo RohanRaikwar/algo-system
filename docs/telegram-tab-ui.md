@@ -196,8 +196,9 @@ Channels in `STRAT_TG_WAIT_ACTIVE` buy only when the caller confirms. Before tha
 |---|---|
 | Price rises above the entry | Keep waiting. No buy without Active. |
 | Price falls to the stop loss | Keep waiting (changed: it used to cancel). One "Price at stop" row is shown. |
-| Caller says Active, price between stop and cap | Buy order up to entry + cap (₹5, `STRAT_TG_ENTRY_CAP_PAISE`). |
-| Caller says Active, price already above entry + cap | The buy order still goes in at the cap and waits; it fills only if the price comes back before the wait window ends. The row says the price is above the limit. |
+| Caller says Active, price between stop and cap | Buy order up to entry + cap, in option premium points: NIFTY 5, SENSEX 10, BANKNIFTY 10 (`STRAT_TG_ENTRY_CAP_POINTS`). |
+| Caller says Active, price below entry (above stop) | Bought. Stop moves down by the same gap, so risk from our price stays the call's (event `EARLY_FILL`). Caller's targets stay. |
+| Caller says Active, price already above entry + cap | Not bought: "premium above cap when Active". No order is sent. |
 | Caller says Active, price at or below the stop (after being above it) | Not bought: "at stop when Active". |
 | No Active within the wait window (90 min) | Dropped: "the caller did not confirm (Active) within 1 h 30 min". |
 

@@ -270,6 +270,9 @@ type OrderRecord struct {
 	StopPaise   int64  `json:",omitempty"`
 	TargetPaise int64  `json:",omitempty"`
 	TargetMode  bool   `json:",omitempty"`
+	// StopLowered: the stop was moved down once after an entry filled
+	// below the call's entry (LowerStopAfterFill); never again.
+	StopLowered bool `json:",omitempty"`
 	Leg         string `json:",omitempty"` // multi-leg id (paper legs only); "" for single-leg positions
 	Short       bool   `json:",omitempty"` // leg was sold to open
 }

@@ -214,6 +214,41 @@ func (oe *OrderExecutor) MoveStop(sig model.Signal, stop int64) {
 	oe.persistLevels(posKey)
 }
 
+// LowerStopAfterFill moves the stop of a just-filled position down to
+// stop, once: an entry filled below the call's entry keeps the call's
+// risk from our buy price. Every other stop change goes through MoveStop
+// (up only). Nothing moves once an exit is out, the order rests at the
+// target, or the stop would be at or above the price. A broker refusal
+// keeps the higher stop.
+func (oe *OrderExecutor) LowerStopAfterFill(sig model.Signal, stop int64) {
+	posKey := oe.positionKey(sig)
+	kl := oe.keyLock(posKey)
+	kl.Lock()
+	defer kl.Unlock()
+	rec, ok := oe.entry(posKey)
+	if !ok || stop <= 0 || stop >= rec.StopPaise || rec.StopLowered || rec.Pending || rec.ExitOrderID != "" || rec.TargetMode {
+		return
+	}
+	if ltp := oe.GetLTP(rec.Token); ltp > 0 && stop >= ltp {
+		return
+	}
+	old := rec.StopPaise
+	rec.StopPaise, rec.StopLowered = stop, true
+	if !rec.Real || rec.SLOrderID == "" {
+		oe.updateEntry(posKey, func(r *OrderRecord) { r.StopPaise, r.StopLowered = stop, true })
+		return
+	}
+	trigger, limit := oe.stopLevels(rec)
+	start := time.Now()
+	if err := oe.modifyToStop(rec.SLOrderID, rec.Symbol, rec.Token, rec.Quantity, trigger, limit); err != nil {
+		log.Printf("%s 🛡️  stop %s for %s not lowered %d→%d after fill: %v", oe.logPrefix(), rec.SLOrderID, posKey, old, stop, err)
+		return
+	}
+	oe.updateEntry(posKey, func(r *OrderRecord) { r.StopPaise, r.StopLowered = stop, true })
+	log.Printf("%s 🛡️  STOP lowered after fill %s: %d→%d (trigger %d limit %d) in %dms", oe.logPrefix(), posKey, old, stop, trigger, limit, time.Since(start).Milliseconds())
+	oe.persistLevels(posKey)
+}
+
 // SetTarget changes the target sig's position switches to.
 func (oe *OrderExecutor) SetTarget(sig model.Signal, target int64) {
 	posKey := oe.positionKey(sig)

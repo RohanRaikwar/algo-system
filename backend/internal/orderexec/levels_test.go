@@ -167,3 +167,34 @@ func TestLevels_CallerExitOverridesTarget(t *testing.T) {
 		t.Fatalf("caller exit not sent: %+v", e)
 	}
 }
+
+// An entry filled below the call's entry lowers the resting stop once,
+// right after the fill; MoveStop still never lowers it.
+func TestLevels_LowerStopAfterFill(t *testing.T) {
+	f := &fakeAPI{autoStatus: "complete", autoAvg: 100.0}
+	oe := stopExecutor(t, f)
+	buy := realSig(model.ActionBuy)
+	buy.StopPaise = 9000
+	oe.ExecuteSignal(buy)
+	if st := f.placedStops(); len(st) != 1 || st[0]["triggerprice"] != "90.00" {
+		t.Fatalf("stop placed %v", st)
+	}
+	n := len(f.modifies())
+	oe.MoveStop(buy, 8600) // never down
+	if len(f.modifies()) != n {
+		t.Fatal("MoveStop lowered the stop")
+	}
+	oe.LowerStopAfterFill(buy, 8600)
+	m := f.modifies()
+	if len(m) != n+1 || m[n]["ordertype"] != "STOPLOSS_LIMIT" || m[n]["triggerprice"] != "86.00" || m[n]["price"] != "85.50" {
+		t.Fatalf("lowered stop %v", m)
+	}
+	oe.LowerStopAfterFill(buy, 8400) // once only
+	if len(f.modifies()) != n+1 {
+		t.Fatal("stop lowered twice")
+	}
+	rec, _ := oe.entry(oe.positionKey(buy))
+	if rec.StopPaise != 8600 || !rec.StopLowered {
+		t.Fatalf("record %+v", rec)
+	}
+}

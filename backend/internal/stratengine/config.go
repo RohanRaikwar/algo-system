@@ -62,17 +62,17 @@ type Config struct {
 	// LiveMaxDayLossTotalPaise blocks real entries once all live strategies
 	// together (one broker account) lose this much today; 0 = off.
 	LiveMaxDayLossTotalPaise int64
-	GTTStopLossPaise    int64    // GTT stop distance below entry; 0 = no SL GTT
-	GTTTargetBps        int64    // GTT target above entry in bps; 0 = no target GTT
-	OrderJournalPath    string   // SQLite order journal; real entries need it when live
-	PNLDBPath           string   // SQLite closed-trade ledger (pnlstore); "" = off
-	ProtectionMode      string   // "sl" resting stop order (default) or "gtt"
-	ExitModifiesStop    bool     // STRAT_EXIT_MODIFY_STOP: exit = modify the resting stop (default on)
-	ExecMode            string   // "chase" marketable LIMIT (default) or "market"
-	ChaseTicks          int64    // ticks through the touch
-	ChaseReprices       int      // re-prices before BUY cancel / SELL→MARKET
-	ChaseMaxBps         int64    // max BUY chase above first price
-	MarginBufferPct     int64    // margin pre-check buffer %; negative = off
+	GTTStopLossPaise         int64  // GTT stop distance below entry; 0 = no SL GTT
+	GTTTargetBps             int64  // GTT target above entry in bps; 0 = no target GTT
+	OrderJournalPath         string // SQLite order journal; real entries need it when live
+	PNLDBPath                string // SQLite closed-trade ledger (pnlstore); "" = off
+	ProtectionMode           string // "sl" resting stop order (default) or "gtt"
+	ExitModifiesStop         bool   // STRAT_EXIT_MODIFY_STOP: exit = modify the resting stop (default on)
+	ExecMode                 string // "chase" marketable LIMIT (default) or "market"
+	ChaseTicks               int64  // ticks through the touch
+	ChaseReprices            int    // re-prices before BUY cancel / SELL→MARKET
+	ChaseMaxBps              int64  // max BUY chase above first price
+	MarginBufferPct          int64  // margin pre-check buffer %; negative = off
 
 	// ── Angel One SmartAPI ──
 	AngelAPIKey   string
@@ -95,17 +95,26 @@ type Config struct {
 	RangeCostMultiple int64   // expected option gain at target ≥ this × round-trip slippage
 
 	// ── TELEGRAM_SIGNAL: option calls from a Telegram group (cmd:tgsignal) ──
-	TGEnabled     bool
-	TGTargetPct   int64 // fixed premium target above entry, % (0 = none; the ladder manages profit)
+	TGEnabled   bool
+	TGTargetPct int64 // fixed premium target above entry, % (0 = none; the ladder manages profit)
 	// TGLadderTrailPct trails the stop this % below the best premium once
 	// past the caller's last target (T1 → cost, T[i] → T[i-1] before). 0 = off.
 	TGLadderTrailPct int64
-	TGMaxChasePct int64 // refuse an entry this % above the call's trigger (TGEntryCapPaise 0 only)
+	TGMaxChasePct    int64 // refuse an entry this % above the call's trigger (TGEntryCapPaise 0 only)
 	// TGEntryCapPaise: buy with one exchange order capped at trigger + this
 	// (STRAT_TG_ENTRY_CAP_PAISE, default 1000 = ₹10; 0 = old software trigger
 	// and chased order).
 	TGEntryCapPaise int64
-	TGArmMin      int   // minutes a call waits for its trigger
+	// TGEntryCapByIndex is the cap per option underlying in premium paise
+	// (STRAT_TG_ENTRY_CAP_POINTS, premium points, default
+	// NIFTY=5,SENSEX=10,BANKNIFTY=10); others use TGEntryCapPaise. On the
+	// caller's Active a premium above entry + cap is not traded.
+	TGEntryCapByIndex map[string]int64
+	// TGConfirmAll makes every Telegram channel wait for the caller's
+	// confirmation ("Active" or a price post) before buying, whatever its
+	// wait-for-Active setting (STRAT_TG_CONFIRM_ALL, default on).
+	TGConfirmAll bool
+	TGArmMin     int // minutes a call waits for its trigger
 	// TGMaxStrikeGapPct refuses a call whose strike is this % from spot;
 	// TGMaxPriceGapPct one whose entry is this % from the live premium.
 	TGMaxStrikeGapPct int64
@@ -189,8 +198,8 @@ type Config struct {
 	// EntryChainMaxAge: an entry uses the cached option chain only; older
 	// than this refuses the entry and starts a background refresh.
 	EntryChainMaxAge time.Duration
-	PickRank         string        // delta (closest to band middle) | return (highest expected return on premium)
-	PickHoldMinutes  float64       // real trade hold (1–5h, mostly 3–4h): theta rule and return rank decay term
+	PickRank         string  // delta (closest to band middle) | return (highest expected return on premium)
+	PickHoldMinutes  float64 // real trade hold (1–5h, mostly 3–4h): theta rule and return rank decay term
 
 	PaperSlippageBps      int64 // paper fills cross the spread: LTP ± max(LTP×bps/10000, min)
 	PaperSlippageMinPaise int64
@@ -230,22 +239,22 @@ func LoadConfig() Config {
 		FNOOrderType:   config.GetEnv("STRAT_FNO_ORDER_TYPE", "MARKET"),
 		FNOProductType: config.GetEnv("STRAT_FNO_PRODUCT_TYPE", "CARRYFORWARD"),
 
-		LiveStrategies:      splitList(config.GetEnv("STRAT_LIVE_STRATEGIES", "NIFTY50_FNO")),
-		LiveLots:            config.GetEnvInt64("STRAT_LIVE_LOTS", 1),
-		FreezeQty:           config.GetEnvInt64("STRAT_FREEZE_QTY", 1800),
-		LiveMaxDayLossPaise: config.GetEnvInt64("STRAT_LIVE_MAX_DAY_LOSS_PAISE", 200000),
+		LiveStrategies:           splitList(config.GetEnv("STRAT_LIVE_STRATEGIES", "NIFTY50_FNO")),
+		LiveLots:                 config.GetEnvInt64("STRAT_LIVE_LOTS", 1),
+		FreezeQty:                config.GetEnvInt64("STRAT_FREEZE_QTY", 1800),
+		LiveMaxDayLossPaise:      config.GetEnvInt64("STRAT_LIVE_MAX_DAY_LOSS_PAISE", 200000),
 		LiveMaxDayLossTotalPaise: config.GetEnvInt64("STRAT_LIVE_MAX_DAY_LOSS_TOTAL_PAISE", 0),
-		GTTStopLossPaise:    config.GetEnvInt64("STRAT_GTT_SL_PAISE", 1000),
-		GTTTargetBps:        config.GetEnvInt64("STRAT_GTT_TARGET_BPS", 0),
-		OrderJournalPath:    config.GetEnv("STRAT_ORDER_JOURNAL_PATH", "data/orders.db"),
-		PNLDBPath:           config.GetEnv("STRAT_PNL_DB_PATH", "data/pnl.db"),
-		ProtectionMode:      config.GetEnv("STRAT_PROTECTION", "sl"),
-		ExitModifiesStop:    config.GetEnvBool("STRAT_EXIT_MODIFY_STOP", true),
-		ExecMode:            config.GetEnv("STRAT_EXEC_MODE", "chase"),
-		ChaseTicks:          config.GetEnvInt64("STRAT_CHASE_TICKS", 2),
-		ChaseReprices:       config.GetEnvInt("STRAT_CHASE_REPRICES", 3),
-		ChaseMaxBps:         config.GetEnvInt64("STRAT_CHASE_MAX_BPS", 300),
-		MarginBufferPct:     config.GetEnvInt64("STRAT_MARGIN_BUFFER_PCT", 10),
+		GTTStopLossPaise:         config.GetEnvInt64("STRAT_GTT_SL_PAISE", 1000),
+		GTTTargetBps:             config.GetEnvInt64("STRAT_GTT_TARGET_BPS", 0),
+		OrderJournalPath:         config.GetEnv("STRAT_ORDER_JOURNAL_PATH", "data/orders.db"),
+		PNLDBPath:                config.GetEnv("STRAT_PNL_DB_PATH", "data/pnl.db"),
+		ProtectionMode:           config.GetEnv("STRAT_PROTECTION", "sl"),
+		ExitModifiesStop:         config.GetEnvBool("STRAT_EXIT_MODIFY_STOP", true),
+		ExecMode:                 config.GetEnv("STRAT_EXEC_MODE", "chase"),
+		ChaseTicks:               config.GetEnvInt64("STRAT_CHASE_TICKS", 2),
+		ChaseReprices:            config.GetEnvInt("STRAT_CHASE_REPRICES", 3),
+		ChaseMaxBps:              config.GetEnvInt64("STRAT_CHASE_MAX_BPS", 300),
+		MarginBufferPct:          config.GetEnvInt64("STRAT_MARGIN_BUFFER_PCT", 10),
 
 		// Angel One
 		AngelAPIKey:   config.GetEnv("ANGEL_API_KEY", ""),
@@ -268,6 +277,8 @@ func LoadConfig() Config {
 		TGLadderTrailPct:      config.GetEnvInt64("STRAT_TG_LADDER_TRAIL_PCT", 10),
 		TGMaxChasePct:         config.GetEnvInt64("STRAT_TG_MAX_CHASE_PCT", 5),
 		TGEntryCapPaise:       config.GetEnvInt64("STRAT_TG_ENTRY_CAP_PAISE", 1000),
+		TGEntryCapByIndex:     parseCapPoints(config.GetEnv("STRAT_TG_ENTRY_CAP_POINTS", defaultTGCapPoints)),
+		TGConfirmAll:          config.GetEnvBool("STRAT_TG_CONFIRM_ALL", true),
 		TGArmMin:              config.GetEnvInt("STRAT_TG_ARM_MIN", 30),
 		TGMaxStrikeGapPct:     config.GetEnvInt64("STRAT_TG_MAX_STRIKE_GAP_PCT", 3),
 		TGMaxPriceGapPct:      config.GetEnvInt64("STRAT_TG_MAX_PRICE_GAP_PCT", 40),
@@ -420,6 +431,52 @@ func splitList(v string) []string {
 		}
 	}
 	return out
+}
+
+// defaultTGCapPoints is the Telegram entry cap per option underlying, in
+// premium points above the call's entry.
+const defaultTGCapPoints = "NIFTY=5,SENSEX=10,BANKNIFTY=10"
+
+// parseCapPoints reads "NIFTY=5,SENSEX=10" (premium points, whole or
+// decimal) into paise per underlying. "off" or empty = none. A bad value
+// logs and falls back to defaultTGCapPoints.
+func parseCapPoints(v string) map[string]int64 {
+	out := map[string]int64{}
+	v = strings.TrimSpace(v)
+	if v == "" || strings.EqualFold(v, "off") {
+		return out
+	}
+	for _, item := range splitList(v) {
+		k, n, ok := strings.Cut(item, "=")
+		k = strings.ToUpper(strings.TrimSpace(k))
+		paise, err := pointsToPaise(strings.TrimSpace(n))
+		if !ok || k == "" || err != nil || paise <= 0 {
+			log.Printf("[stratengine] STRAT_TG_ENTRY_CAP_POINTS: bad entry %q (want INDEX=points), using %s", item, defaultTGCapPoints)
+			return parseCapPoints(defaultTGCapPoints)
+		}
+		out[k] = paise
+	}
+	return out
+}
+
+// pointsToPaise turns "5" or "7.5" premium points into paise, without a
+// float.
+func pointsToPaise(s string) (int64, error) {
+	whole, frac, _ := strings.Cut(s, ".")
+	w, err := strconv.ParseInt(whole, 10, 64)
+	if err != nil {
+		return 0, err
+	}
+	if len(frac) > 2 {
+		return 0, fmt.Errorf("more than 2 decimals in %q", s)
+	}
+	f := int64(0)
+	if frac != "" {
+		if f, err = strconv.ParseInt((frac + "0")[:2], 10, 64); err != nil {
+			return 0, err
+		}
+	}
+	return w*100 + f, nil
 }
 
 // parseTGChannels reads "chat=NAME,chat=NAME". Chat ids may be Bot API

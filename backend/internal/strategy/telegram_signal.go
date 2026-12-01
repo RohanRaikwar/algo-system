@@ -3,6 +3,7 @@ package strategy
 import (
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -47,6 +48,11 @@ type TelegramSignalConfig struct {
 	// rests until it fills, an exit cancels it or the arm window ends. The
 	// order is never chased above the cap.
 	EntryCapPaise int64
+	// EntryCapByIndex is the cap per option underlying (NIFTY, SENSEX,
+	// BANKNIFTY), in premium paise; an underlying not listed uses
+	// EntryCapPaise. On the caller's Active a premium already above the
+	// cap drops the call: no order.
+	EntryCapByIndex map[string]int64
 	// MaxPriceGapPct drops a call whose first seen premium is more than
 	// this % away from its trigger: the call was misread or is for another
 	// contract. 0 = off.
@@ -111,8 +117,12 @@ type TGPosition struct {
 	LotsLeft int64 `json:"lots_left,omitempty"`
 	T1Done   bool  `json:"t1_done,omitempty"`
 	// LateApplied: the fill was above the call's entry and the stop and
-	// T1 were moved up by that much (once).
+	// every target were moved up by that much (once).
 	LateApplied bool `json:"late_applied,omitempty"`
+	// StopLowered: the fill was below the call's entry and the stop moved
+	// down to keep the call's risk (EARLY_FILL); the exchange stop follows
+	// once (orderexec LowerStopAfterFill).
+	StopLowered bool `json:"stop_lowered,omitempty"`
 	// Rebased: bought below the call's stop on the caller's Active; the
 	// levels were moved to keep the call's distances (FillEntry re-does
 	// it from the fill).
@@ -139,8 +149,12 @@ const TGTargetsSet = "TARGETS_SET"
 const TGRebased = "REBASED"
 
 // TGLateFill is the event of a fill above the call's entry: the stop and
-// T1 moved up by the difference.
+// every target moved up by the difference.
 const TGLateFill = "LATE_FILL"
+
+// TGEarlyFill is the event of a fill below the call's entry: the stop (and
+// default targets) moved down by the difference; the caller's targets stay.
+const TGEarlyFill = "EARLY_FILL"
 
 // Arm results.
 const (
@@ -448,11 +462,18 @@ func (s *TelegramSignal) activate(held bool, armIdx int, f model.TGFollowUp) (*S
 	if a.Last > 0 {
 		detail += fmt.Sprintf(" premium=%d", a.Last)
 	}
-	if s.cfg.EntryCapPaise > 0 {
-		detail += fmt.Sprintf(" limit=%d", a.Call.TriggerPaise+s.cfg.EntryCapPaise)
+	capP := s.capFor(a.Call)
+	if capP > 0 {
+		detail += fmt.Sprintf(" limit=%d", a.Call.TriggerPaise+capP)
 	}
 	s.event(a.Call.Key(), "ACTIVE", detail)
-	if s.cfg.EntryCapPaise > 0 {
+	if capP > 0 {
+		// Our premium already above the cap: no trade.
+		if limit := a.Call.TriggerPaise + capP; a.Last > limit {
+			s.drop(*a, fmt.Sprintf("premium %d above cap %d (entry %d + %d) when Active", a.Last, limit, a.Call.TriggerPaise, capP))
+			s.arms = append(s.arms[:armIdx], s.arms[armIdx+1:]...)
+			return nil, "DROPPED", nil
+		}
 		price := a.Last
 		if price <= 0 {
 			price = a.Call.TriggerPaise
@@ -497,7 +518,7 @@ func (s *TelegramSignal) tryActiveEntry(i int, price int64, now time.Time) *Sign
 		// Never above the stop yet: buy once it is, never below it.
 		s.arms[i].Seen, s.arms[i].Last = true, price
 		return nil
-	case s.cfg.EntryCapPaise == 0 && price*100 > c.TriggerPaise*(100+s.cfg.MaxChasePct):
+	case s.capFor(c) == 0 && price*100 > c.TriggerPaise*(100+s.cfg.MaxChasePct):
 		drop = fmt.Sprintf("missed: premium %d more than %d%% above entry %d when Active", price, s.cfg.MaxChasePct, c.TriggerPaise)
 	}
 	if drop != "" {
@@ -596,6 +617,9 @@ func (s *TelegramSignal) refitRebased(p *TGPosition, fill int64) {
 	}
 	if !p.ManualSL {
 		p.SL += d
+		if d < 0 {
+			p.StopLowered = true
+		}
 	}
 	if p.Arm.Call.TargetsDefault {
 		for i := range p.Targets {
@@ -608,33 +632,55 @@ func (s *TelegramSignal) refitRebased(p *TGPosition, fill int64) {
 	s.event(p.Arm.Call.Key(), TGRebased, fmt.Sprintf("filled at %d: stop %d, targets %v", fill, p.SL, p.Targets))
 }
 
-// shiftForLateFill keeps the caller's risk and first reward when we bought
-// above the call's entry: the stop and T1 move up by what we paid extra
-// (T1 never past T2). Once per trade; a stop set by hand is kept. The
-// caller holds s.mu.
+// shiftForLateFill keeps the caller's risk from where we bought. Above the
+// call's entry the stop and every target move up by what we paid extra.
+// Below it the stop moves down by the difference, default targets too;
+// the caller's own targets stay. Once per trade; a stop set by hand is
+// kept. The caller holds s.mu.
 func (s *TelegramSignal) shiftForLateFill(p *TGPosition, fill int64) {
 	late := fill - p.Arm.Call.TriggerPaise
-	if late <= 0 || p.LateApplied {
+	if late == 0 || p.LateApplied {
 		return
 	}
 	p.LateApplied = true
-	oldSL, oldT1, newT1 := p.SL, int64(0), int64(0)
+	if late < 0 {
+		s.shiftForEarlyFill(p, fill, -late)
+		return
+	}
+	oldSL := p.SL
 	if !p.ManualSL && p.SL > 0 {
 		p.SL += late
 	}
-	if len(p.Targets) > 0 {
-		oldT1 = p.Targets[0]
-		newT1 = oldT1 + late
-		if len(p.Targets) > 1 && newT1 > p.Targets[1] {
-			newT1 = p.Targets[1]
+	oldT := append([]int64(nil), p.Targets...)
+	if slices.Contains(p.Targets, p.Target) {
+		p.Target += late
+	}
+	for i := range p.Targets {
+		p.Targets[i] += late
+	}
+	s.event(p.Arm.Call.Key(), TGLateFill, fmt.Sprintf("fill %d is %d above entry %d: stop %d→%d, targets %v→%v",
+		fill, late, p.Arm.Call.TriggerPaise, oldSL, p.SL, oldT, p.Targets))
+}
+
+// shiftForEarlyFill moves the stop down by gap (we bought gap below the
+// call's entry), and default targets with it. The caller holds s.mu.
+func (s *TelegramSignal) shiftForEarlyFill(p *TGPosition, fill, gap int64) {
+	oldSL := p.SL
+	if !p.ManualSL && p.SL > 0 {
+		p.SL = max(p.SL-gap, 5)
+		p.StopLowered = p.SL < oldSL
+	}
+	oldT := append([]int64(nil), p.Targets...)
+	if p.Arm.Call.TargetsDefault {
+		if slices.Contains(p.Targets, p.Target) {
+			p.Target -= gap
 		}
-		p.Targets[0] = newT1
-		if p.Target == oldT1 {
-			p.Target = newT1
+		for i := range p.Targets {
+			p.Targets[i] -= gap
 		}
 	}
-	s.event(p.Arm.Call.Key(), TGLateFill, fmt.Sprintf("fill %d is %d above entry %d: stop %d→%d, T1 %d→%d",
-		fill, late, p.Arm.Call.TriggerPaise, oldSL, p.SL, oldT1, newT1))
+	s.event(p.Arm.Call.Key(), TGEarlyFill, fmt.Sprintf("fill %d is %d below entry %d: stop %d→%d, targets %v→%v",
+		fill, gap, p.Arm.Call.TriggerPaise, oldSL, p.SL, oldT, p.Targets))
 }
 
 // CancelEntry forgets an entry stratengine refused, so the strategy does
@@ -779,7 +825,7 @@ func (s *TelegramSignal) OnTick(tick model.Tick) *Signal {
 				a.AboveSL = true
 			}
 			return nil
-		case s.cfg.EntryCapPaise == 0 && price*100 > c.TriggerPaise*(100+s.cfg.MaxChasePct):
+		case s.capFor(c) == 0 && price*100 > c.TriggerPaise*(100+s.cfg.MaxChasePct):
 			drop = fmt.Sprintf("missed: premium %d more than %d%% above entry %d", price, s.cfg.MaxChasePct, c.TriggerPaise)
 		}
 		if drop != "" {
@@ -852,13 +898,23 @@ func (s *TelegramSignal) expire(now time.Time) {
 	s.arms = kept
 }
 
+// capFor is the entry cap (premium paise above the call's entry) for c's
+// underlying; 0 = no cap (software trigger and chased order).
+func (s *TelegramSignal) capFor(c model.TGSignal) int64 {
+	if v, ok := s.cfg.EntryCapByIndex[strings.ToUpper(c.Underlying)]; ok {
+		return v
+	}
+	return s.cfg.EntryCapPaise
+}
+
 func (s *TelegramSignal) enter(a TGArm, price int64, now time.Time) *Signal {
 	entry := price
-	if s.cfg.EntryCapPaise > 0 {
+	capP := s.capFor(a.Call)
+	if capP > 0 {
 		entry = a.Call.TriggerPaise // the exchange order's price; the fill corrects it (FillEntry)
 	}
 	p := &TGPosition{Arm: a, Entry: entry, SL: a.Call.SLPaise, Last: price, Best: price,
-		Targets: append([]int64(nil), a.Call.Targets...), EnteredTS: now, Resting: s.cfg.EntryCapPaise > 0,
+		Targets: append([]int64(nil), a.Call.Targets...), EnteredTS: now, Resting: capP > 0,
 		Lots: s.cfg.Lots, LotsLeft: s.cfg.Lots}
 	switch {
 	case s.cfg.CallTargets && len(p.Targets) > 0:
@@ -887,7 +943,7 @@ func (s *TelegramSignal) enter(a TGArm, price int64, now time.Time) *Signal {
 		StopPaise:   p.SL,
 		TargetPaise: s.orderTarget(p),
 	}
-	if cap := s.cfg.EntryCapPaise; cap > 0 {
+	if cap := capP; cap > 0 {
 		// On Active: a LIMIT at the cap, marketable now. On price: the
 		// trigger too, so the exchange fires it if the premium dipped back.
 		sig.EntryLimitPaise = c.TriggerPaise + cap
@@ -927,6 +983,7 @@ func (s *TelegramSignal) setTargets(held bool, armIdx int, targets []int64) (*Si
 		switch {
 		case p.T1Done:
 			p.Targets = append([]int64(nil), t...)
+			s.addLate(p)
 			if s.cfg.CallTargets {
 				p.Target = t[len(t)-1]
 			}
@@ -936,14 +993,7 @@ func (s *TelegramSignal) setTargets(held bool, armIdx int, targets []int64) (*Si
 				oldT1 = p.Targets[0]
 			}
 			p.Targets = append([]int64(nil), t...)
-			if p.LateApplied && !p.Rebased {
-				if late := p.Entry - c.TriggerPaise; late > 0 {
-					p.Targets[0] += late
-					if len(p.Targets) > 1 && p.Targets[0] > p.Targets[1] {
-						p.Targets[0] = p.Targets[1]
-					}
-				}
-			}
+			s.addLate(p)
 			if s.cfg.CallTargets && (p.Target == oldT1 || p.Target == 0) {
 				p.Target = p.Targets[0]
 			}
@@ -951,6 +1001,19 @@ func (s *TelegramSignal) setTargets(held bool, armIdx int, targets []int64) (*Si
 	}
 	s.event(c.Key(), TGTargetsSet, fmt.Sprintf("targets from LLM %v (were %v)", t, old))
 	return nil, TGTargetsSet, nil
+}
+
+// addLate moves new targets of a late-filled trade up by what we paid
+// above the call's entry, like shiftForLateFill. The caller holds s.mu.
+func (s *TelegramSignal) addLate(p *TGPosition) {
+	if !p.LateApplied || p.Rebased {
+		return
+	}
+	if late := p.Entry - p.Arm.Call.TriggerPaise; late > 0 {
+		for i := range p.Targets {
+			p.Targets[i] += late
+		}
+	}
 }
 
 // rebaseLevels moves a call's stop, and its default targets, by the gap
