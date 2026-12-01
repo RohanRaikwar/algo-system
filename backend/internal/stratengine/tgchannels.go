@@ -42,6 +42,9 @@ func (svc *Service) applyTGChannels(ctx context.Context, list []model.TGChannel,
 	chats := make(map[int64]*strategy.TelegramSignal, len(list))
 	paused := make(map[int64]bool)
 	for _, c := range list {
+		if svc.cfg.TGConfirmAll {
+			c.WaitActive = true // every call needs the caller's confirmation
+		}
 		s := svc.tgByNameLocked(c.Strategy)
 		if s == nil {
 			sc := svc.tgStrategyConfig(svc.cfg)

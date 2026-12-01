@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"trading-systemv1/internal/model"
 	"trading-systemv1/internal/instruments"
+	"trading-systemv1/internal/model"
 	"trading-systemv1/internal/orderexec"
 	"trading-systemv1/internal/strategy"
 )

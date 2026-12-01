@@ -1,22 +1,22 @@
 package stratengine
 
 import (
-	"slices"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"trading-systemv1/config"
+	"trading-systemv1/internal/instruments"
 	"trading-systemv1/internal/markethours"
 	"trading-systemv1/internal/model"
 	"trading-systemv1/internal/optionpicker"
-	"trading-systemv1/internal/instruments"
 	"trading-systemv1/internal/strategy"
 	"trading-systemv1/internal/underlying"
 )

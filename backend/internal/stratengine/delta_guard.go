@@ -10,8 +10,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"trading-systemv1/internal/markethours"
 	"trading-systemv1/internal/instruments"
+	"trading-systemv1/internal/markethours"
 	"trading-systemv1/internal/strategy"
 )
 

@@ -68,3 +68,19 @@ func TestTGUsesToken(t *testing.T) {
 		t.Fatalf("in use: %v / other %v", svc.tgUsesToken(tok), svc.tgUsesToken("999999"))
 	}
 }
+
+// With TGConfirmAll a channel saved without wait-for-Active still waits
+// for the caller's confirmation.
+func TestApplyTGChannelsConfirmAll(t *testing.T) {
+	svc, _ := tgService(&offlineFake{known: map[int64]bool{24500: true}})
+	svc.tfEngine = strategy.NewTFEngine(8)
+	svc.cfg.TGConfirmAll = true
+	svc.applyTGChannels(context.Background(), []model.TGChannel{{ChatID: 1, Strategy: "TG_A"}}, false)
+	if s := svc.tgForChat(1); s == nil || !s.WaitsActive() {
+		t.Fatal("new channel buys on price with confirm-all")
+	}
+	svc.applyTGChannels(context.Background(), []model.TGChannel{{ChatID: 1, Strategy: "TG_A", WaitActive: false}}, false)
+	if !svc.tgForChat(1).WaitsActive() {
+		t.Fatal("toggle switched confirmation off")
+	}
+}

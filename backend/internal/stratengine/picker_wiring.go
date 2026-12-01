@@ -8,9 +8,9 @@ import (
 	"sync"
 	"time"
 
+	"trading-systemv1/internal/instruments"
 	"trading-systemv1/internal/markethours"
 	"trading-systemv1/internal/optionpicker"
-	"trading-systemv1/internal/instruments"
 	"trading-systemv1/internal/strategy"
 	"trading-systemv1/pkg/smartconnect"
 )

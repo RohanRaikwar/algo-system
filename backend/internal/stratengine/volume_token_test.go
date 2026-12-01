@@ -15,7 +15,9 @@ type fakeFutures struct {
 	err  error
 }
 
-func (f fakeFutures) NearestFuture(string, time.Time) (*instruments.Instrument, error) { return f.inst, f.err }
+func (f fakeFutures) NearestFuture(string, time.Time) (*instruments.Instrument, error) {
+	return f.inst, f.err
+}
 
 func TestRefreshVolumeToken(t *testing.T) {
 	var sent []string
