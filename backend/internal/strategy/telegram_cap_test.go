@@ -129,8 +129,9 @@ func TestTGEditBeforeAndAfterFill(t *testing.T) {
 	}
 }
 
-// With the cap, Active while the premium sits at the stop (after being
-// above it) is refused: before Active the stop no longer drops the call.
+// With the cap, the caller's Active buys even with the premium below the
+// stop: the stop (and default targets) move to the call's distance from
+// the buy price. Before Active the stop never drops the call.
 func TestTGEntryCapActiveAtStop(t *testing.T) {
 	s := NewTelegramSignal("TG_VIKASH", 65, TelegramSignalConfig{MaxPriceGapPct: 40, ArmFor: 15 * time.Minute, WaitActive: true, EntryCapPaise: 100})
 	if _, err := s.Arm(tgArm()); err != nil { // trigger 120, SL 100
@@ -141,8 +142,44 @@ func TestTGEntryCapActiveAtStop(t *testing.T) {
 	if len(s.Arms()) != 1 {
 		t.Fatal("dropped on the stop before Active")
 	}
-	if sig, res, err := s.FollowUp(tgFollow(9, model.TGActivate, 0)); sig != nil || res != "DROPPED" || err != nil || len(s.Arms()) != 0 || s.Position() != nil {
-		t.Fatalf("Active at the stop: %+v %s %v", sig, res, err)
+	var rebased []string
+	s.SetOnEvent(func(_, ev, d string) {
+		if ev == TGRebased {
+			rebased = append(rebased, d)
+		}
+	})
+	sig, res, err := s.FollowUp(tgFollow(9, model.TGActivate, 0))
+	if sig == nil || res != "ENTERED" || err != nil {
+		t.Fatalf("Active below the stop: %+v %s %v", sig, res, err)
+	}
+	// Bought at 99: stop moved 20 below it (the call's 120/100 distance),
+	// the caller's own targets kept.
+	if p := s.Position(); p.SL != 7900 || sig.StopPaise != 7900 || p.Targets[0] != 14000 || !p.Rebased || len(rebased) != 1 {
+		t.Fatalf("rebased position %+v events %q", p, rebased)
+	}
+	s.FillEntry(SideCall, 9950) // the fill moves them with it
+	if p := s.Position(); p.SL != 7950 || p.Entry != 9950 || p.Targets[0] != 14000 {
+		t.Fatalf("after fill %+v", p)
+	}
+
+	// Default targets move too.
+	s = NewTelegramSignal("TG_VIKASH", 65, TelegramSignalConfig{MaxPriceGapPct: 40, ArmFor: 15 * time.Minute, WaitActive: true, EntryCapPaise: 100, CallTargets: true})
+	def := tgArm()
+	def.Call.Targets, def.Call.TargetsDefault = []int64{13000}, true
+	if _, err := s.Arm(def); err != nil {
+		t.Fatal(err)
+	}
+	s.OnTick(tgTick("45001", 11000, time.Minute))
+	s.OnTick(tgTick("45001", 9900, 2*time.Minute))
+	if sig, res, _ := s.FollowUp(tgFollow(9, model.TGActivate, 0)); sig == nil || res != "ENTERED" {
+		t.Fatalf("default targets: %+v %s", sig, res)
+	}
+	if p := s.Position(); p.SL != 7900 || p.Targets[0] != 10900 || p.Target != 10900 {
+		t.Fatalf("default target not moved %+v", p)
+	}
+	s.FillEntry(SideCall, 9950)
+	if p := s.Position(); p.SL != 7950 || p.Targets[0] != 10950 || p.Target != 10950 {
+		t.Fatalf("default target after fill %+v", p)
 	}
 
 	// Back above the stop before Active: buys as usual.
@@ -208,5 +245,94 @@ func TestTGLateFillShiftsStopAndT1(t *testing.T) {
 	s.FillEntry(SideCall, 11950)
 	if p := s.Position(); p.SL != 10000 || p.Targets[0] != 14000 || p.LateApplied || len(*evs) != 0 {
 		t.Fatalf("early fill shifted %+v", p)
+	}
+}
+
+// A target touched between two snapshots (the day high rose past it while
+// both LTPs are below) still exits there; a day high from before the entry
+// does not; level exits carry their level for the executor.
+func TestTGDayHighTouchAndExitLevels(t *testing.T) {
+	s := NewTelegramSignal("TG_TCI", 65, TelegramSignalConfig{MaxPriceGapPct: 40, ArmFor: 15 * time.Minute,
+		CallTargets: true, Lots: 3, T1ExitLots: 2, LadderTrailPct: 10})
+	if _, err := s.Arm(tgArm()); err != nil { // entry 120, SL 100, T 140/160
+		t.Fatal(err)
+	}
+	tick := func(price, high int64, at time.Duration) *Signal {
+		tk := tgTick("45001", price, at)
+		tk.DayHigh = high
+		return s.OnTick(tk)
+	}
+	tick(11900, 0, time.Minute)
+	buy := tick(12000, 0, 2*time.Minute)
+	if buy == nil || buy.Action != ActionBuy || buy.StopPaise != 10000 || buy.TargetPaise != 16000 {
+		t.Fatalf("buy %+v", buy)
+	}
+	if sig := tick(13000, 15000, 3*time.Minute); sig != nil { // day high from before the entry
+		t.Fatalf("old day high exited: %+v", sig)
+	}
+	sig := tick(13000, 15000, 4*time.Minute) // no rise
+	if sig != nil {
+		t.Fatalf("no rise exited: %+v", sig)
+	}
+	// LTP 13000 both times, but the day high moved 15000 → 15100: a trade
+	// at 15100 happened in between, past T1.
+	sig = tick(13000, 15100, 5*time.Minute)
+	if sig == nil || sig.ExitLots != 2 || sig.ExitAtPaise != 14000 || sig.ExitKind != ExitAtTarget {
+		t.Fatalf("T1 touch %+v", sig)
+	}
+	if p := s.Position(); p.SL != 12000 {
+		t.Fatalf("stop not to entry after T1: %+v", p)
+	}
+	sig = tick(11950, 15100, 6*time.Minute)
+	if sig == nil || sig.Action != ActionExit || sig.ExitAtPaise != 12000 || sig.ExitKind != ExitAtStop {
+		t.Fatalf("raised stop exit %+v", sig)
+	}
+}
+
+// set_targets gives a waiting call or an open trade the LLM's targets.
+func TestTGSetTargets(t *testing.T) {
+	newS := func() *TelegramSignal {
+		return NewTelegramSignal("TG_X", 65, TelegramSignalConfig{MaxPriceGapPct: 40, ArmFor: 15 * time.Minute,
+			WaitActive: true, EntryCapPaise: 1000, CallTargets: true, Lots: 3, T1ExitLots: 2})
+	}
+	set := func(targets ...int64) model.TGFollowUp {
+		f := tgFollow(9, model.TGSetTargets, 0)
+		f.Targets = targets
+		return f
+	}
+	def := tgArm() // entry 120
+	def.Call.Targets, def.Call.TargetsDefault = []int64{13000}, true
+
+	// Waiting: the call takes them, an Active then trades them.
+	s := newS()
+	if _, err := s.Arm(def); err != nil {
+		t.Fatal(err)
+	}
+	if _, res, err := s.FollowUp(set(13000, 16000)); err != nil || res != TGTargetsSet {
+		t.Fatalf("waiting: %s %v", res, err)
+	}
+	if a := s.Arms()[0]; len(a.Call.Targets) != 2 || a.Call.TargetsDefault {
+		t.Fatalf("arm %+v", a.Call)
+	}
+	sig, _, _ := s.FollowUp(tgFollow(9, model.TGActivate, 0))
+	if p := s.Position(); p.Target != 13000 || len(p.Targets) != 2 || sig.TargetPaise != 16000 {
+		t.Fatalf("bought %+v sig target %d", p, sig.TargetPaise)
+	}
+
+	// Bought late (fill 127): T1 keeps the late shift.
+	s = newS()
+	s.Arm(def)
+	s.FollowUp(tgFollow(9, model.TGActivate, 0))
+	s.FillEntry(SideCall, 12700)
+	if _, res, err := s.FollowUp(set(14000, 16000)); err != nil || res != TGTargetsSet {
+		t.Fatalf("held: %s %v", res, err)
+	}
+	if p := s.Position(); p.Targets[0] != 14700 || p.Targets[1] != 16000 || p.Target != 14700 {
+		t.Fatalf("held targets %+v", p)
+	}
+
+	// Targets at or below the entry are refused.
+	if _, _, err := s.FollowUp(set(11000)); err == nil {
+		t.Fatal("target below entry taken")
 	}
 }

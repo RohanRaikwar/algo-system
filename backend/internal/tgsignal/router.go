@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -375,6 +376,18 @@ func (r *router) verified(tc *tradeCtx, ver int, it *item, res LLMResult, err er
 	if err == nil && d.call != nil && d.call.Source == "AGREE" {
 		d.call.Source = "REGEX_FIRST"
 		d.reason = "armed on regex, " + d.reason
+		if t := betterTargets(*d.call, res.Call().Targets); t != nil {
+			// The pattern read missed the caller's targets: give the
+			// armed (or already bought) call the LLM's.
+			f := model.TGFollowUp{ChatID: it.m.ChatID, MsgID: it.m.MsgID, ReplyToMsgID: it.m.MsgID,
+				Action: model.TGSetTargets, Targets: t, ReceivedAt: it.now, Text: it.m.Text}
+			if perr := h.publishFollowUp(f); perr != nil {
+				log.Printf("[tgsignal] 🚨 publish LLM targets %s: %v", f.Key(), perr)
+			} else {
+				d.reason += fmt.Sprintf("; targets from LLM %v", t)
+				log.Printf("[tgsignal] 🎯 call %d:%d takes the LLM's targets %v (regex read %v)", it.m.ChatID, it.m.MsgID, t, d.call.Targets)
+			}
+		}
 		if queued, ok := h.ctxs.verify(tc, ver); ok {
 			for _, q := range queued {
 				r.sendActivate(tc, q, "held confirmation, call verified")
@@ -794,4 +807,26 @@ func (r *router) finish(it *item, d decision, english string) {
 	r.h.record(it.entry)
 	r.h.show(it.entry, english, d)
 	r.add(-1)
+}
+
+// betterTargets is the LLM's targets when the pattern read of the same
+// call found none of the caller's (defaults) or fewer, nil otherwise. Only
+// ascending targets above the entry count.
+func betterTargets(rx model.TGSignal, llm []int64) []int64 {
+	var t []int64
+	for _, v := range llm {
+		if v > rx.TriggerPaise && (len(t) == 0 || v > t[len(t)-1]) {
+			t = append(t, v)
+		}
+	}
+	if len(t) == 0 {
+		return nil
+	}
+	if !rx.TargetsDefault && len(rx.Targets) >= len(t) {
+		return nil
+	}
+	if slices.Equal(t, rx.Targets) {
+		return nil
+	}
+	return t
 }

@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -59,10 +60,14 @@ type fakeOptBroker struct {
 	lastParams              map[string]any
 	mu                      sync.Mutex
 	bars                    []any
+	rateLimited             atomic.Int32 // answer this many calls with Angel's rate-limit error
 }
 
 func (b *fakeOptBroker) GetCandleData(p map[string]any) (map[string]any, error) {
 	b.candleCalls.Add(1)
+	if b.rateLimited.Add(-1) >= 0 {
+		return nil, errors.New("Angel One API rate limit: Access denied because of exceeding access rate")
+	}
 	b.mu.Lock()
 	b.lastParams = p
 	bars := b.bars
@@ -87,6 +92,7 @@ func testOptionData(kv *fakeKV, b *fakeOptBroker, now time.Time) *optionData {
 	o := newOptionData(kv, func() optionBroker { return b })
 	o.now = func() time.Time { return now }
 	o.minGap = 0
+	o.rateRetry = []time.Duration{0, 0, 0}
 	return o
 }
 
@@ -229,5 +235,25 @@ func TestOptionWatch_PublishesLease(t *testing.T) {
 	o.handleWatch(rec, httptest.NewRequest(http.MethodPost, "/api/options/watch", strings.NewReader(`{"exchange":"NSE","token":"99926000"}`)))
 	if rec.Code != 400 {
 		t.Fatalf("index lease code %d", rec.Code)
+	}
+}
+
+// A rate-limited history download is retried; after the retries the
+// chart gets 503 with retry_after instead of a dead end.
+func TestOptionCandles_RateLimitRetried(t *testing.T) {
+	now := time.Date(2026, 11, 25, 20, 0, 0, 0, markethours.IST)
+	b := &fakeOptBroker{bars: []any{bar("2026-11-24T09:15:00+05:30", 100, 110, 95, 105)}}
+	b.rateLimited.Store(2)
+	o := testOptionData(newFakeKV(), b, now)
+	if code, m := get(t, o.handleCandles, "/api/options/candles?exchange=NFO&token=45123"); code != 200 || len(m["bars"].([]any)) != 1 || b.candleCalls.Load() != 3 {
+		t.Fatalf("retried: code %d calls %d", code, b.candleCalls.Load())
+	}
+
+	b2 := &fakeOptBroker{}
+	b2.rateLimited.Store(10)
+	o2 := testOptionData(newFakeKV(), b2, now)
+	code, m := get(t, o2.handleCandles, "/api/options/candles?exchange=NFO&token=45124")
+	if code != 503 || m["retry_after"] != float64(10) || b2.candleCalls.Load() != 4 {
+		t.Fatalf("gave up: code %d body %v calls %d", code, m, b2.candleCalls.Load())
 	}
 }

@@ -290,3 +290,15 @@ func TestBestBidAsk_OrderIndependentAndSkipsZeroQty(t *testing.T) {
 		t.Fatalf("bestAsk with only zero-qty levels = %d, want 0", got)
 	}
 }
+
+// The Quote packet's high of the day reaches the tick: it shows a price
+// touched between two snapshots.
+func TestParseTick_DayHigh(t *testing.T) {
+	tick, err := parseTick(map[string]interface{}{
+		"token": "45001", "exchange_type": 2, "last_traded_price": int64(17900),
+		"high_price_of_the_day": int64(18050),
+	}, time.Now())
+	if err != nil || tick.DayHigh != 18050 {
+		t.Fatalf("day high %d (%v)", tick.DayHigh, err)
+	}
+}

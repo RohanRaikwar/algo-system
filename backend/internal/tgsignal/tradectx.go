@@ -386,7 +386,7 @@ func (tc *tradeCtx) apply(event string, now time.Time) {
 		// stratengine did not take the follow-up (e.g. an activate before
 		// the call was armed): a later price post may confirm again.
 		tc.confirmSent = false
-	case TGEventFirstTick:
+	case TGEventFirstTick, "TARGETS_SET":
 		return // not a state
 	}
 	tc.state = event

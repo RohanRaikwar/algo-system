@@ -300,9 +300,15 @@ func (svc *Service) publishTGOutcomeAsync(name, callKey, event, detail string) {
 		ctx := context.Background()
 		// A raised stop (ladder or follow-up) must survive a restart and
 		// show on the dashboard.
-		if event == strategy.TGSLRaised {
+		if event == strategy.TGSLRaised || event == strategy.TGTargetsSet || event == strategy.TGRebased || event == strategy.TGLateFill {
 			svc.saveTGPosition(ctx, name)
 			svc.publishLiveOrders(ctx)
+		}
+		switch event {
+		case strategy.TGSLRaised, strategy.TGLevelsSet, strategy.TGLateFill, strategy.TGRebased, strategy.TGTargetsSet:
+			svc.syncTGLevels(name)
+		case "DROPPED", "REFUSED", "ENTRY_REFUSED", "EXIT":
+			svc.releaseTGContractLater(callKey)
 		}
 		svc.publishTGOutcome(ctx, callKey, event, detail)
 	}()
@@ -675,4 +681,59 @@ func recvLagText(sent, recv time.Time, lagMS int64) string {
 		return fmt.Sprintf("%d–%dms (clock-corrected, 1s send clock)", lo, hi)
 	}
 	return fmt.Sprintf("%dms (raw, 1s send clock)", recv.Sub(sent).Milliseconds())
+}
+
+// syncTGLevels moves the exchange order of a Telegram trade to the
+// strategy's stop and target (a real position's stop order; never lower).
+func (svc *Service) syncTGLevels(name string) {
+	tg := svc.tgByName(name)
+	if tg == nil || svc.orderExecutor == nil {
+		return
+	}
+	p := tg.Position()
+	if p == nil {
+		return
+	}
+	stop, target := tg.ExitLevels()
+	sig := strategy.Signal{StrategyName: name, Side: p.Arm.Call.Side()}
+	svc.orderExecutor.MoveStop(sig, stop)
+	svc.orderExecutor.SetTarget(sig, target)
+}
+
+// tgReleaseAfter is how long a call's contract keeps streaming after the
+// call ended (exit fills and the dashboard's last price settle first).
+var tgReleaseAfter = time.Minute
+
+// releaseTGContractLater unsubscribes the option contract of an ended
+// call after tgReleaseAfter, unless a Telegram call or trade still uses
+// it. With the SR strategies on, contracts may be shared with their
+// ladders, so nothing is released.
+func (svc *Service) releaseTGContractLater(callKey string) {
+	c, ok := svc.tgContracts.get(callKey)
+	if !ok || c.Token == "" || svc.cfg.SREnabled || svc.redisWriter == nil {
+		return
+	}
+	time.AfterFunc(tgReleaseAfter, func() {
+		if svc.tgUsesToken(c.Token) {
+			return
+		}
+		svc.publishUnsubscribe(context.Background(), tgExchType(c.Exchange), svc.fnoSubscribeMode(), c.Token)
+		log.Printf("[stratengine] 📉 telegram call %s ended: contract %s:%s unsubscribed", callKey, c.Exchange, c.Token)
+	})
+}
+
+// tgUsesToken reports whether a waiting call or an open trade of any
+// Telegram strategy is on token.
+func (svc *Service) tgUsesToken(token string) bool {
+	for _, tg := range svc.tgAll() {
+		if p := tg.Position(); p != nil && p.Arm.FNOToken == token {
+			return true
+		}
+		for _, a := range tg.Arms() {
+			if a.FNOToken == token {
+				return true
+			}
+		}
+	}
+	return false
 }

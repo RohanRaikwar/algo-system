@@ -364,6 +364,11 @@ func (svc *Service) Run(ctx context.Context) error {
 		svc.loadTGChannels(ctx) // dashboard channel list over the env one
 	}
 	svc.restoreTGPosition(ctx)
+	// A restored trade's exchange stop catches up with its strategy stop
+	// (raised while the process was down or before the move was saved).
+	for _, tg := range svc.tgAll() {
+		svc.syncTGLevels(tg.Name())
+	}
 	svc.warmupRangeStrategies()
 	svc.refreshVolumeToken(ctx, time.Now())
 	stopMetrics := svc.startMetrics()

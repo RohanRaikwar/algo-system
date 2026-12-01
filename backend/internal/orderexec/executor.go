@@ -190,8 +190,11 @@ type OrderExecutor struct {
 
 	liveStrategies map[string]bool
 
-	mu           sync.RWMutex
-	ltp          map[string]int64 // token → latest price (paise)
+	mu  sync.RWMutex
+	ltp map[string]int64 // token → latest price (paise)
+	// watch: real positions whose exchange stop switches to a target
+	// LIMIT near the target (token → watch), guarded by mu. See levels.go.
+	watch        map[string]*levelWatch
 	positionInst map[string]fnoInstrument
 	entryOrders  map[string]OrderRecord // position key → entry order details (value type; mutations write the whole record back under mu)
 	inflight     map[string]inflightBuy // BUYs between the position gate and a stored entry
@@ -260,8 +263,15 @@ type OrderRecord struct {
 	Resting   bool      `json:",omitempty"`
 	Variety   string    `json:",omitempty"`
 	RestUntil time.Time `json:",omitempty"`
-	Leg       string    `json:",omitempty"` // multi-leg id (paper legs only); "" for single-leg positions
-	Short     bool      `json:",omitempty"` // leg was sold to open
+	// StopPaise / TargetPaise: the levels the exchange order rests at
+	// (Telegram trades; 0 = the configured stop distance, no target).
+	// TargetMode: the stop order was changed into a LIMIT SELL at the
+	// target because the price came near it (levels.go).
+	StopPaise   int64  `json:",omitempty"`
+	TargetPaise int64  `json:",omitempty"`
+	TargetMode  bool   `json:",omitempty"`
+	Leg         string `json:",omitempty"` // multi-leg id (paper legs only); "" for single-leg positions
+	Short       bool   `json:",omitempty"` // leg was sold to open
 }
 
 // NewOrderExecutor creates a new order executor.
@@ -310,6 +320,7 @@ func NewOrderExecutor(cfg Config) *OrderExecutor {
 	oe := &OrderExecutor{
 		cfg:            cfg,
 		ltp:            make(map[string]int64),
+		watch:          make(map[string]*levelWatch),
 		inflight:       make(map[string]inflightBuy),
 		positionInst:   make(map[string]fnoInstrument),
 		entryOrders:    make(map[string]OrderRecord),
@@ -401,7 +412,15 @@ func NewOrderExecutor(cfg Config) *OrderExecutor {
 func (oe *OrderExecutor) UpdateLTP(tick model.Tick) {
 	oe.mu.Lock()
 	oe.ltp[tick.Token] = tick.Price
+	w := oe.watch[tick.Token]
+	var toTarget, ok bool
+	if w != nil {
+		toTarget, ok = w.due(tick.Price, time.Now())
+	}
 	oe.mu.Unlock()
+	if ok {
+		go oe.switchTarget(w.posKey, toTarget)
+	}
 }
 
 // GetLTP returns the current LTP for a token (0 if unknown).
@@ -696,6 +715,14 @@ func (oe *OrderExecutor) ExecuteSignal(sig model.Signal) {
 	entry, hasEntry := oe.entry(posKey)
 	realEntry := hasEntry && entry.Real
 	sendReal := isRealOrderStrategy && live
+	if isExit && realEntry && live && sig.ExitLots == 0 && sig.ExitKind == "target" && sig.ExitAtPaise > 0 &&
+		!entry.Pending && entry.SLOrderID != "" && entry.ExitOrderID == "" {
+		// A target exit never sells at market below the target: the
+		// position's order rests as a LIMIT SELL at the target instead.
+		if oe.exitAtTarget(posKey, entry, sig.ExitAtPaise) {
+			return
+		}
+	}
 	if isExit {
 		switch {
 		case realEntry && sig.ExitLots > 0:
@@ -836,6 +863,9 @@ func (oe *OrderExecutor) executePaper(sig model.Signal, posKey, direction, fnoTo
 		qty = sig.Lots * oe.paperLotOf(fnoSymbol)
 	}
 	fill := oe.paperFill(direction, fnoToken, ltp)
+	if direction == "SELL" {
+		fill = paperLevelFill(sig, ltp, fill)
+	}
 	if direction == "BUY" && restingEntry(sig) {
 		f, ok := oe.paperRestingFill(sig, fnoToken, ltp)
 		if !ok && time.Until(sig.EntryExpiresAt) > 0 {
@@ -1053,6 +1083,8 @@ func (oe *OrderExecutor) executeReal(sig model.Signal, posKey, direction, fnoTok
 			Timestamp:     time.Now(),
 			StrategyName:  sig.StrategyName,
 			PositionSide:  string(sig.Side),
+			StopPaise:     sig.StopPaise,
+			TargetPaise:   sig.TargetPaise,
 			Resting:       resting,
 			Variety:       entryVariety(trigger),
 			RestUntil:     sig.EntryExpiresAt,
@@ -1212,6 +1244,8 @@ func (oe *OrderExecutor) executeReal(sig model.Signal, posKey, direction, fnoTok
 		Timestamp:     time.Now(),
 		StrategyName:  sig.StrategyName,
 		PositionSide:  string(sig.Side),
+		StopPaise:     sig.StopPaise,
+		TargetPaise:   sig.TargetPaise,
 	}
 	if filled {
 		rec, _ = oe.filledEntry(rec, fill)
@@ -1302,6 +1336,8 @@ func (oe *OrderExecutor) settleUnknown(sig model.Signal, posKey, direction, fnoT
 			Timestamp:     time.Now(),
 			StrategyName:  sig.StrategyName,
 			PositionSide:  string(sig.Side),
+			StopPaise:     sig.StopPaise,
+			TargetPaise:   sig.TargetPaise,
 		})
 		oe.pollOrderAsync(posKey, "unknown BUY "+key, "", match, func(orderID string, f fillResult) {
 			log.Printf("%s unknown BUY %s settled: orderID=%s status=%s", prefix, key, orderID, f.Status)

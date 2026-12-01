@@ -89,6 +89,8 @@ type optionData struct {
 	callMu   sync.Mutex
 	lastCall time.Time
 	minGap   time.Duration // between Angel calls (historical API allows 3/s)
+	// rateRetry are the pauses before retrying a rate-limited download.
+	rateRetry []time.Duration
 }
 
 type flight struct {
@@ -108,7 +110,8 @@ func newOptionData(kv optKV, broker func() optionBroker) *optionData {
 	}
 	return &optionData{kv: kv, broker: broker, now: time.Now, days: days, ttl: ttl,
 		quoteTTL: 15 * time.Second, gapAfter: 2 * time.Minute, minGap: 400 * time.Millisecond,
-		flights: map[string]*flight{}}
+		rateRetry: []time.Duration{time.Second, 2 * time.Second, 4 * time.Second},
+		flights:   map[string]*flight{}}
 }
 
 // once runs fn for key with concurrent callers sharing its result.
@@ -366,6 +369,10 @@ func (o *optionData) history(exch, tok, key string) ([]byte, int) {
 		if have {
 			return []byte(raw), http.StatusOK // keep serving what we have
 		}
+		var rl errRateLimited
+		if errors.As(err, &rl) {
+			return jsonBody(map[string]any{"error": "Angel is busy (rate limit), try again shortly", "retry_after": 10}), http.StatusServiceUnavailable
+		}
 		return errBody(err.Error()), http.StatusBadGateway
 	}
 	h.Bars = mergeBars(h.Bars, bars)
@@ -391,19 +398,48 @@ func (o *optionData) fetchBars(exch, tok string, from, to time.Time) ([]optBar, 
 	if api == nil {
 		return nil, errors.New("no broker session")
 	}
-	o.pace()
-	res, err := api.GetCandleData(map[string]any{
+	params := map[string]any{
 		"exchange": exch, "symboltoken": tok, "interval": "ONE_MINUTE",
 		"fromdate": from.In(markethours.IST).Format("2006-01-02 15:04"),
 		"todate":   to.In(markethours.IST).Format("2006-01-02 15:04"),
-	})
-	if err != nil {
-		return nil, err
 	}
-	if st, ok := res["status"].(bool); ok && !st {
-		return nil, fmt.Errorf("candle data: %v", res["message"])
+	var err error
+	for i := 0; ; i++ {
+		o.pace()
+		var res map[string]any
+		res, err = api.GetCandleData(params)
+		if err == nil {
+			if st, ok := res["status"].(bool); ok && !st {
+				err = fmt.Errorf("candle data: %v", res["message"])
+			}
+		}
+		if err == nil {
+			return parseOptBars(res), nil
+		}
+		// Angel's historical API is shared with the other services' calls
+		// on the same key: a rate-limit answer is retried after a pause.
+		if !isRateLimited(err) || i >= len(o.rateRetry) {
+			break
+		}
+		time.Sleep(o.rateRetry[i])
 	}
-	return parseOptBars(res), nil
+	if isRateLimited(err) {
+		return nil, errRateLimited{err}
+	}
+	return nil, err
+}
+
+// errRateLimited is a history download Angel refused for its rate limit
+// after the retries; the handler answers 503 with retry_after.
+type errRateLimited struct{ error }
+
+// isRateLimited reports an Angel rate-limit answer.
+func isRateLimited(err error) bool {
+	if err == nil {
+		return false
+	}
+	m := strings.ToLower(err.Error())
+	return strings.Contains(m, "rate limit") || strings.Contains(m, "access rate") || strings.Contains(m, "too many requests") || strings.Contains(m, "429")
 }
 
 // parseOptBars reads Angel's [[ts, o, h, l, c, v], …] (rupees → paise).

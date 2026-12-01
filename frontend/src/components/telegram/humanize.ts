@@ -56,6 +56,8 @@ export const STEP: Record<string, string> = {
     PARTIAL_FILLED: 'Part sold',
     PARTIAL_EXIT: 'Target 1 hit',
     LATE_FILL: 'Late fill',
+    REBASED: 'Levels moved',
+    TARGETS_SET: 'Targets from LLM',
     EXIT: 'Sold',
     SL_RAISED: 'Stop raised',
     LEVELS_SET: 'Levels set',
@@ -140,6 +142,19 @@ const RULES: Record<string, Rule[]> = {
         [/^caller (\S+) limit=(\d+)$/, m => `Caller confirmed. No live price yet. Buy order up to ${rupees(m[2])} (entry + cap).`],
         [/^caller (\S+) premium=(\d+)$/, m => `Caller confirmed at live price ${rupees(m[2])}.`],
         [/^caller (\S+)$/, () => `Caller confirmed. Buying on the next price.`],
+    ],
+    TARGETS_SET: [
+        [/^targets from LLM \[([\d ]+)\] \(were \[([\d ]*)\]\)$/, m =>
+            `The pattern read missed the caller's targets; the LLM read ${m[1].split(' ').map(rupees).join(', ')}` +
+            (m[2] ? ` (was ${m[2].split(' ').map(rupees).join(', ')}).` : '.')],
+    ],
+    REBASED: [
+        [/^Active at premium (\d+), at or below stop (\d+): stop (\d+)→(\d+)(?:, default targets \[([\d ]+)\]→\[([\d ]+)\])? \(same distance from entry (\d+)\)$/, m =>
+            `Caller confirmed with the price ${rupees(m[1])} below the stop loss ${rupees(m[2])}: buying anyway, stop loss moved to ${rupees(m[4])}` +
+            (m[5] ? `, default target ${m[5].split(' ').map(rupees).join(', ')} → ${m[6].split(' ').map(rupees).join(', ')}` : '') +
+            ` (same distance as the call's entry ${rupees(m[7])}).`],
+        [/^filled at (\d+): stop (\d+), targets \[([\d ]*)\]$/, m =>
+            `Filled at ${rupees(m[1])}: stop loss ${rupees(m[2])}${m[3] ? `, targets ${m[3].split(' ').map(rupees).join(', ')}` : ''}.`],
     ],
     LATE_FILL: [
         [/^fill (\d+) is (\d+) above entry (\d+): stop (\d+)→(\d+), T1 (\d+)→(\d+)$/, m =>

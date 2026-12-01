@@ -281,6 +281,7 @@ func parseTick(msg map[string]interface{}, recvTS time.Time) (model.Tick, error)
 		Price:     price,
 		Qty:       qty,
 		DayVolume: dayVol,
+		DayHigh:   toInt64(msg["high_price_of_the_day"]),
 		TickTS:    recvTS,
 		EventTS:   eventTS,
 		BestBid:   bid,

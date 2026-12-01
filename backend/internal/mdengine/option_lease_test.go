@@ -111,3 +111,45 @@ func TestParseLeaseCommand(t *testing.T) {
 		}
 	}
 }
+
+// stratengine's unsubscribe unpins its tokens; one the dashboard still
+// charts stays (its lease drops it later), the others are returned to be
+// unsubscribed now.
+func TestOptionLease_Unpin(t *testing.T) {
+	l := newOptionLeases(time.Minute)
+	f := &fakeFeed{}
+	l.setFeed(f)
+	entry := func(toks ...string) []smartconnect.TokenListEntry {
+		return []smartconnect.TokenListEntry{{ExchangeType: 2, Tokens: toks}}
+	}
+	l.pin(dynSub{Mode: smartconnect.ModeQuote, Tokens: entry("111", "222")})
+	t0 := time.Now()
+	l.renew(2, "222", t0) // charted on the dashboard
+	out := l.unpin(dynSub{Mode: smartconnect.ModeQuote, Tokens: entry("111", "222"), Unsub: true})
+	if len(out.Tokens) != 1 || strings.Join(out.Tokens[0].Tokens, ",") != "111" || !out.Unsub {
+		t.Fatalf("unpin returned %+v", out)
+	}
+	l.sweep(t0.Add(2 * time.Minute)) // lease ends: now 222 goes too
+	if got := f.got(); got != "unsub:2:222" {
+		t.Fatalf("calls %q", got)
+	}
+}
+
+func TestParseSubscribeCommand_Unsubscribe(t *testing.T) {
+	sub, ok := parseSubscribeCommand(`{"exchange_type":2,"tokens":["111"],"mode":2,"action":"unsubscribe"}`)
+	if !ok || !sub.Unsub || sub.Tokens[0].Tokens[0] != "111" {
+		t.Fatalf("%+v %v", sub, ok)
+	}
+	if sub, _ := parseSubscribeCommand(`{"exchange_type":2,"tokens":["111"]}`); sub.Unsub {
+		t.Fatal("plain command read as unsubscribe")
+	}
+}
+
+func TestForgetDynamicTokens(t *testing.T) {
+	s := &Service{}
+	s.rememberDynamicTokens(dynSub{Mode: 2, Tokens: []smartconnect.TokenListEntry{{ExchangeType: 2, Tokens: []string{"111", "222"}}}})
+	s.forgetDynamicTokens(dynSub{Mode: 2, Tokens: []smartconnect.TokenListEntry{{ExchangeType: 2, Tokens: []string{"111"}}}, Unsub: true})
+	if got := s.dynTokens[2]; len(got) != 1 || strings.Join(got[0].Tokens, ",") != "222" {
+		t.Fatalf("left %+v", got)
+	}
+}

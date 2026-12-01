@@ -104,6 +104,35 @@ func (s *Service) rememberDynamicTokens(sub dynSub) {
 	s.dynMu.Unlock()
 }
 
+// forgetDynamicTokens drops sub's tokens from the ones a reconnect
+// subscribes again.
+func (s *Service) forgetDynamicTokens(sub dynSub) {
+	s.dynMu.Lock()
+	defer s.dynMu.Unlock()
+	drop := map[string]bool{}
+	for _, e := range sub.Tokens {
+		for _, t := range e.Tokens {
+			drop[leaseKey(e.ExchangeType, t)] = true
+		}
+	}
+	for mode, entries := range s.dynTokens {
+		out := entries[:0]
+		for _, e := range entries {
+			var keep []string
+			for _, t := range e.Tokens {
+				if !drop[leaseKey(e.ExchangeType, t)] {
+					keep = append(keep, t)
+				}
+			}
+			if len(keep) > 0 {
+				e.Tokens = keep
+				out = append(out, e)
+			}
+		}
+		s.dynTokens[mode] = out
+	}
+}
+
 // mergeTokenEntry merges in's tokens into the entry already present for
 // in.ExchangeType (deduping), or appends in as a new entry when that
 // exchange type hasn't been seen for this mode yet.
@@ -312,6 +341,15 @@ func (s *Service) runProductionSession(ctx context.Context) {
 					case sub, ok := <-s.dynamicSubCh:
 						if !ok {
 							return
+						}
+						if sub.Unsub {
+							s.forgetDynamicTokens(sub)
+							if err := ingest.UnsubscribeTokens(sub.Mode, sub.Tokens); err != nil {
+								log.Printf("[mdengine] ⚠️  dynamic unsubscribe failed: %v", err)
+							} else {
+								log.Printf("[mdengine] ✅ dynamically unsubscribed mode=%d tokens: %+v", sub.Mode, sub.Tokens)
+							}
+							continue
 						}
 						s.rememberDynamicTokens(sub) // wanted for this session even if the send failed
 						if err := ingest.SubscribeTokens(sub.Mode, sub.Tokens); err != nil {

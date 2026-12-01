@@ -177,6 +177,7 @@ func (oe *OrderExecutor) commitEntry(sig model.Signal, rec OrderRecord) {
 			}
 		}
 		oe.storeEntry(sig, rec)
+		oe.watchLevels(posKey, rec)
 		return
 	}
 	// Rules already recorded (e.g. adopted again after a crash) are kept:
@@ -243,6 +244,7 @@ func (oe *OrderExecutor) sendDeferredExit(sig model.Signal) {
 // dropEntry forgets an entry that never became a live position.
 func (oe *OrderExecutor) dropEntry(sig model.Signal) {
 	posKey := oe.positionKey(sig)
+	oe.unwatchLevels(posKey)
 	oe.cancelPairedGTTs(posKey)
 	oe.cancelStopQuiet(posKey)
 	oe.mu.Lock()
@@ -416,6 +418,18 @@ func (oe *OrderExecutor) ResumeSettlement() {
 		}
 	}
 	oe.mu.RUnlock()
+	// Held real positions with a target switch watch their price again.
+	oe.mu.RLock()
+	var held []OrderRecord
+	for _, r := range oe.entryOrders {
+		if r.Real && !r.Pending && r.SLOrderID != "" && r.TargetPaise > 0 {
+			held = append(held, r)
+		}
+	}
+	oe.mu.RUnlock()
+	for _, r := range held {
+		oe.watchLevels(oe.positionKey(signalFor(r)), r)
+	}
 	// Waiting paper resting BUYs wait again (or drop if their window
 	// passed meanwhile).
 	for _, rec := range paper {

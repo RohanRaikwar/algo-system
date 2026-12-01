@@ -145,7 +145,7 @@ function callIds(msgs: TelegramMessage[]): Set<number> {
 }
 
 /** The trades of one chat, newest first. `messages` may hold every chat. */
-export function buildTrades(messages: TelegramMessage[], chatId: number): Trade[] {
+export function buildTrades(messages: TelegramMessage[], chatId: number, now = Date.now()): Trade[] {
     const msgs = messages.filter(m => m.chat_id === chatId);
     const calls = callIds(msgs);
     const byId = new Map<number, Trade>();
@@ -174,9 +174,9 @@ export function buildTrades(messages: TelegramMessage[], chatId: number): Trade[
             }
         }
         for (const e of t.events) {
-            if (e.event === 'LATE_FILL' && t.levels) {
-                // The stop moved up with a late fill.
-                const m = /: stop \d+→(\d+)/.exec(e.detail);
+            if ((e.event === 'LATE_FILL' || e.event === 'REBASED') && t.levels) {
+                // The stop moved with a late fill or a buy below the stop.
+                const m = /stop (?:\d+→)?(\d+)/.exec(e.detail.replace(/^.*?: /, ''));
                 if (m) t.levels = { ...t.levels, stop: Number(m[1]) };
                 continue;
             }
@@ -185,7 +185,7 @@ export function buildTrades(messages: TelegramMessage[], chatId: number): Trade[
             if (lv) t.levels = lv;
         }
         // A call with no event from an earlier day did not run; do not count it open.
-        if (t.events.length === 0 && istDay(cur.sent_at) !== istDay(new Date().toISOString())) t.status = { ...t.status, open: false };
+        if (t.events.length === 0 && istDay(cur.sent_at) !== istDay(new Date(now).toISOString())) t.status = { ...t.status, open: false };
         out.push(t);
     }
     return out.sort((a, b) => arrivedAt(b.versions[0]) - arrivedAt(a.versions[0]));
@@ -204,7 +204,7 @@ export function buildGroups(messages: TelegramMessage[], chats: number[], titles
             const msgs = messages.filter(m => m.chat_id === id);
             let last: TelegramMessage | undefined;
             for (const m of msgs) if (!last || arrivedAt(m) > arrivedAt(last)) last = m;
-            const trades = buildTrades(msgs, id);
+            const trades = buildTrades(msgs, id, now);
             return {
                 id,
                 title: titles[String(id)] || (i < chats.length ? `Group ${i + 1}` : `Chat ${id}`),

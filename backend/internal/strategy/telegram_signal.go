@@ -113,10 +113,30 @@ type TGPosition struct {
 	// LateApplied: the fill was above the call's entry and the stop and
 	// T1 were moved up by that much (once).
 	LateApplied bool `json:"late_applied,omitempty"`
+	// Rebased: bought below the call's stop on the caller's Active; the
+	// levels were moved to keep the call's distances (FillEntry re-does
+	// it from the fill).
+	Rebased bool `json:"rebased,omitempty"`
+	// DayHigh is the contract's last day high seen (Quote feed), to spot
+	// a price touched between snapshots.
+	DayHigh int64 `json:"day_high,omitempty"`
 }
 
 // TGPartialExit is the event of the lots sold at the first target.
 const TGPartialExit = "PARTIAL_EXIT"
+
+// Exit kinds of a level exit (Signal.ExitKind).
+const (
+	ExitAtStop   = "stop"
+	ExitAtTarget = "target"
+)
+
+// TGTargetsSet: the call took the targets the LLM read from its message.
+const TGTargetsSet = "TARGETS_SET"
+
+// TGRebased: the caller's Active came with our price at or below the
+// call's stop; the stop (and default targets) moved down by that gap.
+const TGRebased = "REBASED"
 
 // TGLateFill is the event of a fill above the call's entry: the stop and
 // T1 moved up by the difference.
@@ -382,6 +402,9 @@ func (s *TelegramSignal) FollowUp(f model.TGFollowUp) (*Signal, string, error) {
 	if f.Action == model.TGActivate {
 		return s.activate(held, armIdx, f)
 	}
+	if f.Action == model.TGSetTargets {
+		return s.setTargets(held, armIdx, f.Targets)
+	}
 	switch {
 	case held && f.Action == model.TGMoveSL:
 		res, err := s.raiseSL(s.pos, f.NewSLPaise, "caller "+f.Key())
@@ -430,19 +453,22 @@ func (s *TelegramSignal) activate(held bool, armIdx int, f model.TGFollowUp) (*S
 	}
 	s.event(a.Call.Key(), "ACTIVE", detail)
 	if s.cfg.EntryCapPaise > 0 {
-		// Before Active the stop does not drop a waiting call; refuse it
-		// here if our last price is at the stop after being above it.
-		if a.Last > 0 && a.AboveSL && a.Last <= a.Call.SLPaise {
-			drop := *a
-			s.arms = append(s.arms[:armIdx], s.arms[armIdx+1:]...)
-			s.drop(drop, fmt.Sprintf("premium %d at stop %d when Active", drop.Last, drop.Call.SLPaise))
-			return nil, "DROPPED", nil
-		}
 		price := a.Last
 		if price <= 0 {
 			price = a.Call.TriggerPaise
 		}
-		return s.enter(*a, price, time.Now()), "ENTERED", nil
+		// The caller's Active is the signal: buy even when our price is
+		// at or below the call's stop, with the stop (and default
+		// targets) moved to the same distance from where we buy.
+		rebase := a.Last > 0 && a.Last <= a.Call.SLPaise
+		if rebase {
+			s.rebaseLevels(a, a.Last)
+		}
+		sig := s.enter(*a, price, time.Now())
+		if rebase && s.pos != nil {
+			s.pos.Rebased = true
+		}
+		return sig, "ENTERED", nil
 	}
 	if a.Last <= 0 {
 		return nil, "ACTIVE", nil
@@ -554,7 +580,32 @@ func (s *TelegramSignal) FillEntry(side PositionSide, price int64) {
 	if s.cfg.TargetPct > 0 && !(s.cfg.CallTargets && len(s.pos.Targets) > 0) {
 		s.pos.Target = price * (100 + s.cfg.TargetPct) / 100
 	}
+	if s.pos.Rebased {
+		s.refitRebased(s.pos, price)
+		return
+	}
 	s.shiftForLateFill(s.pos, price)
+}
+
+// refitRebased moves a rebased trade's levels from the price it was
+// rebased at to its fill. The caller holds s.mu.
+func (s *TelegramSignal) refitRebased(p *TGPosition, fill int64) {
+	d := fill - p.Last
+	if p.Last <= 0 || d == 0 {
+		return
+	}
+	if !p.ManualSL {
+		p.SL += d
+	}
+	if p.Arm.Call.TargetsDefault {
+		for i := range p.Targets {
+			p.Targets[i] += d
+		}
+		if p.Target > 0 {
+			p.Target += d
+		}
+	}
+	s.event(p.Arm.Call.Key(), TGRebased, fmt.Sprintf("filled at %d: stop %d, targets %v", fill, p.SL, p.Targets))
 }
 
 // shiftForLateFill keeps the caller's risk and first reward when we bought
@@ -644,8 +695,21 @@ func (s *TelegramSignal) OnTick(tick model.Tick) *Signal {
 			return nil
 		}
 		p.Last = price
-		if price > p.Best {
-			p.Best = price
+		// high: the highest price traded since the last tick. Angel sends
+		// snapshots; a rise of the day high shows a price touched in
+		// between that neither snapshot's LTP shows. The first day high
+		// seen is only remembered (it may be from before our entry).
+		high := price
+		if tick.DayHigh > 0 {
+			if p.DayHigh > 0 && tick.DayHigh > p.DayHigh && tick.DayHigh > high {
+				high = tick.DayHigh
+			}
+			if tick.DayHigh > p.DayHigh {
+				p.DayHigh = tick.DayHigh
+			}
+		}
+		if high > p.Best {
+			p.Best = high
 			if stop, rung := s.ladderStop(p); stop > p.SL && stop < price {
 				old := p.SL
 				p.SL, p.ManualSL = stop, false
@@ -653,6 +717,7 @@ func (s *TelegramSignal) OnTick(tick model.Tick) *Signal {
 			}
 		}
 		var reason string
+		at, kind := p.SL, ExitAtStop
 		switch {
 		case price <= p.SL && p.ManualSL:
 			reason = fmt.Sprintf("TG MANUAL STOP premium=%d stop=%d entry=%d best=%d", price, p.SL, p.Entry, p.Best)
@@ -660,15 +725,18 @@ func (s *TelegramSignal) OnTick(tick model.Tick) *Signal {
 			reason = fmt.Sprintf("TG RAISED STOP premium=%d stop=%d entry=%d best=%d", price, p.SL, p.Entry, p.Best)
 		case price <= p.SL:
 			reason = fmt.Sprintf("TG SL premium=%d sl=%d entry=%d", price, p.SL, p.Entry)
-		case s.partialDue(p, price):
-			return s.partialExit(p, price)
-		case p.Target > 0 && price >= p.Target:
-			reason = fmt.Sprintf("TG TARGET premium=%d target=%d entry=%d", price, p.Target, p.Entry)
+		case s.partialDue(p, high):
+			return s.partialExit(p, high)
+		case p.Target > 0 && high >= p.Target:
+			reason = fmt.Sprintf("TG TARGET premium=%d target=%d entry=%d", high, p.Target, p.Entry)
+			at, kind = p.Target, ExitAtTarget
 		default:
 			return nil
 		}
 		s.event(p.Arm.Call.Key(), "EXIT", reason)
-		return s.exit(reason)
+		sig := s.exit(reason)
+		sig.ExitAtPaise, sig.ExitKind = at, kind
+		return sig
 	}
 
 	s.expire(now)
@@ -815,7 +883,9 @@ func (s *TelegramSignal) enter(a TGArm, price int64, now time.Time) *Signal {
 		Lots:         s.cfg.Lots,
 		Reason: fmt.Sprintf("TG ENTRY %s %d%s trigger=%d premium=%d sl=%d target=%d msg=%s src=%s",
 			c.Underlying, c.Strike, c.OptionType, c.TriggerPaise, price, p.SL, p.Target, c.Key(), c.Source),
-		SignalTS: now,
+		SignalTS:    now,
+		StopPaise:   p.SL,
+		TargetPaise: s.orderTarget(p),
 	}
 	if cap := s.cfg.EntryCapPaise; cap > 0 {
 		// On Active: a LIMIT at the cap, marketable now. On price: the
@@ -827,6 +897,83 @@ func (s *TelegramSignal) enter(a TGArm, price int64, now time.Time) *Signal {
 		sig.EntryExpiresAt = a.ArmedAt.Add(s.cfg.ArmFor)
 	}
 	return sig
+}
+
+// setTargets gives the waiting call or the open trade the targets the LLM
+// read from the call (the pattern read found none or fewer). Targets at or
+// below the entry are left out. A held trade keeps the late-fill shift of
+// T1 and, after T1, only changes where the rest rides to. The caller
+// holds s.mu.
+func (s *TelegramSignal) setTargets(held bool, armIdx int, targets []int64) (*Signal, string, error) {
+	var c *model.TGSignal
+	if held {
+		c = &s.pos.Arm.Call
+	} else {
+		c = &s.arms[armIdx].Call
+	}
+	var t []int64
+	for _, v := range targets {
+		if v > c.TriggerPaise {
+			t = append(t, v)
+		}
+	}
+	if len(t) == 0 {
+		return nil, "", fmt.Errorf("targets %v not above entry %d", targets, c.TriggerPaise)
+	}
+	old := append([]int64(nil), c.Targets...)
+	c.Targets, c.TargetsDefault = append([]int64(nil), t...), false
+	if held {
+		p := s.pos
+		switch {
+		case p.T1Done:
+			p.Targets = append([]int64(nil), t...)
+			if s.cfg.CallTargets {
+				p.Target = t[len(t)-1]
+			}
+		default:
+			oldT1 := int64(0)
+			if len(p.Targets) > 0 {
+				oldT1 = p.Targets[0]
+			}
+			p.Targets = append([]int64(nil), t...)
+			if p.LateApplied && !p.Rebased {
+				if late := p.Entry - c.TriggerPaise; late > 0 {
+					p.Targets[0] += late
+					if len(p.Targets) > 1 && p.Targets[0] > p.Targets[1] {
+						p.Targets[0] = p.Targets[1]
+					}
+				}
+			}
+			if s.cfg.CallTargets && (p.Target == oldT1 || p.Target == 0) {
+				p.Target = p.Targets[0]
+			}
+		}
+	}
+	s.event(c.Key(), TGTargetsSet, fmt.Sprintf("targets from LLM %v (were %v)", t, old))
+	return nil, TGTargetsSet, nil
+}
+
+// rebaseLevels moves a call's stop, and its default targets, by the gap
+// between where we buy (price, below the stop) and the call's entry, so
+// the trade keeps the call's distances. The caller holds s.mu.
+func (s *TelegramSignal) rebaseLevels(a *TGArm, price int64) {
+	c := &a.Call
+	shift := c.TriggerPaise - price
+	oldSL := c.SLPaise
+	c.SLPaise -= shift
+	if c.SLPaise <= 0 {
+		c.SLPaise = 5
+	}
+	detail := fmt.Sprintf("Active at premium %d, at or below stop %d: stop %d→%d", price, oldSL, oldSL, c.SLPaise)
+	if c.TargetsDefault && len(c.Targets) > 0 {
+		old := append([]int64(nil), c.Targets...)
+		for i := range c.Targets {
+			c.Targets[i] -= shift
+		}
+		detail += fmt.Sprintf(", default targets %v→%v", old, c.Targets)
+	}
+	detail += fmt.Sprintf(" (same distance from entry %d)", c.TriggerPaise)
+	s.event(c.Key(), TGRebased, detail)
 }
 
 // partialDue: price reached the first target and part of the lots is
@@ -850,7 +997,30 @@ func (s *TelegramSignal) partialExit(p *TGPosition, price int64) *Signal {
 	s.event(p.Arm.Call.Key(), TGPartialExit, reason)
 	sig := s.exitSignal(p, reason)
 	sig.ExitLots = n
+	sig.ExitAtPaise, sig.ExitKind = p.Targets[0], ExitAtTarget
 	return sig
+}
+
+// orderTarget is the target the exchange order switches to: the last of
+// the caller's targets when T1 sells only part (a real position is not
+// split, so it rides to the last), else the trade's target. The caller
+// holds s.mu.
+func (s *TelegramSignal) orderTarget(p *TGPosition) int64 {
+	if s.cfg.CallTargets && len(p.Targets) > 1 {
+		return p.Targets[len(p.Targets)-1]
+	}
+	return p.Target
+}
+
+// ExitLevels is the open trade's stop and the target its exchange order
+// switches to (0, 0 with no trade).
+func (s *TelegramSignal) ExitLevels() (stop, target int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.pos == nil {
+		return 0, 0
+	}
+	return s.pos.SL, s.orderTarget(s.pos)
 }
 
 // exit closes s.pos; the caller holds s.mu.

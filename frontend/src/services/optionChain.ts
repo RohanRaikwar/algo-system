@@ -54,11 +54,30 @@ export interface OptCandles {
     expires_at?: string;
 }
 
+/** A failed request; retryAfter (seconds) is set when the server asks to try again (Angel rate limit). */
+export class OptionAPIError extends Error {
+    constructor(message: string, readonly status: number, readonly retryAfter?: number) {
+        super(message);
+    }
+}
+
 async function getJSON<T>(path: string): Promise<T> {
     const res = await fetch(`${BASE}${path}`);
     const body = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error((body as { error?: string }).error || `HTTP ${res.status}`);
+    if (!res.ok) {
+        const b = body as { error?: string; retry_after?: number };
+        throw new OptionAPIError(b.error || `HTTP ${res.status}`, res.status, b.retry_after);
+    }
     return body as T;
+}
+
+/** Seconds to wait before retrying a failed history load, or null to give up (max `tries` retries). */
+export function historyRetryDelay(err: unknown, attempt: number, tries = 5): number | null {
+    if (attempt >= tries) return null;
+    if (err instanceof OptionAPIError && (err.retryAfter || err.status === 503 || /rate limit|access rate/i.test(err.message))) {
+        return err.retryAfter || 10;
+    }
+    return null;
 }
 
 export function fetchChainIndexes(): Promise<{ indexes: OptChainIndex[] }> {

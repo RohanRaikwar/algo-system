@@ -62,6 +62,17 @@ type Signal struct {
 	EntryLimitPaise   int64     `json:"entry_limit_paise,omitempty"`
 	EntryExpiresAt    time.Time `json:"entry_expires_at,omitempty"`
 
+	// ── Exit levels (Telegram trades) ──
+	// StopPaise / TargetPaise on a BUY: the stop the exchange stop order
+	// rests at and the target it switches to near it (0 = the executor's
+	// defaults). On an EXIT made because a level was hit, ExitAtPaise is
+	// that level and ExitKind "stop" or "target": a paper exit fills
+	// there, as the resting order would.
+	StopPaise   int64  `json:"stop_paise,omitempty"`
+	TargetPaise int64  `json:"target_paise,omitempty"`
+	ExitAtPaise int64  `json:"exit_at_paise,omitempty"`
+	ExitKind    string `json:"exit_kind,omitempty"`
+
 	// ── Lots (paper only) ──
 	// Lots sizes a paper BUY in lots of its contract (0 = the configured
 	// paper size). ExitLots on an EXIT sells only that many lots and keeps
