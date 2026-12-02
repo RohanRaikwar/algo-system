@@ -109,9 +109,19 @@ func TestArmTGSignalMarketChecks(t *testing.T) {
 func TestTGFollowUpStale(t *testing.T) {
 	now := time.Date(2026, 10, 27, 10, 0, 0, 0, markethours.IST)
 	svc, _ := tgService(&offlineFake{known: map[int64]bool{24500: true}})
-	f := model.TGFollowUp{ChatID: 1, MsgID: 3, ReplyToMsgID: 2, Action: model.TGExit, ReceivedAt: now.Add(-5 * time.Minute)}
+	f := model.TGFollowUp{ChatID: 1, MsgID: 3, ReplyToMsgID: 2, Action: model.TGMoveSL, NewSLPaise: 11000, ReceivedAt: now.Add(-5 * time.Minute)}
 	if _, _, err := svc.tgFollowUp(f, now); err == nil || !strings.Contains(err.Error(), "stale") {
 		t.Fatalf("stale follow-up: %v", err)
+	}
+	// An exit is never stale within its day (read back after a restart);
+	// yesterday's is.
+	f.Action = model.TGExit
+	if _, _, err := svc.tgFollowUp(f, now); err != nil && strings.Contains(err.Error(), "stale") {
+		t.Fatalf("same-day exit refused as stale: %v", err)
+	}
+	f.ReceivedAt = now.Add(-24 * time.Hour)
+	if _, _, err := svc.tgFollowUp(f, now); err == nil || !strings.Contains(err.Error(), "stale") {
+		t.Fatalf("yesterday's exit: %v", err)
 	}
 }
 

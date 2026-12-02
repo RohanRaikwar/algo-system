@@ -30,7 +30,7 @@ const tgSignalMaxAge = 2 * time.Minute
 
 // tgSignalLoop arms each call.
 func (svc *Service) tgSignalLoop(ctx context.Context) {
-	svc.tgSubscribe(ctx, model.TGSignalChannel, func(payload string) {
+	svc.tgStream(ctx, model.TGSignalStream, model.TGSignalStreamLastKey, func(payload string) {
 		var call model.TGSignal
 		if err := json.Unmarshal([]byte(payload), &call); err != nil {
 			log.Printf("[stratengine] tgsignal bad payload: %v", err)
@@ -75,7 +75,7 @@ func (svc *Service) tgSignalLoop(ctx context.Context) {
 
 // tgFollowUpLoop applies the caller's replies (exit, SL hit, SL cost).
 func (svc *Service) tgFollowUpLoop(ctx context.Context) {
-	svc.tgSubscribe(ctx, model.TGFollowUpChannel, func(payload string) {
+	svc.tgStream(ctx, model.TGFollowUpStream, model.TGFollowUpStreamLastKey, func(payload string) {
 		var f model.TGFollowUp
 		if err := json.Unmarshal([]byte(payload), &f); err != nil {
 			log.Printf("[stratengine] tgfollowup bad payload: %v", err)
@@ -127,16 +127,98 @@ func (svc *Service) observeTGStages(sent, recv, published, now time.Time, recvLa
 	}
 }
 
-// tgFollowUp checks a follow-up's age and hands it to the strategy.
+// tgFollowUp checks a follow-up's age and hands it to the strategy. An
+// exit is never too old within its day (exits are never blocked: one
+// read back from the stream after a restart still closes the trade);
+// other follow-ups older than tgSignalMaxAge are refused.
 func (svc *Service) tgFollowUp(f model.TGFollowUp, now time.Time) (*strategy.Signal, string, error) {
-	if !f.ReceivedAt.IsZero() && now.Sub(f.ReceivedAt) > tgSignalMaxAge {
+	if !f.ReceivedAt.IsZero() && now.Sub(f.ReceivedAt) > tgSignalMaxAge && !(isTGExit(f.Action) && sameISTDay(f.ReceivedAt, now)) {
 		return nil, "", fmt.Errorf("stale follow-up from %s", f.ReceivedAt.Format(time.RFC3339))
 	}
 	return svc.tgForChat(f.ChatID).FollowUp(f)
 }
 
-// tgSubBuffer is the subscription buffer for Telegram calls and
-// follow-ups.
+// isTGExit: the follow-up closes the trade.
+func isTGExit(a model.TGFollowUpAction) bool {
+	return a == model.TGExit || a == model.TGSLHit || a == model.TGTargetHit
+}
+
+var istZone = time.FixedZone("IST", 5*3600+1800)
+
+func sameISTDay(a, b time.Time) bool {
+	return a.In(istZone).Format("2006-01-02") == b.In(istZone).Format("2006-01-02")
+}
+
+// tgStreamBlock is how long one XREAD waits for a new entry; a new entry
+// returns it at once.
+const tgStreamBlock = 5 * time.Second
+
+// tgStream runs handle for each entry of stream, in order, from the last
+// id applied (saved in lastKey after each one), so entries written while
+// stratengine was down or reconnecting are read when it is back. The
+// first run, with no saved id, starts at new entries. An entry handled
+// but not yet saved when the process stopped is read again: calls and
+// follow-ups are safe to apply twice (a repeated call is the same
+// message, Arm; a closed trade ignores a second exit).
+func (svc *Service) tgStream(ctx context.Context, stream, lastKey string, handle func(string)) {
+	readTGStream(ctx, svc.redisWriter.Client(), stream, lastKey, handle)
+}
+
+func readTGStream(ctx context.Context, client *goredis.Client, stream, lastKey string, handle func(string)) {
+	last := "$"
+	backoff := time.Second
+	for ctx.Err() == nil {
+		id, err := client.Get(ctx, lastKey).Result()
+		if err == nil || err == goredis.Nil {
+			if id != "" {
+				last = id
+			}
+			break
+		}
+		log.Printf("[stratengine] ⚠️  %s: last id: %v — retry in %s", stream, err, backoff)
+		if !sleepCtx(ctx, backoff) {
+			return
+		}
+		backoff = min(backoff*2, 30*time.Second)
+	}
+	if last == "$" {
+		log.Printf("[stratengine] %s: no saved position, reading new entries", stream)
+	} else {
+		log.Printf("[stratengine] %s: reading from %s", stream, last)
+	}
+	backoff = time.Second
+	for ctx.Err() == nil {
+		res, err := client.XRead(ctx, &goredis.XReadArgs{Streams: []string{stream, last}, Count: 100, Block: tgStreamBlock}).Result()
+		if err == goredis.Nil {
+			continue // nothing new within the block
+		}
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			log.Printf("[stratengine] ⚠️  %s read: %v — retry in %s", stream, err, backoff)
+			if !sleepCtx(ctx, backoff) {
+				return
+			}
+			backoff = min(backoff*2, 30*time.Second)
+			continue
+		}
+		backoff = time.Second
+		for _, st := range res {
+			for _, m := range st.Messages {
+				if p, ok := m.Values["p"].(string); ok {
+					handle(p)
+				}
+				last = m.ID
+				if err := client.Set(ctx, lastKey, last, 0).Err(); err != nil && ctx.Err() == nil {
+					log.Printf("[stratengine] ⚠️  %s: save last id %s: %v", stream, last, err)
+				}
+			}
+		}
+	}
+}
+
+// tgSubBuffer is the subscription buffer for Telegram pub/sub channels.
 const tgSubBuffer = 1000
 
 // tgSubscribe runs handle for each message on channel, resubscribing if
@@ -146,8 +228,8 @@ func (svc *Service) tgSubscribe(ctx context.Context, channel string, handle func
 	backoff := time.Second
 	for ctx.Err() == nil {
 		sub := client.Subscribe(ctx, channel)
-		// A deeper buffer than go-redis's 100: a burst of calls or
-		// follow-ups must not block the reader (it drops after 1 min).
+		// A deeper buffer than go-redis's 100: a burst must not block
+		// the reader (it drops after 1 min).
 		for msg := range sub.Channel(goredis.WithChannelSize(tgSubBuffer)) {
 			backoff = time.Second
 			handle(msg.Payload)
@@ -157,14 +239,10 @@ func (svc *Service) tgSubscribe(ctx context.Context, channel string, handle func
 			return
 		}
 		log.Printf("[stratengine] ⚠️  %s subscription closed — resubscribing in %s", channel, backoff)
-		select {
-		case <-ctx.Done():
+		if !sleepCtx(ctx, backoff) {
 			return
-		case <-time.After(backoff):
 		}
-		if backoff < 30*time.Second {
-			backoff *= 2
-		}
+		backoff = min(backoff*2, 30*time.Second)
 	}
 }
 

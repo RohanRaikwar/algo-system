@@ -87,6 +87,8 @@ Channels the gateway forwards to the browser are listed in `dynamicPubSubPattern
 
 Every channel and snapshot-key name is a constant in `internal/model/channels.go`; `model.TestChannelNamesOnlyInChannelsGo` fails on a `"pub:"`/`"cmd:"`/`"config:"` literal anywhere else under `internal/`. Shared payloads live in `model` too (`ExitRequest`, `PositionContextSet`, `RefusedEntry`/`RefusedView`).
 
+Telegram calls and follow-ups go tgsignal → stratengine through Redis Streams `stream:tgsignal` / `stream:tgfollowup` (field `p`, ~2000 entries; also still published on `cmd:tgsignal` / `cmd:tgfollowup` for one release): stratengine reads each from the last id it applied (`stream:*:last`, `readTGStream`), so a restart or a dropped connection loses no call or exit. Calls older than 2 min are refused as before; an exit (exit, SL hit, all targets) is applied at any age within its IST day, other follow-ups only within 2 min.
+
 `pub:candle` is not in that list: the hub subscribes the candle channels of its configured tokens explicitly (`buildChannels`). `pub:market:state`, `pub:poscontext` and all `cmd:*`/`config:*` channels are internal-only. A new channel must be added to `dynamicPubSubPatterns` before the hub will fan it out, and classified in `gateway/channels_contract_test.go` (browser or internal); the frontend then consumes it via `envelope.channel` switching in `frontend/src/hooks/useWebSocket.ts`.
 
 ### Gateway delivery guarantees
