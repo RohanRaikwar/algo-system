@@ -43,6 +43,10 @@ type TelegramSignalConfig struct {
 	// and real: no partial exit, no ride to later targets (they still
 	// drive the stop ladder). Overrides T1ExitLots.
 	ExitAllAtT1 bool
+	// TargetEarlyPaise sells this much below a target, so a price that
+	// only touches the target still fills (paper and real; the sale is a
+	// LIMIT there, never below our entry). 0 = at the target.
+	TargetEarlyPaise int64
 	// MaxChasePct refuses an entry whose premium is already more than this
 	// % above the call's trigger. Unused when EntryCapPaise is set.
 	MaxChasePct int64
@@ -810,9 +814,9 @@ func (s *TelegramSignal) OnTick(tick model.Tick) *Signal {
 			return nil
 		case s.partialDue(p, high):
 			return s.partialExit(p, high)
-		case p.Target > 0 && high >= p.Target:
-			reason = fmt.Sprintf("TG TARGET premium=%d target=%d entry=%d", high, p.Target, p.Entry)
-			at, kind = p.Target, ExitAtTarget
+		case p.Target > 0 && high >= s.sellAt(p, p.Target):
+			at, kind = s.sellAt(p, p.Target), ExitAtTarget
+			reason = fmt.Sprintf("TG TARGET premium=%d target=%d sell=%d entry=%d", high, p.Target, at, p.Entry)
 		default:
 			return nil
 		}
@@ -1110,7 +1114,7 @@ func (s *TelegramSignal) rebaseLevels(a *TGArm, price int64) {
 // still to be sold there. Needs a later target for the rest.
 func (s *TelegramSignal) partialDue(p *TGPosition, price int64) bool {
 	n := s.cfg.T1ExitLots
-	return s.cfg.CallTargets && !s.cfg.ExitAllAtT1 && !p.T1Done && n > 0 && p.LotsLeft > n && len(p.Targets) > 1 && price >= p.Targets[0]
+	return s.cfg.CallTargets && !s.cfg.ExitAllAtT1 && !p.T1Done && n > 0 && p.LotsLeft > n && len(p.Targets) > 1 && price >= s.sellAt(p, p.Targets[0])
 }
 
 // partialExit sells T1ExitLots at the first target and keeps the rest
@@ -1127,7 +1131,7 @@ func (s *TelegramSignal) partialExit(p *TGPosition, price int64) *Signal {
 	s.event(p.Arm.Call.Key(), TGPartialExit, reason)
 	sig := s.exitSignal(p, reason)
 	sig.ExitLots = n
-	sig.ExitAtPaise, sig.ExitKind = p.Targets[0], ExitAtTarget
+	sig.ExitAtPaise, sig.ExitKind = s.sellAt(p, p.Targets[0]), ExitAtTarget
 	return sig
 }
 
@@ -1140,9 +1144,21 @@ func (s *TelegramSignal) orderTarget(p *TGPosition) int64 {
 		return 0
 	}
 	if s.cfg.CallTargets && !s.cfg.ExitAllAtT1 && len(p.Targets) > 1 {
-		return p.Targets[len(p.Targets)-1]
+		return s.sellAt(p, p.Targets[len(p.Targets)-1])
 	}
-	return p.Target
+	return s.sellAt(p, p.Target)
+}
+
+// sellAt is the price p sells at for target: TargetEarlyPaise below it,
+// never at or below our entry (then the target itself). 0 stays 0.
+func (s *TelegramSignal) sellAt(p *TGPosition, target int64) int64 {
+	if target <= 0 || s.cfg.TargetEarlyPaise <= 0 {
+		return target
+	}
+	if at := target - s.cfg.TargetEarlyPaise; at > p.Entry {
+		return at
+	}
+	return target
 }
 
 // ExitLevels is the open trade's stop and the target its exchange order

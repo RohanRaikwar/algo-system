@@ -465,6 +465,7 @@ func (svc *Service) tgStrategyConfig(cfg Config) strategy.TelegramSignalConfig {
 		Lots:              max(cfg.TGLots, 0),
 		T1ExitLots:        max(cfg.TGT1ExitLots, 0),
 		ExitAllAtT1:       cfg.TGExitAllAtT1,
+		TargetEarlyPaise:  max(cfg.TGTargetEarlyPaise, 0),
 		TargetHold:        cfg.TGTargetHold,
 		DefaultTargetLots: max(cfg.TGDefaultTargetLots, 0),
 	}
