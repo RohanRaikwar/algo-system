@@ -374,6 +374,8 @@ export interface TelegramStatus {
         provider_in_use?: string;
         /** LLM APIs/keys in use (primary + TG_LLM_2…). */
         providers?: number;
+        /** Per-provider health since start; sick = skipped for too many bad replies. */
+        health?: { name: string; reads: number; fails: number; bad: number; avg_ms: number; hedge_wins?: number; sick?: boolean }[];
     };
     verdicts: Record<string, number>;
 }

@@ -45,6 +45,21 @@ type TGLLMStatus struct {
 	BudgetTokens  int    `json:"budget_tokens"`
 	ProviderInUse string `json:"provider_in_use,omitempty"`
 	Providers     int    `json:"providers,omitempty"`
+	// Health is each provider's reads since start: failures, bad replies
+	// (schema, cut off, not JSON), average ms, hedges won, and whether it
+	// is skipped for too many bad replies.
+	Health []TGLLMProviderStatus `json:"health,omitempty"`
+}
+
+// TGLLMProviderStatus is one LLM provider's health.
+type TGLLMProviderStatus struct {
+	Name      string `json:"name"`
+	Reads     int    `json:"reads"`
+	Fails     int    `json:"fails"`
+	Bad       int    `json:"bad"`
+	AvgMS     int64  `json:"avg_ms"`
+	HedgeWins int    `json:"hedge_wins,omitempty"`
+	Sick      bool   `json:"sick,omitempty"`
 }
 
 // TGMessageView is one message read, as the dashboard shows it.

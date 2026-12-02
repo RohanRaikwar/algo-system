@@ -446,6 +446,16 @@ var errTruncated = errors.New("reply cut off at max_tokens")
 // did not validate against the JSON schema (Groq "json_validate_failed").
 var errBadGeneration = errors.New("model reply failed the JSON schema")
 
+// errBadJSON is a 200 reply whose content is not the schema's JSON.
+var errBadJSON = errors.New("bad JSON from model")
+
+// isBadReply reports a reply that failed on this message (rejected by
+// the schema, cut off, or not JSON), as opposed to an outage: another
+// provider may read the same message.
+func isBadReply(err error) bool {
+	return errors.Is(err, errBadGeneration) || errors.Is(err, errTruncated) || errors.Is(err, errBadJSON)
+}
+
 // post sends one request.
 func (r *OpenAIReader) post(ctx context.Context, body []byte) (LLMResult, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, r.baseURL+"/chat/completions", bytes.NewReader(body))
@@ -485,14 +495,14 @@ func (r *OpenAIReader) post(ctx context.Context, body []byte) (LLMResult, error)
 		return LLMResult{}, err
 	}
 	if len(out.Choices) == 0 {
-		return LLMResult{}, fmt.Errorf("no choices")
+		return LLMResult{}, fmt.Errorf("%w: no choices", errBadJSON)
 	}
 	var res LLMResult
 	if err := json.Unmarshal([]byte(out.Choices[0].Message.Content), &res); err != nil {
 		if out.Choices[0].FinishReason == "length" {
 			return LLMResult{}, fmt.Errorf("%w: %v", errTruncated, err)
 		}
-		return LLMResult{}, fmt.Errorf("bad JSON from model (%s): %w", out.Choices[0].FinishReason, err)
+		return LLMResult{}, fmt.Errorf("%w (%s): %v", errBadJSON, out.Choices[0].FinishReason, err)
 	}
 	res.Usage, res.rate = out.Usage, rate
 	return res, nil

@@ -72,7 +72,7 @@ func newHandler(cfg Config, reader CallReader, journal *Journal, publishCall fun
 		publishCall: publishCall, publishFollowUp: publishFollowUp, seen: make(map[string]time.Time), ctxs: newContexts(),
 	}
 	if reader != nil {
-		lim := llmLimits{TPM: cfg.LLMTPM, RPM: cfg.LLMRPM, Workers: cfg.LLMWorkers, CacheTTL: cfg.LLMCacheTTL}
+		lim := llmLimits{TPM: cfg.LLMTPM, RPM: cfg.LLMRPM, Workers: cfg.LLMWorkers, CacheTTL: cfg.LLMCacheTTL, HedgeAfter: cfg.LLMHedgeAfter}
 		h.sched = newLLMScheduler(lim)
 		h.sched.addProvider(hostOf(cfg.LLMBaseURL), reader, lim)
 	}

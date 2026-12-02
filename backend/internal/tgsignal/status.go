@@ -111,7 +111,7 @@ func (t *statusTracker) snapshot(now time.Time) model.TGStatus {
 	if t.sched != nil {
 		q := t.sched.stats()
 		s.LLM.Queue, s.LLM.Running, s.LLM.BudgetTokens, s.LLM.ProviderInUse = q.Queue, q.Running, q.Budget, q.Provider
-		s.LLM.Providers = q.Providers
+		s.LLM.Providers, s.LLM.Health = q.Providers, q.Health
 	}
 	s.Telegram.Chats = append([]int64(nil), t.st.Telegram.Chats...)
 	if len(t.st.Telegram.ChatTitles) > 0 {

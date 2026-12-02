@@ -125,6 +125,18 @@ export function TelegramPanel() {
                         <Field label="Budget left" value={llm?.budget_tokens === undefined || llm.budget_tokens < 0 ? 'no limit' : `${llm.budget_tokens.toLocaleString('en-IN')} tokens`} />
                         {llm?.provider_in_use && llm.provider_in_use !== llm.provider && <Field label="Using" value={llm.provider_in_use} tone="text-sg-warn" />}
                     </div>
+                    {llm?.health && llm.health.length > 0 && (
+                        <div className="flex flex-col gap-[4px] text-[0.8rem]">
+                            {llm.health.map(h => (
+                                <div key={h.name} className="flex flex-wrap items-center gap-x-[10px] gap-y-[2px]">
+                                    <span className={`font-medium ${h.sick ? 'text-sg-loss' : ''}`}>{h.name}{h.sick ? ' · skipped' : ''}</span>
+                                    <span className="text-sg-muted">{h.reads} reads · {h.avg_ms} ms avg</span>
+                                    {h.fails > 0 && <span className={h.bad > 0 ? 'text-sg-warn' : 'text-sg-muted'}>{h.fails} failed{h.bad > 0 ? ` (${h.bad} bad reply)` : ''}</span>}
+                                    {!!h.hedge_wins && <span className="text-sg-muted">{h.hedge_wins} hedges won</span>}
+                                </div>
+                            ))}
+                        </div>
+                    )}
                 </Card>
             </div>
 

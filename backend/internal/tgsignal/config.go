@@ -72,6 +72,11 @@ type Config struct {
 	// many times the call's risk (entry − stop): a farther one is a misread
 	// (TG_LLM_TARGET_MAX_R, default 6, 0 = no cap).
 	LLMTargetMaxR int64
+	// LLMHedgeAfter: an exit, confirm or verify read still unanswered
+	// after this is also sent to a second provider, first valid reply
+	// wins (TG_LLM_HEDGE_AFTER, default 800ms, 0 = off; needs 2+
+	// providers).
+	LLMHedgeAfter time.Duration
 	// defaultsErr is a bad TG_DEFAULT_*_POINTS value, reported by Validate.
 	defaultsErr error
 	// PollInterval is how often each followed channel's difference is
@@ -138,6 +143,7 @@ func LoadConfig() Config {
 		},
 		LLMCtxReason:  config.GetEnv("TG_LLM_CTX_REASONING", ""),
 		LLMTargetMaxR: int64(config.GetEnvInt("TG_LLM_TARGET_MAX_R", 6)),
+		LLMHedgeAfter: envDuration("TG_LLM_HEDGE_AFTER", 800*time.Millisecond),
 		DefaultSLPct:  int64(config.GetEnvInt("TG_DEFAULT_SL_PCT", 0)),
 		PollInterval:  envDuration("TG_POLL_INTERVAL", time.Second),
 		PollIdle:      envDuration("TG_POLL_IDLE", 30*time.Second),
