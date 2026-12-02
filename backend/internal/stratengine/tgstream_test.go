@@ -71,7 +71,7 @@ func TestTGStreamResumesAfterRestart(t *testing.T) {
 		return func() { cancel(); <-done }
 	}
 	stop := run()
-	time.Sleep(100 * time.Millisecond) // reader at "$"
+	time.Sleep(300 * time.Millisecond) // reader has found its start id
 	add("a")
 	waitFor(t, func() bool { return len(got.list()) == 1 })
 	stop()

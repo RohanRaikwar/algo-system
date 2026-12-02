@@ -155,36 +155,47 @@ const tgStreamBlock = 5 * time.Second
 
 // tgStream runs handle for each entry of stream, in order, from the last
 // id applied (saved in lastKey after each one), so entries written while
-// stratengine was down or reconnecting are read when it is back. The
-// first run, with no saved id, starts at new entries. An entry handled
+// stratengine was down or reconnecting are read when it is back. An entry handled
 // but not yet saved when the process stopped is read again: calls and
 // follow-ups are safe to apply twice (a repeated call is the same
-// message, Arm; a closed trade ignores a second exit).
+// message, Arm; a closed trade ignores a second exit). The first run,
+// with no saved id, starts after the stream's newest entry.
 func (svc *Service) tgStream(ctx context.Context, stream, lastKey string, handle func(string)) {
 	readTGStream(ctx, svc.redisWriter.Client(), stream, lastKey, handle)
 }
 
 func readTGStream(ctx context.Context, client *goredis.Client, stream, lastKey string, handle func(string)) {
-	last := "$"
+	// A concrete start id, never "$": "$" means "after the newest entry
+	// at this call", so an entry written between two reads would be
+	// skipped. Without a saved id, start after the newest entry now.
+	last := ""
 	backoff := time.Second
 	for ctx.Err() == nil {
 		id, err := client.Get(ctx, lastKey).Result()
 		if err == nil || err == goredis.Nil {
-			if id != "" {
-				last = id
+			last = id
+			if last == "" {
+				newest, xerr := client.XRevRangeN(ctx, stream, "+", "-", 1).Result()
+				if xerr != nil {
+					err = xerr
+				} else {
+					last = "0-0"
+					if len(newest) == 1 {
+						last = newest[0].ID
+					}
+					log.Printf("[stratengine] %s: no saved position, reading entries after %s", stream, last)
+					break
+				}
+			} else {
+				log.Printf("[stratengine] %s: reading from %s", stream, last)
+				break
 			}
-			break
 		}
 		log.Printf("[stratengine] ⚠️  %s: last id: %v — retry in %s", stream, err, backoff)
 		if !sleepCtx(ctx, backoff) {
 			return
 		}
 		backoff = min(backoff*2, 30*time.Second)
-	}
-	if last == "$" {
-		log.Printf("[stratengine] %s: no saved position, reading new entries", stream)
-	} else {
-		log.Printf("[stratengine] %s: reading from %s", stream, last)
 	}
 	backoff = time.Second
 	for ctx.Err() == nil {
@@ -210,9 +221,13 @@ func readTGStream(ctx context.Context, client *goredis.Client, stream, lastKey s
 					handle(p)
 				}
 				last = m.ID
-				if err := client.Set(ctx, lastKey, last, 0).Err(); err != nil && ctx.Err() == nil {
+				// Not on ctx: a shutdown right after handle must still
+				// save, or the restart would skip what came after.
+				sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				if err := client.Set(sctx, lastKey, last, 0).Err(); err != nil {
 					log.Printf("[stratengine] ⚠️  %s: save last id %s: %v", stream, last, err)
 				}
+				cancel()
 			}
 		}
 	}
