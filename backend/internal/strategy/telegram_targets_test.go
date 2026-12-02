@@ -101,3 +101,25 @@ func TestTGHandTargetKeptAfterT1(t *testing.T) {
 		t.Fatalf("hand target %d", s.Position().Target)
 	}
 }
+
+// ExitAllAtT1: every lot sells at T1, and the exchange order targets T1.
+func TestTGExitAllAtT1(t *testing.T) {
+	s := NewTelegramSignal("", 65, TelegramSignalConfig{MaxChasePct: 5, MaxPriceGapPct: 40, LadderTrailPct: 10,
+		ArmFor: 30 * time.Minute, CallTargets: true, Lots: 3, T1ExitLots: 2, ExitAllAtT1: true})
+	a := tgArm()
+	a.Call.TriggerPaise, a.Call.SLPaise, a.Call.Targets = 17200, 16600, []int64{18400, 19400, 20400}
+	if _, err := s.Arm(a); err != nil {
+		t.Fatal(err)
+	}
+	sig := s.OnTick(tgTick("45001", 17200, time.Minute))
+	if sig == nil || sig.Lots != 3 || sig.TargetPaise != 18400 {
+		t.Fatalf("entry %+v", sig)
+	}
+	if _, target := s.ExitLevels(); target != 18400 {
+		t.Fatalf("exchange target %d, want T1 18400", target)
+	}
+	sig = s.OnTick(tgTick("45001", 18450, 2*time.Minute))
+	if sig == nil || sig.ExitLots != 0 || !strings.HasPrefix(sig.Reason, "TG TARGET") || sig.ExitAtPaise != 18400 || s.Position() != nil {
+		t.Fatalf("T1 exit %+v", sig)
+	}
+}

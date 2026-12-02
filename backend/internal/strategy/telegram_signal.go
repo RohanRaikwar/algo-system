@@ -39,6 +39,10 @@ type TelegramSignalConfig struct {
 	// rest ride to the last target or the stop ladder. With only one
 	// target, or no more lots than T1ExitLots, all exit at the first.
 	Lots, T1ExitLots int64
+	// ExitAllAtT1 sells the whole position at the first target, paper
+	// and real: no partial exit, no ride to later targets (they still
+	// drive the stop ladder). Overrides T1ExitLots.
+	ExitAllAtT1 bool
 	// MaxChasePct refuses an entry whose premium is already more than this
 	// % above the call's trigger. Unused when EntryCapPaise is set.
 	MaxChasePct int64
@@ -1106,7 +1110,7 @@ func (s *TelegramSignal) rebaseLevels(a *TGArm, price int64) {
 // still to be sold there. Needs a later target for the rest.
 func (s *TelegramSignal) partialDue(p *TGPosition, price int64) bool {
 	n := s.cfg.T1ExitLots
-	return s.cfg.CallTargets && !p.T1Done && n > 0 && p.LotsLeft > n && len(p.Targets) > 1 && price >= p.Targets[0]
+	return s.cfg.CallTargets && !s.cfg.ExitAllAtT1 && !p.T1Done && n > 0 && p.LotsLeft > n && len(p.Targets) > 1 && price >= p.Targets[0]
 }
 
 // partialExit sells T1ExitLots at the first target and keeps the rest
@@ -1135,7 +1139,7 @@ func (s *TelegramSignal) orderTarget(p *TGPosition) int64 {
 	if p.TargetHeld {
 		return 0
 	}
-	if s.cfg.CallTargets && len(p.Targets) > 1 {
+	if s.cfg.CallTargets && !s.cfg.ExitAllAtT1 && len(p.Targets) > 1 {
 		return p.Targets[len(p.Targets)-1]
 	}
 	return p.Target

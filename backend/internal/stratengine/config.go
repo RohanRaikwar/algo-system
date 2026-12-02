@@ -125,6 +125,9 @@ type Config struct {
 	TGCallTargets bool
 	TGLots        int64 // STRAT_TG_LOTS, default 3
 	TGT1ExitLots  int64 // STRAT_TG_T1_EXIT_LOTS, default 2
+	// TGExitAllAtT1 (STRAT_TG_EXIT_ALL_AT_T1, default on): paper and real
+	// trades sell everything at the first target.
+	TGExitAllAtT1 bool
 	// TGTargetHold (STRAT_TG_TARGET_HOLD, default 3s, 0 = off): a call
 	// armed on the regex with default targets does not exit at a target
 	// for this long after publish, so the LLM's targets can come first.
@@ -292,6 +295,7 @@ func LoadConfig() Config {
 		TGCallTargets:         config.GetEnvBool("STRAT_TG_CALL_TARGETS", true),
 		TGLots:                config.GetEnvInt64("STRAT_TG_LOTS", 3),
 		TGT1ExitLots:          config.GetEnvInt64("STRAT_TG_T1_EXIT_LOTS", 2),
+		TGExitAllAtT1:         config.GetEnvBool("STRAT_TG_EXIT_ALL_AT_T1", true),
 		TGTargetHold:          getEnvDuration("STRAT_TG_TARGET_HOLD", 3*time.Second),
 		TGDefaultTargetLots:   config.GetEnvInt64("STRAT_TG_DEFAULT_TARGET_LOTS", 1),
 		SREnabled:             config.GetEnvBool("STRAT_SR_ENABLED", false),
