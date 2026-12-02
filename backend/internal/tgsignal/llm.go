@@ -29,7 +29,7 @@ type LLMResult struct {
 	Trigger    string   `json:"trigger"`
 	SL         string   `json:"sl"`
 	Targets    []string `json:"targets"`
-	Action     string   `json:"action"` // follow_up: activate | exit | sl_hit | target_hit | move_sl | cancel | none
+	Action     string   `json:"action"` // follow_up: activate | exit | sl_hit | target_hit | move_sl | set_targets | cancel | none
 	NewSL      string   `json:"new_sl"`
 	// AboutCall: with a trade context, the message is about that call.
 	AboutCall  bool   `json:"about_call"`
@@ -101,12 +101,20 @@ func (r LLMResult) Call() model.TGSignal {
 
 // FollowUp converts a follow_up reading (without message ids).
 func (r LLMResult) FollowUp() model.TGFollowUp {
-	return model.TGFollowUp{
+	f := model.TGFollowUp{
 		Action:     model.TGFollowUpAction(r.Action),
 		NewSLPaise: toPaise(cleanPrice(r.NewSL)),
 		Strike:     r.Strike,
 		OptionType: strings.ToUpper(r.OptionType),
 	}
+	if f.Action == model.TGSetTargets {
+		for _, t := range r.Targets {
+			if p := toPaise(cleanPrice(t)); p > 0 && (len(f.Targets) == 0 || p > f.Targets[len(f.Targets)-1]) {
+				f.Targets = append(f.Targets, p)
+			}
+		}
+	}
+	return f
 }
 
 var rePrice = regexp.MustCompile(`\d+(?:\.\d+)?`)
@@ -139,6 +147,7 @@ First write "english": the message in plain English, at most 15 words. Then deci
 - sl_hit: "Sl hit", "Trailing sl hit"
 - target_hit: "All target done". One numbered target ("First TG done ✅", "2nd target hit", "T1 done") is NOT target_hit: it is noise (the trade rides on to the later targets).
 - move_sl: "Sl ctc kar lena"/"SL cost" -> new_sl = the call's entry; "sl 112 par le aao" -> new_sl "112"; no price -> new_sl ""
+- set_targets: the caller gives the call's targets, new or more: "TGT 140/160", "target 180 rakho", "next target 220" -> targets ["140","160"] (premiums in order). A target reached ("140 done", "target hit") is not set_targets.
 - cancel: "avoid", "cancel", "skip"
 Emojis are hints, not orders; a hint line explains them. Read them with the call's state: "✅" or "🎯" alone on a bought call after a target price = target_hit; "😵"/"☠" alone on a bought call = sl_hit; "❌"/"🛑" alone on a waiting call = cancel; "🔥"/"🚀" = price running (noise). When unsure, noise.`
 
@@ -171,17 +180,18 @@ var llmFastCtxPrompt = joinPrompt(
 	promptFollowUp,
 	promptContext,
 	`kind: follow_up with its action when the message tells traders to act on the call; new_call when it posts a different contract with its own entry (fill nothing else); noise for anything else (price ticks, "wait for entry", "not active yet", recaps, partial booking, promotions), action "none".
-new_sl: the new stop for move_sl, else "". confidence "high" only if the meaning is clear; "low" when unsure. reason: few words.`)
+new_sl: the new stop for move_sl, else "". targets: the target premiums for set_targets, else []. confidence "high" only if the meaning is clear; "low" when unsure. reason: few words.`)
 
 // llmCtxSchema is the fast model's reply: a subset of LLMResult.
 var llmCtxSchema = map[string]any{
 	"type":                 "object",
 	"additionalProperties": false,
-	"required":             []string{"kind", "action", "new_sl", "about_call", "confidence", "reason"},
+	"required":             []string{"kind", "action", "new_sl", "targets", "about_call", "confidence", "reason"},
 	"properties": map[string]any{
 		"kind":       map[string]any{"type": "string", "enum": []string{"new_call", "follow_up", "noise"}},
-		"action":     map[string]any{"type": "string", "enum": []string{"activate", "exit", "sl_hit", "target_hit", "move_sl", "cancel", "none"}},
+		"action":     map[string]any{"type": "string", "enum": []string{"activate", "exit", "sl_hit", "target_hit", "move_sl", "set_targets", "cancel", "none"}},
 		"new_sl":     map[string]any{"type": "string"},
+		"targets":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 		"about_call": map[string]any{"type": "boolean"},
 		"confidence": map[string]any{"type": "string", "enum": []string{"high", "medium", "low"}},
 		"reason":     map[string]any{"type": "string"},
@@ -229,7 +239,7 @@ var llmSchema = map[string]any{
 		"trigger":     map[string]any{"type": "string"},
 		"sl":          map[string]any{"type": "string"},
 		"targets":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-		"action":      map[string]any{"type": "string", "enum": []string{"activate", "exit", "sl_hit", "target_hit", "move_sl", "cancel", "none"}},
+		"action":      map[string]any{"type": "string", "enum": []string{"activate", "exit", "sl_hit", "target_hit", "move_sl", "set_targets", "cancel", "none"}},
 		"new_sl":      map[string]any{"type": "string"},
 		"about_call":  map[string]any{"type": "boolean"},
 		"confidence":  map[string]any{"type": "string", "enum": []string{"high", "medium", "low"}},

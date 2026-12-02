@@ -1062,7 +1062,7 @@ func (s *TelegramSignal) setTargets(held bool, armIdx int, targets []int64) (*Si
 			}
 		}
 	}
-	s.event(c.Key(), TGTargetsSet, fmt.Sprintf("targets from LLM %v (were %v)", t, old))
+	s.event(c.Key(), TGTargetsSet, fmt.Sprintf("targets %v (were %v)", t, old))
 	return nil, TGTargetsSet, nil
 }
 
