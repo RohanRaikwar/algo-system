@@ -369,13 +369,21 @@ func (svc *Service) showMessage(v model.TGMessageView) {
 	pipe := svc.rdb.TxPipeline()
 	pipe.LPush(ctx, model.TGMessagesKey, b)
 	pipe.LTrim(ctx, model.TGMessagesKey, 0, tgMessagesKept-1)
+	if model.TGTradeVerdict(v.Verdict) {
+		// The group's own history: noise in other groups never pushes
+		// its trades out.
+		k := model.TGChatMessagesKey(v.ChatID)
+		pipe.LPush(ctx, k, b)
+		pipe.LTrim(ctx, k, 0, model.TGChatMessagesKept-1)
+		pipe.Expire(ctx, k, model.TGHistoryDays*24*time.Hour)
+	}
 	if _, err := pipe.Exec(ctx); err != nil {
 		log.Printf("[tgsignal] dashboard list: %v", err)
 	}
 }
 
 // addOutcome appends an outcome line to the call's entry in the outcomes
-// hash (kept two days).
+// hash (kept model.TGHistoryDays).
 func (svc *Service) addOutcome(ctx context.Context, callKey, line string) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
@@ -385,7 +393,7 @@ func (svc *Service) addOutcome(ctx context.Context, callKey, line string) {
 	}
 	pipe := svc.rdb.TxPipeline()
 	pipe.HSet(ctx, model.TGOutcomesKey, callKey, line)
-	pipe.Expire(ctx, model.TGOutcomesKey, 48*time.Hour)
+	pipe.Expire(ctx, model.TGOutcomesKey, model.TGHistoryDays*24*time.Hour)
 	if _, err := pipe.Exec(ctx); err != nil {
 		log.Printf("[tgsignal] outcome: %v", err)
 	}
@@ -408,7 +416,7 @@ func (svc *Service) addStage(ctx context.Context, callKey string, st model.TGSta
 	}
 	pipe := svc.rdb.TxPipeline()
 	pipe.HSet(ctx, model.TGTimelineKey, callKey, b)
-	pipe.Expire(ctx, model.TGTimelineKey, 48*time.Hour)
+	pipe.Expire(ctx, model.TGTimelineKey, model.TGHistoryDays*24*time.Hour)
 	if _, err := pipe.Exec(ctx); err != nil {
 		log.Printf("[tgsignal] timeline: %v", err)
 	}

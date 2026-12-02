@@ -125,6 +125,11 @@ const (
 	TGMessagesKey = "tgsignal:messages"
 	TGOutcomesKey = "tgsignal:outcomes"
 	TGTimelineKey = "tgsignal:timeline"
+	// TGChatMessagesKeyPrefix + chat id is one chat's trade messages
+	// (calls, follow-ups, trade context, refused; not noise), newest
+	// first, at most TGChatMessagesKept and TGHistoryDays old: the
+	// dashboard's per-group history. Use TGChatMessagesKey.
+	TGChatMessagesKeyPrefix = "tgsignal:messages:"
 	// TGPositionKey holds TELEGRAM_SIGNAL's open trade (strategy.TGPosition)
 	// so a stratengine restart keeps the call's stop. Key only. A channel
 	// strategy (TG_VIKASH, …) uses TGPositionKeyFor.

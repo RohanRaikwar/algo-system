@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { Bot, ChevronDown, MessageSquare, RefreshCw, Send, XCircle } from 'lucide-react';
-import { fetchTelegram, type TelegramView } from '../../services/api';
+import { fetchTelegram, fetchTelegramChat, type TelegramMessage, type TelegramView } from '../../services/api';
 import { cn } from '@/lib/utils';
 import { Badge } from '@/components/ui/badge';
 import { Card } from '@/components/ui/card';
@@ -53,12 +53,35 @@ export function TelegramPanel() {
         };
     }, [tick]);
 
+    // The open group's history (7 days), loaded with it and refreshed
+    // like the rest; until it arrives the recent list stands in.
+    const [history, setHistory] = useState<{ chat: number; messages: TelegramMessage[] } | null>(null);
+    useEffect(() => {
+        if (selected === undefined) return;
+        let alive = true;
+        const load = async () => {
+            const v = await fetchTelegramChat(selected);
+            if (alive && v) setHistory({ chat: selected, messages: v.messages });
+        };
+        load();
+        const id = setInterval(load, POLL_MS);
+        return () => {
+            alive = false;
+            clearInterval(id);
+        };
+    }, [selected, tick]);
+
     const all = useMemo(() => view?.messages ?? [], [view]);
     const chats = useMemo(() => view?.status?.telegram.chats ?? [], [view]);
     const titles = view?.status?.telegram.chat_titles;
-    const groups = useMemo(() => buildGroups(all, chats, titles), [all, chats, titles]);
+    const summaries = view?.groups;
+    const groups = useMemo(() => buildGroups(all, chats, titles, Date.now(), summaries), [all, chats, titles, summaries]);
     const group = selected !== undefined ? groups.find(g => g.id === selected) : undefined;
-    const groupMsgs = useMemo(() => (selected === undefined ? [] : all.filter(m => m.chat_id === selected)), [all, selected]);
+    const groupMsgs = useMemo(() => {
+        if (selected === undefined) return [];
+        if (history?.chat === selected) return history.messages;
+        return all.filter(m => m.chat_id === selected);
+    }, [all, selected, history]);
     const trades = useMemo(() => (selected === undefined ? [] : buildTrades(groupMsgs, selected)), [groupMsgs, selected]);
 
     if (loading) {

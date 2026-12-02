@@ -1,6 +1,9 @@
 package model
 
-import "time"
+import (
+	"strconv"
+	"time"
+)
 
 // TGStatus is the tgsignal service's health for the dashboard.
 type TGStatus struct {
@@ -121,3 +124,27 @@ type TGStage struct {
 
 // Key is the message's TGSignal/TGFollowUp key.
 func (m TGMessageView) Key() string { return TGMsgKey(m.ChatID, m.MsgID) }
+
+// TGHistoryDays is how long the dashboard keeps each group's trade
+// messages, call outcomes and timelines; TGChatMessagesKept caps one
+// group's list.
+const (
+	TGHistoryDays      = 7
+	TGChatMessagesKept = 500
+)
+
+// TGChatMessagesKey is chat's trade-message list.
+func TGChatMessagesKey(chat int64) string {
+	return TGChatMessagesKeyPrefix + strconv.FormatInt(chat, 10)
+}
+
+// TGTradeVerdict reports a message that belongs to a group's trade
+// history: a call, a follow-up, a trade-context reply, or a call refused
+// or disputed. Noise, skipped and old messages do not.
+func TGTradeVerdict(v string) bool {
+	switch v {
+	case "SENT", "FOLLOW_UP", "CONTEXT", "REFUSED", "DISAGREE", "AUDIT_DISAGREE", "LLM_STALE", "ERROR":
+		return true
+	}
+	return false
+}

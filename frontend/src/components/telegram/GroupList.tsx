@@ -68,7 +68,7 @@ export function GroupList({ groups, selected, onOpen }: Props) {
                             </div>
                             <div className="text-[0.8rem] text-sg-muted truncate">{preview}</div>
                             <div className="flex items-center gap-[8px] text-[0.72rem] text-sg-faint">
-                                <span>{g.tradesToday} {g.tradesToday === 1 ? 'trade' : 'trades'} today</span>
+                                <span>{g.tradesToday} {g.tradesToday === 1 ? 'trade' : 'trades'} today{g.trades > g.tradesToday ? ` · ${g.trades} in 7 days` : ''}</span>
                                 {g.openTrades > 0 && (
                                     <span className="inline-flex items-center gap-[4px] text-sg-profit font-semibold">
                                         <span className="size-[7px] rounded-full bg-sg-profit" /> {g.openTrades} open

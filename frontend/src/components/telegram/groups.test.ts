@@ -77,6 +77,17 @@ describe('buildTrades', () => {
         expect(gs.map(g => [g.title, g.tradesToday, g.openTrades])).toEqual([['TCI Calls', 1, 1], ['Group 2', 1, 1]]);
     });
 
+    it('takes counts and the newest message from the group history summary', () => {
+        const last = m({ chat_id: 99, msg_id: 50, verdict: 'SENT', received_at: at('05:59:00') });
+        const gs = buildGroups(msgs, [42, 99], {}, Date.parse(at('06:00:00')), {
+            '42': { trades: 6, trades_today: 0 },
+            '99': { trades: 4, trades_today: 2, last },
+        });
+        const byId = Object.fromEntries(gs.map(g => [g.id, g]));
+        expect([byId[42].tradesToday, byId[42].trades]).toEqual([1, 6]); // recent list wins when it knows more
+        expect([byId[99].tradesToday, byId[99].trades, byId[99].last?.msg_id]).toEqual([2, 4, 50]);
+    });
+
     it('drops a removed group unless it has an open trade', () => {
         const chatter = [...msgs.filter(x => x.chat_id !== 7), m({ chat_id: 7, msg_id: 20, verdict: 'NOISE' })];
         expect(buildGroups(chatter, [42], {}, Date.parse(at('06:00:00'))).map(g => g.id)).toEqual([42]);

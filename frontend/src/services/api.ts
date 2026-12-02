@@ -427,6 +427,15 @@ export interface TelegramView {
     running: boolean;
     status: TelegramStatus | null;
     messages: TelegramMessage[];
+    /** Each group's trade history in short (7 days), by chat id. */
+    groups?: Record<string, TelegramGroupSummary>;
+}
+
+/** A group's trade history in short: calls in the history, today's, newest message. */
+export interface TelegramGroupSummary {
+    trades: number;
+    trades_today: number;
+    last?: TelegramMessage;
 }
 
 /** A followed Telegram channel (GET/POST /api/telegram/channels). */
@@ -475,6 +484,18 @@ export async function saveTelegramChannels(list: TelegramChannel[], pin: string)
     });
     if (!res.ok) throw new Error((await res.text()).trim() || `HTTP ${res.status}`);
     return (await res.json()).channels;
+}
+
+/** One group's trade history (7 days) merged with its recent messages, newest first. Null on failure. */
+export async function fetchTelegramChat(chat: number): Promise<TelegramView | null> {
+    try {
+        const res = await fetch(`${BASE}/api/telegram?chat=${chat}`);
+        if (!res.ok) return null;
+        return res.json();
+    } catch (error) {
+        console.error('Failed to fetch telegram group history:', error);
+        return null;
+    }
 }
 
 /** tgsignal health and the latest group messages it read. Null if the gateway is unreachable. */
