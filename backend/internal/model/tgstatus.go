@@ -9,6 +9,16 @@ type TGStatus struct {
 	LLM       TGLLMStatus      `json:"llm"`
 	// Verdicts counts today's messages by verdict (SENT, FOLLOW_UP, NOISE, ...).
 	Verdicts map[string]int `json:"verdicts"`
+	// Reads counts today's published readings per chat (id as a string):
+	// read by code (regex or a local format) or only by the LLM. A low
+	// code share means the caller writes in a way the regex misses.
+	Reads map[string]TGReadCount `json:"reads,omitempty"`
+}
+
+// TGReadCount is one chat's published readings today.
+type TGReadCount struct {
+	Code int `json:"code"`
+	LLM  int `json:"llm"`
 }
 
 // TGTelegramStatus is the Telegram user session.

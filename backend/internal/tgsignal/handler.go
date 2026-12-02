@@ -193,6 +193,10 @@ func (h *handler) replyToCall(m inMsg) bool {
 }
 
 func (h *handler) record(e Entry) {
+	if h.status != nil && (e.Verdict == VerdictSent || e.Verdict == VerdictFollowUp) {
+		_, llmRead := e.LLM.(LLMResult)
+		h.status.reading(e.ChatID, missKind(e.Verdict, e.Reason, llmRead) != "", time.Now())
+	}
 	if h.journal == nil {
 		return
 	}

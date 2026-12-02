@@ -36,7 +36,7 @@ Frontend is started separately (`cd frontend && npm run dev`, http://localhost:5
 
 `air_local.sh` is the local dev run: production build and services, env from the repo-root `.env` alone (`backend/run_local.sh`). `air_production.sh` loads `.env` and then `.env.prod`, and `.env.prod` sets `STRAT_LIVE_ORDERS=true`; `.env` keeps it `false`. tgsignal starts only when `.env` sets `TG_API_ID`.
 
-Individual services: `cd backend && go run ./cmd/<name>/`. `backend/cmd/` holds only deployed binaries: the five services below plus `exitwatch`, `archiver`, `backfill` (container start) and `tickserver` (staging feed). One-off diagnostic tools live in `backend/cmd/tools/` (`go run ./cmd/tools/listorders`, `testbalance`, `checkscrip`, `teststrike`, …).
+Individual services: `cd backend && go run ./cmd/<name>/`. `backend/cmd/` holds only deployed binaries: the five services below plus `exitwatch`, `archiver`, `backfill` (container start) and `tickserver` (staging feed). One-off diagnostic tools live in `backend/cmd/tools/` (`go run ./cmd/tools/listorders`, `testbalance`, `checkscrip`, `teststrike`, …). `go run ./cmd/tools/tgmisses [-days 7] [-chat ID]` lists the Telegram messages only the LLM could read (calls, follow-ups, targets) from the tgsignal journal, grouped by message shape with each channel's regex read rate: the top shapes are the next regex rules. The dashboard's Telegram card shows today's regex read rate per channel (`TGStatus.Reads`).
 
 ## Architecture
 

@@ -384,6 +384,8 @@ export interface TelegramStatus {
         health?: { name: string; reads: number; fails: number; bad: number; avg_ms: number; hedge_wins?: number; sick?: boolean }[];
     };
     verdicts: Record<string, number>;
+    /** Today's published readings per chat id: read by code (regex) or only by the LLM. */
+    reads?: Record<string, { code: number; llm: number }>;
 }
 
 /** One step of a call after it was read. ts and detail are missing on older rows. */
