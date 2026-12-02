@@ -662,7 +662,8 @@ func (s *TelegramSignal) refitRebased(p *TGPosition, fill int64) {
 }
 
 // shiftForLateFill keeps the caller's risk from where we bought. Above the
-// call's entry the stop and every target move up by what we paid extra.
+// call's entry the stop moves up by what we paid extra; the targets stay
+// where the message, the LLM or the defaults set them.
 // Below it the stop moves down by the difference, default targets too;
 // the caller's own targets stay. Once per trade; a stop set by hand is
 // kept. The caller holds s.mu.
@@ -680,15 +681,8 @@ func (s *TelegramSignal) shiftForLateFill(p *TGPosition, fill int64) {
 	if !p.ManualSL && p.SL > 0 {
 		p.SL += late
 	}
-	oldT := append([]int64(nil), p.Targets...)
-	if slices.Contains(p.Targets, p.Target) {
-		p.Target += late
-	}
-	for i := range p.Targets {
-		p.Targets[i] += late
-	}
-	s.event(p.Arm.Call.Key(), TGLateFill, fmt.Sprintf("fill %d is %d above entry %d: stop %d→%d, targets %v→%v",
-		fill, late, p.Arm.Call.TriggerPaise, oldSL, p.SL, oldT, p.Targets))
+	s.event(p.Arm.Call.Key(), TGLateFill, fmt.Sprintf("fill %d is %d above entry %d: stop %d→%d, targets unchanged %v",
+		fill, late, p.Arm.Call.TriggerPaise, oldSL, p.SL, p.Targets))
 }
 
 // shiftForEarlyFill moves the stop down by gap (we bought gap below the
@@ -1027,9 +1021,9 @@ func enteredNote(c model.TGSignal, p *TGPosition) string {
 
 // setTargets gives the waiting call or the open trade the targets the LLM
 // read from the call (the pattern read found none or fewer). Targets at or
-// below the entry are left out. A held trade keeps the late-fill shift of
-// T1 and, after T1, only changes where the rest rides to. The caller
-// holds s.mu.
+// below the entry are left out; the rest are used exactly as sent (no
+// late-fill shift). A held trade after T1 only changes where the rest
+// rides to. The caller holds s.mu.
 func (s *TelegramSignal) setTargets(held bool, armIdx int, targets []int64) (*Signal, string, error) {
 	var c *model.TGSignal
 	if held {
@@ -1054,7 +1048,6 @@ func (s *TelegramSignal) setTargets(held bool, armIdx int, targets []int64) (*Si
 		switch {
 		case p.T1Done:
 			p.Targets = append([]int64(nil), t...)
-			s.addLate(p)
 			if s.cfg.CallTargets {
 				p.Target = t[len(t)-1]
 			}
@@ -1064,7 +1057,6 @@ func (s *TelegramSignal) setTargets(held bool, armIdx int, targets []int64) (*Si
 				oldT1 = p.Targets[0]
 			}
 			p.Targets = append([]int64(nil), t...)
-			s.addLate(p)
 			if s.cfg.CallTargets && (p.Target == oldT1 || p.Target == 0) {
 				p.Target = p.Targets[0]
 			}
@@ -1072,19 +1064,6 @@ func (s *TelegramSignal) setTargets(held bool, armIdx int, targets []int64) (*Si
 	}
 	s.event(c.Key(), TGTargetsSet, fmt.Sprintf("targets %v (were %v)", t, old))
 	return nil, TGTargetsSet, nil
-}
-
-// addLate moves new targets of a late-filled trade up by what we paid
-// above the call's entry, like shiftForLateFill. The caller holds s.mu.
-func (s *TelegramSignal) addLate(p *TGPosition) {
-	if !p.LateApplied || p.Rebased {
-		return
-	}
-	if late := p.Entry - p.Arm.Call.TriggerPaise; late > 0 {
-		for i := range p.Targets {
-			p.Targets[i] += late
-		}
-	}
 }
 
 // rebaseLevels moves a call's stop, and its default targets, by the gap
