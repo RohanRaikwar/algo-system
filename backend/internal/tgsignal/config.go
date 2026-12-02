@@ -86,11 +86,16 @@ type Config struct {
 	// not push every update of a large channel.
 	PollInterval, PollIdle time.Duration
 	// PollCold is how often a channel with no open call (armed, waiting
-	// or held) is polled in market hours (TG_POLL_COLD, default 3s; 0 or
+	// or held) is polled in market hours (TG_POLL_COLD, default 2s; 0 or
 	// at most PollInterval = every round). Fewer requests per round keep
 	// the account under Telegram's FLOOD_WAIT limit; a channel with an
 	// open call keeps PollInterval.
 	PollCold time.Duration
+	// PollRPS is the poller's request budget: getChannelDifference calls
+	// a second for all channels together, one channel per tick (TG_POLL_RPS,
+	// default 8). Hot channels go first; cold ones share the rest. A
+	// FLOOD_WAIT halves it for a while.
+	PollRPS float64
 }
 
 // LoadConfig reads all environment variables and returns a Config.
@@ -147,7 +152,8 @@ func LoadConfig() Config {
 		DefaultSLPct:  int64(config.GetEnvInt("TG_DEFAULT_SL_PCT", 0)),
 		PollInterval:  envDuration("TG_POLL_INTERVAL", time.Second),
 		PollIdle:      envDuration("TG_POLL_IDLE", 30*time.Second),
-		PollCold:      envDuration("TG_POLL_COLD", 3*time.Second),
+		PollCold:      envDuration("TG_POLL_COLD", 2*time.Second),
+		PollRPS:       envFloat("TG_POLL_RPS", 8),
 
 		DefaultSLPoints:     slPoints,
 		DefaultTargetPoints: tgtPoints,
@@ -297,4 +303,13 @@ func envDuration(key string, def time.Duration) time.Duration {
 // Defaults are the stop and targets given to calls that leave them out.
 func (c Config) Defaults() Defaults {
 	return Defaults{SLPoints: c.DefaultSLPoints, SLPct: c.DefaultSLPct, TargetPoints: c.DefaultTargetPoints}
+}
+
+// envFloat reads a positive number, def when unset or bad.
+func envFloat(key string, def float64) float64 {
+	v, err := strconv.ParseFloat(strings.TrimSpace(config.GetEnv(key, "")), 64)
+	if err != nil || v <= 0 {
+		return def
+	}
+	return v
 }

@@ -15,6 +15,8 @@ type statusTracker struct {
 	st    model.TGStatus
 	day   string
 	sched *llmScheduler // nil = no LLM queue to show
+	// poller is the channel poller, nil until it runs.
+	poller *channelPoller
 }
 
 func newStatusTracker(cfg Config) *statusTracker {
@@ -112,6 +114,11 @@ func (t *statusTracker) snapshot(now time.Time) model.TGStatus {
 		q := t.sched.stats()
 		s.LLM.Queue, s.LLM.Running, s.LLM.BudgetTokens, s.LLM.ProviderInUse = q.Queue, q.Running, q.Budget, q.Provider
 		s.LLM.Providers, s.LLM.Health = q.Providers, q.Health
+	}
+	if t.poller != nil {
+		rps, hot, cold, floodAt, flood := t.poller.state()
+		s.Telegram.PollRPS, s.Telegram.PollHotMS, s.Telegram.PollColdMS = rps, hot.Milliseconds(), cold.Milliseconds()
+		s.Telegram.LastFloodAt, s.Telegram.LastFloodSec = floodAt, int(flood.Seconds())
 	}
 	s.Telegram.Chats = append([]int64(nil), t.st.Telegram.Chats...)
 	if len(t.st.Telegram.ChatTitles) > 0 {

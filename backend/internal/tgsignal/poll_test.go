@@ -46,6 +46,7 @@ func chanMsg(id int, text string, date time.Time) *tg.Message {
 func newTestPoller(api diffAPI) (*channelPoller, *[]delivered) {
 	var got []delivered
 	p := &channelPoller{api: api, limit: 100, chans: []*polledChannel{{id: 42, hash: 7, pts: 100}},
+		budget: newPollBudget(8, time.Second, 2*time.Second),
 		deliver: func(m tg.MessageClass, edited bool) {
 			got = append(got, delivered{m.(*tg.Message).ID, edited})
 		}}
@@ -63,8 +64,8 @@ func TestPollerDeliversNewAndEditsNotDeletes(t *testing.T) {
 		&tg.UpdatesChannelDifference{Pts: 106, Final: true, NewMessages: []tg.MessageClass{chanMsg(11, "c", tNow)}},
 	}}
 	p, got := newTestPoller(api)
-	if wait, err := p.pollOnce(context.Background()); err != nil || wait != 0 {
-		t.Fatalf("pollOnce: %v %v", wait, err)
+	if wait, err := p.step(context.Background(), tNow); err != nil || wait != 0 {
+		t.Fatalf("step: %v %v", wait, err)
 	}
 	want := []delivered{{10, false}, {9, true}, {11, false}}
 	if len(*got) != len(want) {
@@ -85,8 +86,8 @@ func TestPollerDeliversNewAndEditsNotDeletes(t *testing.T) {
 	if p.chans[0].pts != 106 {
 		t.Fatalf("pts %d", p.chans[0].pts)
 	}
-	// Next tick asks from the new pts.
-	_, _ = p.pollOnce(context.Background())
+	// The next poll asks from the new pts.
+	_, _ = p.step(context.Background(), tNow.Add(time.Second))
 	if api.reqs[2].Pts != 106 {
 		t.Fatalf("next pts %d", api.reqs[2].Pts)
 	}
@@ -99,7 +100,7 @@ func TestPollerTooLongResetsPts(t *testing.T) {
 		&tg.UpdatesChannelDifferenceTooLong{Dialog: d, Messages: []tg.MessageClass{chanMsg(20, "x", tNow)}},
 	}}
 	p, got := newTestPoller(api)
-	if _, err := p.pollOnce(context.Background()); err != nil {
+	if _, err := p.step(context.Background(), tNow); err != nil {
 		t.Fatal(err)
 	}
 	if p.chans[0].pts != 500 || len(*got) != 1 || (*got)[0].id != 20 {
@@ -110,97 +111,12 @@ func TestPollerTooLongResetsPts(t *testing.T) {
 func TestPollerFloodWait(t *testing.T) {
 	api := &fakeDiff{err: tgerr.New(420, "FLOOD_WAIT_7")}
 	p, _ := newTestPoller(api)
-	wait, err := p.pollOnce(context.Background())
+	wait, err := p.step(context.Background(), tNow)
 	if err == nil || wait != 7*time.Second {
 		t.Fatalf("wait %v err %v", wait, err)
 	}
 	if p.chans[0].pts != 100 {
 		t.Fatalf("pts moved on error: %d", p.chans[0].pts)
-	}
-}
-
-// barrierDiff answers only once every channel has asked, so pollOnce
-// finishes only if it asks all channels at the same time.
-type barrierDiff struct {
-	all  sync.WaitGroup
-	once sync.Map
-}
-
-func (b *barrierDiff) UpdatesGetChannelDifference(_ context.Context, req *tg.UpdatesGetChannelDifferenceRequest) (tg.UpdatesChannelDifferenceClass, error) {
-	id := req.Channel.(*tg.InputChannel).ChannelID
-	if _, seen := b.once.LoadOrStore(id, true); !seen {
-		b.all.Done()
-	}
-	b.all.Wait()
-	return &tg.UpdatesChannelDifferenceEmpty{Pts: req.Pts + 1, Final: true}, nil
-}
-
-func TestPollerAsksChannelsConcurrently(t *testing.T) {
-	api := &barrierDiff{}
-	api.all.Add(3)
-	p := &channelPoller{api: api, limit: 100,
-		chans:   []*polledChannel{{id: 1, pts: 10}, {id: 2, pts: 20}, {id: 3, pts: 30}},
-		deliver: func(tg.MessageClass, bool) {}}
-	done := make(chan error, 1)
-	go func() { _, err := p.pollOnce(context.Background()); done <- err }()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("channels polled one after another")
-	}
-	for i, want := range []int{11, 21, 31} {
-		if p.chans[i].pts != want {
-			t.Fatalf("channel %d pts %d, want %d", p.chans[i].id, p.chans[i].pts, want)
-		}
-	}
-}
-
-func TestPollerFloodWaitOneChannelKeepsOthers(t *testing.T) {
-	api := &floodOne{flood: 2}
-	p := &channelPoller{api: api, limit: 100,
-		chans:   []*polledChannel{{id: 1, pts: 10}, {id: 2, pts: 20}},
-		deliver: func(tg.MessageClass, bool) {}}
-	wait, err := p.pollOnce(context.Background())
-	if err == nil || wait != 7*time.Second {
-		t.Fatalf("wait %v err %v", wait, err)
-	}
-	if p.chans[0].pts != 11 || p.chans[1].pts != 20 {
-		t.Fatalf("pts %d %d", p.chans[0].pts, p.chans[1].pts)
-	}
-}
-
-// floodOne answers FLOOD_WAIT_7 for one channel and an empty difference
-// for the others.
-type floodOne struct{ flood int64 }
-
-func (f *floodOne) UpdatesGetChannelDifference(_ context.Context, req *tg.UpdatesGetChannelDifferenceRequest) (tg.UpdatesChannelDifferenceClass, error) {
-	if req.Channel.(*tg.InputChannel).ChannelID == f.flood {
-		return nil, tgerr.New(420, "FLOOD_WAIT_7")
-	}
-	return &tg.UpdatesChannelDifferenceEmpty{Pts: req.Pts + 1, Final: true}, nil
-}
-
-func TestPollPaceSlowsAfterFloodWait(t *testing.T) {
-	c := Config{PollInterval: time.Second, PollIdle: 30 * time.Second}
-	now, err := time.ParseInLocation("2006-01-02 15:04", "2026-11-26 10:00", istZone) // Thursday, market hours
-	if err != nil {
-		t.Fatal(err)
-	}
-	var p pollPace
-	if got := p.next(c, now, 0); got != time.Second {
-		t.Fatalf("normal pace %v", got)
-	}
-	if got := p.next(c, now, 7*time.Second); got != 7*time.Second {
-		t.Fatalf("flood wait pace %v", got)
-	}
-	if got := p.next(c, now.Add(10*time.Minute), 0); got != floodSlowEvery {
-		t.Fatalf("pace after flood %v, want %v", got, floodSlowEvery)
-	}
-	if got := p.next(c, now.Add(7*time.Second+floodSlowFor), 0); got != time.Second {
-		t.Fatalf("pace after slow period %v", got)
 	}
 }
 
@@ -267,63 +183,6 @@ func TestPushAndPollPublishOnce(t *testing.T) {
 	h.r.waitIdle()
 	if len(s.calls) != 1 {
 		t.Fatalf("other chat published: %+v", s.calls)
-	}
-}
-
-// countDiff counts the requests per channel.
-type countDiff struct {
-	mu sync.Mutex
-	n  map[int64]int
-}
-
-func (c *countDiff) UpdatesGetChannelDifference(_ context.Context, req *tg.UpdatesGetChannelDifferenceRequest) (tg.UpdatesChannelDifferenceClass, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.n[req.Channel.(*tg.InputChannel).ChannelID]++
-	return &tg.UpdatesChannelDifferenceEmpty{Pts: req.Pts, Final: true}, nil
-}
-
-func TestPollerColdChannelSlower(t *testing.T) {
-	api := &countDiff{n: map[int64]int{}}
-	hot := map[int64]bool{1: true}
-	p := &channelPoller{api: api, limit: 100, cold: 3 * time.Second,
-		hot:     func(id int64) bool { return hot[id] },
-		chans:   []*polledChannel{{id: 1}, {id: 2}},
-		deliver: func(tg.MessageClass, bool) {}}
-	for i := range 6 { // rounds at 0s..5s
-		if _, err := p.pollAt(context.Background(), tNow.Add(time.Duration(i)*time.Second)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if api.n[1] != 6 || api.n[2] != 2 { // cold: 0s and 3s
-		t.Fatalf("hot %d cold %d requests, want 6 and 2", api.n[1], api.n[2])
-	}
-	// The cold channel gets a call: asked every round from then on.
-	hot[2] = true
-	if _, err := p.pollAt(context.Background(), tNow.Add(6*time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := p.pollAt(context.Background(), tNow.Add(7*time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	if api.n[2] != 4 {
-		t.Fatalf("channel 2 now hot: %d requests, want 4", api.n[2])
-	}
-}
-
-func TestPollerColdZeroAsksEveryRound(t *testing.T) {
-	api := &countDiff{n: map[int64]int{}}
-	p := &channelPoller{api: api, limit: 100,
-		hot:     func(int64) bool { return false },
-		chans:   []*polledChannel{{id: 1}, {id: 2}},
-		deliver: func(tg.MessageClass, bool) {}}
-	for i := range 3 {
-		if _, err := p.pollAt(context.Background(), tNow.Add(time.Duration(i)*time.Second)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if api.n[1] != 3 || api.n[2] != 3 {
-		t.Fatalf("requests %v, want 3 each", api.n)
 	}
 }
 

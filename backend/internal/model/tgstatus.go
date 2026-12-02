@@ -22,6 +22,14 @@ type TGTelegramStatus struct {
 	Since         time.Time         `json:"since,omitzero"`           // connected at
 	LastMessageAt time.Time         `json:"last_message_at,omitzero"` // last message from a followed chat
 	LastError     string            `json:"last_error,omitempty"`
+	// Channel poll budget: requests a second now (halved after a
+	// FLOOD_WAIT), how often a channel with an open call (hot) and one
+	// without (cold) is asked, and the last FLOOD_WAIT.
+	PollRPS      float64   `json:"poll_rps,omitempty"`
+	PollHotMS    int64     `json:"poll_hot_ms,omitempty"`
+	PollColdMS   int64     `json:"poll_cold_ms,omitempty"`
+	LastFloodAt  time.Time `json:"last_flood_at,omitzero"`
+	LastFloodSec int       `json:"last_flood_sec,omitempty"`
 }
 
 // TGLLMStatus is the LLM reader.

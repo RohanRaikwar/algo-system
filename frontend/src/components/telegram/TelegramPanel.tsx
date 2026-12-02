@@ -103,6 +103,8 @@ export function TelegramPanel() {
                         <Field label="Groups followed" value={groups.length ? groups.map(g => g.title).join(', ') : '—'} />
                         <Field label="Connected since" value={time(tg?.since)} />
                         <Field label="Last message" value={ago(tg?.last_message_at)} />
+                        {!!tg?.poll_rps && <Field label="Poll" value={`${tg.poll_rps.toFixed(1)} req/s · call ${((tg.poll_hot_ms ?? 0) / 1000).toFixed(1)}s · other ${((tg.poll_cold_ms ?? 0) / 1000).toFixed(1)}s`} />}
+                        {has(tg?.last_flood_at) && <Field label="Last FLOOD_WAIT" value={`${tg?.last_flood_sec ?? 0}s · ${ago(tg?.last_flood_at)}`} tone="text-sg-warn" />}
                     </div>
                 </Card>
 

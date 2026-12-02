@@ -32,8 +32,10 @@ type polledChannel struct {
 	pts  int
 	// title is the channel's name, for the dashboard.
 	title string
-	// nextCold is when a cold channel (no open call) is asked again.
-	nextCold time.Time
+	// last is when the channel was last asked; busy while a request for
+	// it is in flight.
+	last time.Time
+	busy bool
 }
 
 // channelPoller fetches each channel's difference and delivers messages.
@@ -43,55 +45,162 @@ type channelPoller struct {
 	deliver func(m tg.MessageClass, edited bool)
 	limit   int
 	// hot reports whether a channel has an open call (nil: every channel
-	// is hot). A hot channel is asked every round; a cold one at most
-	// every cold (0: every round too).
-	hot  func(id int64) bool
-	cold time.Duration
+	// is hot). Hot channels are asked first, every budget.every; cold
+	// ones share what is left, at most every cold.
+	hot    func(id int64) bool
+	budget pollBudget
+	mu     sync.Mutex // guards chans' last/busy and budget
 }
 
-// pollOnce is pollAt now.
-func (p *channelPoller) pollOnce(ctx context.Context) (time.Duration, error) {
-	return p.pollAt(ctx, time.Now())
+// pollBudget is the account-wide request budget of the poller: rps
+// getChannelDifference calls a second, one channel per tick, so many
+// channels never burst. A FLOOD_WAIT halves rps (floor 1); it climbs
+// back by pollRecoverStep every pollRecoverEvery without one.
+type pollBudget struct {
+	max, rps   float64
+	every      time.Duration // hot interval (TG_POLL_INTERVAL; idle outside market hours)
+	cold       time.Duration // shortest cold interval (TG_POLL_COLD)
+	floodUntil time.Time
+	lastFlood  time.Time
+	lastFloodD time.Duration
+	lastChange time.Time
 }
 
-// due reports whether c is asked in the round at now: a hot channel
-// always, a cold one once its cold interval has passed.
-func (p *channelPoller) due(c *polledChannel, now time.Time) bool {
-	if p.cold <= 0 || p.hot == nil || p.hot(c.id) || !now.Before(c.nextCold) {
-		return true
+const (
+	pollRecoverEvery = 10 * time.Minute
+	pollRecoverStep  = 0.5
+	pollMinRPS       = 1.0
+)
+
+func newPollBudget(rps float64, every, cold time.Duration) pollBudget {
+	rps = max(rps, pollMinRPS)
+	return pollBudget{max: rps, rps: rps, every: every, cold: cold}
+}
+
+// tick is the time between two requests.
+func (b *pollBudget) tick() time.Duration {
+	return time.Duration(float64(time.Second) / b.rps)
+}
+
+// flood books a FLOOD_WAIT of d at now: pause d, halve rps.
+func (b *pollBudget) flood(now time.Time, d time.Duration) {
+	b.floodUntil = now.Add(d)
+	b.lastFlood, b.lastFloodD = now, d
+	b.rps = max(pollMinRPS, b.rps/2)
+	b.lastChange = now
+}
+
+// recover raises rps one step after a clean pollRecoverEvery.
+func (b *pollBudget) recover(now time.Time) {
+	if b.rps < b.max && now.Sub(b.lastChange) >= pollRecoverEvery {
+		b.rps = min(b.max, b.rps+pollRecoverStep)
+		b.lastChange = now
 	}
-	return false
 }
 
-// pollAt reads the due channels' new messages and edits. Channels are
-// asked at the same time, so a call in the last channel does not wait for
-// the round trips of the others. It returns the longest FLOOD_WAIT seen
-// (0 = none) so the caller can back off. deliver may run concurrently.
-func (p *channelPoller) pollAt(ctx context.Context, now time.Time) (time.Duration, error) {
-	waits := make([]time.Duration, len(p.chans))
-	errs := make([]error, len(p.chans))
-	var wg sync.WaitGroup
+// intervals is how often a hot and a cold channel is asked with nHot and
+// nCold channels: hot every b.every unless the budget cannot carry them
+// (then they share it), cold sharing what is left and never more often
+// than b.cold.
+func (b *pollBudget) intervals(nHot, nCold int) (hot, cold time.Duration) {
+	hot = max(b.every, time.Millisecond)
+	if nHot > 0 && float64(nHot)/hot.Seconds() > b.rps {
+		hot = time.Duration(float64(nHot) / b.rps * float64(time.Second))
+	}
+	cold = max(b.cold, hot)
+	if nCold > 0 {
+		spare := b.rps
+		if nHot > 0 {
+			spare -= float64(nHot) / hot.Seconds()
+		}
+		spare = max(spare, 0.1) // cold channels are never starved for good
+		cold = max(cold, time.Duration(float64(nCold)/spare*float64(time.Second)))
+	}
+	return hot, cold
+}
+
+// pick takes the channel to ask now, nil if none is due: hot channels
+// first, then the most overdue. It marks it busy. now is also when a
+// paused (FLOOD_WAIT) budget lets requests out again.
+func (p *channelPoller) pick(now time.Time) *polledChannel {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if now.Before(p.budget.floodUntil) {
+		return nil
+	}
+	p.budget.recover(now)
+	isHot := make([]bool, len(p.chans))
+	nHot := 0
 	for i, c := range p.chans {
-		if !p.due(c, now) {
+		if p.hot == nil || p.hot(c.id) {
+			isHot[i] = true
+			nHot++
+		}
+	}
+	hotEvery, coldEvery := p.budget.intervals(nHot, len(p.chans)-nHot)
+	var best *polledChannel
+	var bestHot bool
+	var bestDue time.Time
+	for i, c := range p.chans {
+		if c.busy {
 			continue
 		}
-		c.nextCold = now.Add(p.cold)
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			waits[i], errs[i] = p.pollChannel(ctx, c)
-		}()
-	}
-	wg.Wait()
-	var wait time.Duration
-	var firstErr error
-	for i, c := range p.chans {
-		wait = max(wait, waits[i])
-		if errs[i] != nil && firstErr == nil {
-			firstErr = fmt.Errorf("channel %d: %w", c.id, errs[i])
+		every := coldEvery
+		if isHot[i] {
+			every = hotEvery
+		}
+		due := c.last.Add(every)
+		if now.Before(due) {
+			continue
+		}
+		if best == nil || (isHot[i] && !bestHot) || (isHot[i] == bestHot && due.Before(bestDue)) {
+			best, bestHot, bestDue = c, isHot[i], due
 		}
 	}
-	return wait, firstErr
+	if best != nil {
+		best.busy, best.last = true, now
+	}
+	return best
+}
+
+// done ends c's request: a FLOOD_WAIT d pauses and slows the budget.
+func (p *channelPoller) done(c *polledChannel, now time.Time, flood time.Duration) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	c.busy = false
+	if flood > 0 {
+		p.budget.flood(now, flood)
+	}
+}
+
+// step asks the channel due at now, if any, and waits for it. It returns
+// the FLOOD_WAIT seen (0 = none).
+func (p *channelPoller) step(ctx context.Context, now time.Time) (time.Duration, error) {
+	c := p.pick(now)
+	if c == nil {
+		return 0, nil
+	}
+	wait, err := p.pollChannel(ctx, c)
+	p.done(c, now, wait)
+	if err != nil {
+		err = fmt.Errorf("channel %d: %w", c.id, err)
+	}
+	return wait, err
+}
+
+// state is the budget for the dashboard: rps now, hot and cold
+// intervals, last FLOOD_WAIT.
+func (p *channelPoller) state() (rps float64, hot, cold time.Duration, floodAt time.Time, flood time.Duration) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	nHot := 0
+	for _, c := range p.chans {
+		if p.hot == nil || p.hot(c.id) {
+			nHot++
+		}
+	}
+	hot, cold = p.budget.intervals(nHot, len(p.chans)-nHot)
+	return p.budget.rps, hot, cold, p.budget.lastFlood, p.budget.lastFloodD
 }
 
 // pollChannel drains one channel's difference (several calls while the
@@ -198,31 +307,6 @@ func (c Config) pollInterval(now time.Time) time.Duration {
 	return c.idle()
 }
 
-// floodSlowFor is how long polling stays at floodSlowEvery or slower after
-// a FLOOD_WAIT, so a fast TG_POLL_INTERVAL does not keep hitting the limit.
-const (
-	floodSlowFor   = 30 * time.Minute
-	floodSlowEvery = 2 * time.Second
-)
-
-// pollPace is the poller's sleep between rounds: the configured interval,
-// at least floodSlowEvery for floodSlowFor after a FLOOD_WAIT, and at
-// least the FLOOD_WAIT itself.
-type pollPace struct {
-	slowUntil time.Time
-}
-
-func (p *pollPace) next(c Config, now time.Time, flood time.Duration) time.Duration {
-	if flood > 0 {
-		p.slowUntil = now.Add(flood + floodSlowFor)
-	}
-	d := c.pollInterval(now)
-	if now.Before(p.slowUntil) {
-		d = max(d, floodSlowEvery)
-	}
-	return max(d, flood)
-}
-
 func (c Config) idle() time.Duration {
 	if c.PollIdle < c.PollInterval {
 		return c.PollInterval
@@ -265,23 +349,40 @@ func (svc *Service) runPoller(ctx context.Context, api *tg.Client) {
 	if svc.status != nil {
 		svc.status.setTitles(titles)
 	}
-	log.Printf("[tgsignal] 🔁 channel poll on for %v: every %s in market hours (channels without an open call every %s), %s outside",
-		ids, svc.cfg.PollInterval, max(svc.cfg.PollInterval, svc.cfg.PollCold), svc.cfg.idle())
-	p := &channelPoller{api: api, chans: chans, limit: 100,
-		hot: svc.h.ctxs.hasOpen, cold: svc.cfg.PollCold,
+	log.Printf("[tgsignal] 🔁 channel poll on for %v: at most %.1f requests/s, channels with an open call every %s in market hours, others at least every %s; %s outside",
+		ids, svc.cfg.PollRPS, svc.cfg.PollInterval, max(svc.cfg.PollInterval, svc.cfg.PollCold), svc.cfg.idle())
+	p := &channelPoller{api: api, chans: chans, limit: 100, hot: svc.h.ctxs.hasOpen,
+		budget:  newPollBudget(svc.cfg.PollRPS, svc.cfg.pollInterval(time.Now()), svc.cfg.PollCold),
 		deliver: func(m tg.MessageClass, edited bool) { svc.onPolled(m, edited) }}
+	if svc.status != nil {
+		svc.status.poller = p
+	}
+	var errMu sync.Mutex
 	lastErr := time.Time{}
-	var pace pollPace
 	for ctx.Err() == nil {
-		wait, err := p.pollOnce(ctx)
-		if err != nil && ctx.Err() == nil && time.Since(lastErr) > time.Minute {
-			lastErr = time.Now()
-			log.Printf("[tgsignal] ⚠️ channel poll: %v", err)
+		now := time.Now()
+		p.mu.Lock()
+		p.budget.every = svc.cfg.pollInterval(now)
+		tick := p.budget.tick()
+		p.mu.Unlock()
+		if c := p.pick(now); c != nil {
+			// In flight on its own: a slow request does not hold up
+			// the next tick's channel.
+			go func() {
+				wait, err := p.pollChannel(ctx, c)
+				p.done(c, time.Now(), wait)
+				if wait > 0 {
+					log.Printf("[tgsignal] ⚠️ channel poll: FLOOD_WAIT %s on channel %d: paused, budget halved", wait, c.id)
+				}
+				errMu.Lock()
+				defer errMu.Unlock()
+				if err != nil && ctx.Err() == nil && time.Since(lastErr) > time.Minute {
+					lastErr = time.Now()
+					log.Printf("[tgsignal] ⚠️ channel poll: channel %d: %v", c.id, err)
+				}
+			}()
 		}
-		if wait > 0 {
-			log.Printf("[tgsignal] ⚠️ channel poll: FLOOD_WAIT %s, pausing, then at most every %s for %s", wait, floodSlowEvery, floodSlowFor)
-		}
-		if !sleepCtx(ctx, pace.next(svc.cfg, time.Now(), wait)) {
+		if !sleepCtx(ctx, tick) {
 			return
 		}
 	}

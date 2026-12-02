@@ -353,6 +353,12 @@ export interface TelegramStatus {
         chat_titles?: Record<string, string>;
         since?: string;
         last_message_at?: string;
+        /** Channel poll budget: requests/s now (halved after a FLOOD_WAIT), intervals of channels with and without an open call, last FLOOD_WAIT. */
+        poll_rps?: number;
+        poll_hot_ms?: number;
+        poll_cold_ms?: number;
+        last_flood_at?: string;
+        last_flood_sec?: number;
         last_error?: string;
     };
     llm: {
