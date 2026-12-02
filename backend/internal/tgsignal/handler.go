@@ -36,11 +36,13 @@ const maxEditAge = 30 * time.Minute
 // reader, every message that can be an instruction is read by the LLM and
 // checked against the regex parser (decide).
 type handler struct {
-	chats   *chatSet // followed chats (dashboard list; swapped live)
-	maxAge  time.Duration
-	defs    Defaults   // stop and targets for calls that leave them out
-	reader  CallReader // nil = regex only
-	journal *Journal   // nil = no review log
+	chats  *chatSet // followed chats (dashboard list; swapped live)
+	maxAge time.Duration
+	defs   Defaults // stop and targets for calls that leave them out
+	// targetMaxR caps LLM targets at entry + this × risk (0 = no cap).
+	targetMaxR int64
+	reader     CallReader // nil = regex only
+	journal    *Journal   // nil = no review log
 
 	publishCall     func(model.TGSignal) error
 	publishFollowUp func(model.TGFollowUp) error
@@ -66,7 +68,7 @@ type handler struct {
 
 func newHandler(cfg Config, reader CallReader, journal *Journal, publishCall func(model.TGSignal) error, publishFollowUp func(model.TGFollowUp) error) *handler {
 	h := &handler{
-		chats: newChatSet(cfg.ChatIDs), maxAge: cfg.MaxAge, defs: cfg.Defaults(), reader: reader, journal: journal,
+		chats: newChatSet(cfg.ChatIDs), maxAge: cfg.MaxAge, defs: cfg.Defaults(), targetMaxR: cfg.LLMTargetMaxR, reader: reader, journal: journal,
 		publishCall: publishCall, publishFollowUp: publishFollowUp, seen: make(map[string]time.Time), ctxs: newContexts(),
 	}
 	if reader != nil {
@@ -332,7 +334,11 @@ func callDiff(a, b model.TGSignal) string {
 	add("strike", a.Strike, b.Strike)
 	add("type", a.OptionType, b.OptionType)
 	add("entry", a.TriggerPaise, b.TriggerPaise)
-	add("sl", a.SLPaise, b.SLPaise)
+	// A default stop is not a reading: only two stops read from the
+	// message can disagree.
+	if !a.SLDefault && !b.SLDefault {
+		add("sl", a.SLPaise, b.SLPaise)
+	}
 	return out
 }
 

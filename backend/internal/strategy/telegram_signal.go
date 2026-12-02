@@ -68,6 +68,15 @@ type TelegramSignalConfig struct {
 	// it buys on that confirmation, within MaxChasePct above the entry, and
 	// is dropped if it does not come within ArmFor.
 	WaitActive bool
+	// TargetHold: a call published on the regex alone with default targets
+	// (the regex read none) does not exit at a target for this long after
+	// it was published, so the LLM's reading of the caller's targets
+	// (set_targets) can replace the defaults first. Stops are never held.
+	// 0 = off.
+	TargetHold time.Duration
+	// DefaultTargetLots is the size of a trade whose call gave no target
+	// (default targets), paper like Lots; 0 = Lots.
+	DefaultTargetLots int64
 }
 
 // TGArm is a call waiting for its trigger, with its contract resolved.
@@ -130,7 +139,19 @@ type TGPosition struct {
 	// DayHigh is the contract's last day high seen (Quote feed), to spot
 	// a price touched between snapshots.
 	DayHigh int64 `json:"day_high,omitempty"`
+	// TargetHeld: the default targets wait for the LLM's (TargetHold);
+	// the exchange order gets no target until then. HoldNoted: a target
+	// touch during the hold was reported.
+	TargetHeld bool `json:"target_held,omitempty"`
+	HoldNoted  bool `json:"hold_noted,omitempty"`
 }
+
+// TGTargetHold is the event of a default target reached while the trade
+// still waits for the LLM's targets; TGTargetHoldEnd ends that wait.
+const (
+	TGTargetHold    = "TARGET_HOLD"
+	TGTargetHoldEnd = "TARGET_HOLD_END"
+)
 
 // TGPartialExit is the event of the lots sold at the first target.
 const TGPartialExit = "PARTIAL_EXIT"
@@ -762,6 +783,10 @@ func (s *TelegramSignal) OnTick(tick model.Tick) *Signal {
 				s.event(p.Arm.Call.Key(), TGSLRaised, fmt.Sprintf("%s → stop %d (was %d)", rung, stop, old))
 			}
 		}
+		if p.TargetHeld && !s.targetsPending(p.Arm.Call, now) {
+			p.TargetHeld = false
+			s.event(p.Arm.Call.Key(), TGTargetHoldEnd, fmt.Sprintf("no targets from the LLM: default targets %v apply", p.Targets))
+		}
 		var reason string
 		at, kind := p.SL, ExitAtStop
 		switch {
@@ -771,6 +796,14 @@ func (s *TelegramSignal) OnTick(tick model.Tick) *Signal {
 			reason = fmt.Sprintf("TG RAISED STOP premium=%d stop=%d entry=%d best=%d", price, p.SL, p.Entry, p.Best)
 		case price <= p.SL:
 			reason = fmt.Sprintf("TG SL premium=%d sl=%d entry=%d", price, p.SL, p.Entry)
+		case p.TargetHeld:
+			// Stops above still exit; a default target waits for the
+			// LLM's targets.
+			if p.Target > 0 && high >= p.Target && !p.HoldNoted {
+				p.HoldNoted = true
+				s.event(p.Arm.Call.Key(), TGTargetHold, fmt.Sprintf("premium %d at default target %d, waiting for the caller's targets", high, p.Target))
+			}
+			return nil
 		case s.partialDue(p, high):
 			return s.partialExit(p, high)
 		case p.Target > 0 && high >= p.Target:
@@ -914,8 +947,10 @@ func (s *TelegramSignal) enter(a TGArm, price int64, now time.Time) *Signal {
 		entry = a.Call.TriggerPaise // the exchange order's price; the fill corrects it (FillEntry)
 	}
 	p := &TGPosition{Arm: a, Entry: entry, SL: a.Call.SLPaise, Last: price, Best: price,
-		Targets: append([]int64(nil), a.Call.Targets...), EnteredTS: now, Resting: capP > 0,
-		Lots: s.cfg.Lots, LotsLeft: s.cfg.Lots}
+		Targets: append([]int64(nil), a.Call.Targets...), EnteredTS: now, Resting: capP > 0}
+	p.Lots = s.lotsFor(a.Call)
+	p.LotsLeft = p.Lots
+	p.TargetHeld = s.targetsPending(a.Call, now)
 	switch {
 	case s.cfg.CallTargets && len(p.Targets) > 0:
 		p.Target = p.Targets[0] // the last one once T1's lots are sold
@@ -924,7 +959,7 @@ func (s *TelegramSignal) enter(a TGArm, price int64, now time.Time) *Signal {
 	}
 	s.pos, s.arms = p, nil
 	c := a.Call
-	s.event(c.Key(), "ENTERED", fmt.Sprintf("%s premium=%d sl=%d target=%d targets=%v lots=%d", a.FNOSymbol, price, p.SL, p.Target, p.Targets, p.Lots))
+	s.event(c.Key(), "ENTERED", fmt.Sprintf("%s premium=%d sl=%d target=%d targets=%v lots=%d%s", a.FNOSymbol, price, p.SL, p.Target, p.Targets, p.Lots, enteredNote(c, p)))
 	sig := &Signal{
 		StrategyName: s.Name(),
 		Action:       ActionBuy,
@@ -936,7 +971,7 @@ func (s *TelegramSignal) enter(a TGArm, price int64, now time.Time) *Signal {
 		FNOToken:     a.FNOToken,
 		FNOSymbol:    a.FNOSymbol,
 		Strike:       c.Strike,
-		Lots:         s.cfg.Lots,
+		Lots:         p.Lots,
 		Reason: fmt.Sprintf("TG ENTRY %s %d%s trigger=%d premium=%d sl=%d target=%d msg=%s src=%s",
 			c.Underlying, c.Strike, c.OptionType, c.TriggerPaise, price, p.SL, p.Target, c.Key(), c.Source),
 		SignalTS:    now,
@@ -953,6 +988,33 @@ func (s *TelegramSignal) enter(a TGArm, price int64, now time.Time) *Signal {
 		sig.EntryExpiresAt = a.ArmedAt.Add(s.cfg.ArmFor)
 	}
 	return sig
+}
+
+// lotsFor is the trade size of call c: DefaultTargetLots when the caller
+// gave no target, else Lots.
+func (s *TelegramSignal) lotsFor(c model.TGSignal) int64 {
+	if c.TargetsDefault && s.cfg.DefaultTargetLots > 0 {
+		return s.cfg.DefaultTargetLots
+	}
+	return s.cfg.Lots
+}
+
+// targetsPending: c was published on the regex alone with default
+// targets and the LLM may still send the caller's (TargetHold).
+func (s *TelegramSignal) targetsPending(c model.TGSignal, now time.Time) bool {
+	return s.cfg.TargetHold > 0 && c.TargetsDefault && c.Source == "REGEX_FIRST" &&
+		!c.PublishedAt.IsZero() && now.Before(c.PublishedAt.Add(s.cfg.TargetHold))
+}
+
+// enteredNote marks the ENTERED event of a trade on default targets.
+func enteredNote(c model.TGSignal, p *TGPosition) string {
+	switch {
+	case p.TargetHeld:
+		return " (default targets, held for the LLM's)"
+	case c.TargetsDefault:
+		return " (default targets)"
+	}
+	return ""
 }
 
 // setTargets gives the waiting call or the open trade the targets the LLM
@@ -980,6 +1042,7 @@ func (s *TelegramSignal) setTargets(held bool, armIdx int, targets []int64) (*Si
 	c.Targets, c.TargetsDefault = append([]int64(nil), t...), false
 	if held {
 		p := s.pos
+		p.TargetHeld = false
 		switch {
 		case p.T1Done:
 			p.Targets = append([]int64(nil), t...)
@@ -1069,6 +1132,9 @@ func (s *TelegramSignal) partialExit(p *TGPosition, price int64) *Signal {
 // split, so it rides to the last), else the trade's target. The caller
 // holds s.mu.
 func (s *TelegramSignal) orderTarget(p *TGPosition) int64 {
+	if p.TargetHeld {
+		return 0
+	}
 	if s.cfg.CallTargets && len(p.Targets) > 1 {
 		return p.Targets[len(p.Targets)-1]
 	}

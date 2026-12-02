@@ -300,12 +300,12 @@ func (svc *Service) publishTGOutcomeAsync(name, callKey, event, detail string) {
 		ctx := context.Background()
 		// A raised stop (ladder or follow-up) must survive a restart and
 		// show on the dashboard.
-		if event == strategy.TGSLRaised || event == strategy.TGTargetsSet || event == strategy.TGRebased || event == strategy.TGLateFill {
+		if event == strategy.TGSLRaised || event == strategy.TGTargetsSet || event == strategy.TGRebased || event == strategy.TGLateFill || event == strategy.TGTargetHoldEnd {
 			svc.saveTGPosition(ctx, name)
 			svc.publishLiveOrders(ctx)
 		}
 		switch event {
-		case strategy.TGSLRaised, strategy.TGLevelsSet, strategy.TGLateFill, strategy.TGRebased, strategy.TGTargetsSet:
+		case strategy.TGSLRaised, strategy.TGLevelsSet, strategy.TGLateFill, strategy.TGRebased, strategy.TGTargetsSet, strategy.TGTargetHoldEnd:
 			svc.syncTGLevels(name)
 		case "DROPPED", "REFUSED", "ENTRY_REFUSED", "EXIT":
 			svc.releaseTGContractLater(callKey)
@@ -361,16 +361,18 @@ func (svc *Service) buildTGStrategies(cfg Config) []*strategy.TelegramSignal {
 // tgStrategyConfig is the Telegram strategy settings shared by every channel.
 func (svc *Service) tgStrategyConfig(cfg Config) strategy.TelegramSignalConfig {
 	return strategy.TelegramSignalConfig{
-		TargetPct:       cfg.TGTargetPct,
-		MaxChasePct:     cfg.TGMaxChasePct,
-		EntryCapPaise:   cfg.TGEntryCapPaise,
-		EntryCapByIndex: cfg.TGEntryCapByIndex,
-		MaxPriceGapPct:  cfg.TGMaxPriceGapPct,
-		LadderTrailPct:  cfg.TGLadderTrailPct,
-		ArmFor:          time.Duration(cfg.TGArmMin) * time.Minute,
-		CallTargets:     cfg.TGCallTargets,
-		Lots:            max(cfg.TGLots, 0),
-		T1ExitLots:      max(cfg.TGT1ExitLots, 0),
+		TargetPct:         cfg.TGTargetPct,
+		MaxChasePct:       cfg.TGMaxChasePct,
+		EntryCapPaise:     cfg.TGEntryCapPaise,
+		EntryCapByIndex:   cfg.TGEntryCapByIndex,
+		MaxPriceGapPct:    cfg.TGMaxPriceGapPct,
+		LadderTrailPct:    cfg.TGLadderTrailPct,
+		ArmFor:            time.Duration(cfg.TGArmMin) * time.Minute,
+		CallTargets:       cfg.TGCallTargets,
+		Lots:              max(cfg.TGLots, 0),
+		T1ExitLots:        max(cfg.TGT1ExitLots, 0),
+		TargetHold:        cfg.TGTargetHold,
+		DefaultTargetLots: max(cfg.TGDefaultTargetLots, 0),
 	}
 }
 

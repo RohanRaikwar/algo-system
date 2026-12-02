@@ -125,6 +125,13 @@ type Config struct {
 	TGCallTargets bool
 	TGLots        int64 // STRAT_TG_LOTS, default 3
 	TGT1ExitLots  int64 // STRAT_TG_T1_EXIT_LOTS, default 2
+	// TGTargetHold (STRAT_TG_TARGET_HOLD, default 3s, 0 = off): a call
+	// armed on the regex with default targets does not exit at a target
+	// for this long after publish, so the LLM's targets can come first.
+	TGTargetHold time.Duration
+	// TGDefaultTargetLots (STRAT_TG_DEFAULT_TARGET_LOTS, default 1): paper
+	// lots of a trade whose call gave no target.
+	TGDefaultTargetLots int64
 	// TGChannels gives a Telegram chat its own strategy (one trade per
 	// channel): chat id → name starting with TG_. Other chats trade as
 	// TELEGRAM_SIGNAL. STRAT_TG_CHANNELS=4340040418=TG_VIKASH,…
@@ -285,6 +292,8 @@ func LoadConfig() Config {
 		TGCallTargets:         config.GetEnvBool("STRAT_TG_CALL_TARGETS", true),
 		TGLots:                config.GetEnvInt64("STRAT_TG_LOTS", 3),
 		TGT1ExitLots:          config.GetEnvInt64("STRAT_TG_T1_EXIT_LOTS", 2),
+		TGTargetHold:          getEnvDuration("STRAT_TG_TARGET_HOLD", 3*time.Second),
+		TGDefaultTargetLots:   config.GetEnvInt64("STRAT_TG_DEFAULT_TARGET_LOTS", 1),
 		SREnabled:             config.GetEnvBool("STRAT_SR_ENABLED", false),
 		SRMaxDayLossPts:       config.GetEnvInt64("STRAT_SR_MAX_DAY_LOSS_PAISE", 6000),
 		SRDeltaMin:            getEnvFloat("STRAT_SR_DELTA_MIN", 0.45),

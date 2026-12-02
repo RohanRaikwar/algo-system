@@ -65,9 +65,13 @@ type Config struct {
 	DefaultSLPoints map[string]int64
 	// DefaultTargetPoints are the targets for a call without any, in
 	// premium points above the trigger per underlying
-	// (TG_DEFAULT_TARGET_POINTS, default NIFTY=10,SENSEX=20,BANKNIFTY=20;
+	// (TG_DEFAULT_TARGET_POINTS, default NIFTY=10,SENSEX=25,BANKNIFTY=25;
 	// "off" = none).
 	DefaultTargetPoints map[string][]int64
+	// LLMTargetMaxR caps the LLM's targets for a regex call at entry + this
+	// many times the call's risk (entry − stop): a farther one is a misread
+	// (TG_LLM_TARGET_MAX_R, default 6, 0 = no cap).
+	LLMTargetMaxR int64
 	// defaultsErr is a bad TG_DEFAULT_*_POINTS value, reported by Validate.
 	defaultsErr error
 	// PollInterval is how often each followed channel's difference is
@@ -97,7 +101,7 @@ func LoadConfig() Config {
 		maxAge = 60 * time.Second
 	}
 	slPoints, slErr := parseSLPoints(config.GetEnv("TG_DEFAULT_SL_POINTS", "NIFTY=10,SENSEX=30,BANKNIFTY=30"))
-	tgtPoints, tgtErr := parseTargetPoints(config.GetEnv("TG_DEFAULT_TARGET_POINTS", "NIFTY=10,SENSEX=20,BANKNIFTY=20"))
+	tgtPoints, tgtErr := parseTargetPoints(config.GetEnv("TG_DEFAULT_TARGET_POINTS", "NIFTY=10,SENSEX=25,BANKNIFTY=25"))
 	defaultsErr := slErr
 	if defaultsErr == nil {
 		defaultsErr = tgtErr
@@ -132,11 +136,12 @@ func LoadConfig() Config {
 			TPM:     config.GetEnvInt("TG_LLM_CTX_TPM", 0),
 			RPM:     config.GetEnvInt("TG_LLM_CTX_RPM", 0),
 		},
-		LLMCtxReason: config.GetEnv("TG_LLM_CTX_REASONING", ""),
-		DefaultSLPct: int64(config.GetEnvInt("TG_DEFAULT_SL_PCT", 0)),
-		PollInterval: envDuration("TG_POLL_INTERVAL", time.Second),
-		PollIdle:     envDuration("TG_POLL_IDLE", 30*time.Second),
-		PollCold:     envDuration("TG_POLL_COLD", 3*time.Second),
+		LLMCtxReason:  config.GetEnv("TG_LLM_CTX_REASONING", ""),
+		LLMTargetMaxR: int64(config.GetEnvInt("TG_LLM_TARGET_MAX_R", 6)),
+		DefaultSLPct:  int64(config.GetEnvInt("TG_DEFAULT_SL_PCT", 0)),
+		PollInterval:  envDuration("TG_POLL_INTERVAL", time.Second),
+		PollIdle:      envDuration("TG_POLL_IDLE", 30*time.Second),
+		PollCold:      envDuration("TG_POLL_COLD", 3*time.Second),
 
 		DefaultSLPoints:     slPoints,
 		DefaultTargetPoints: tgtPoints,

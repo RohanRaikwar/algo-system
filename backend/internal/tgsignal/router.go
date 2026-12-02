@@ -376,7 +376,10 @@ func (r *router) verified(tc *tradeCtx, ver int, it *item, res LLMResult, err er
 	if err == nil && d.call != nil && d.call.Source == "AGREE" {
 		d.call.Source = "REGEX_FIRST"
 		d.reason = "armed on regex, " + d.reason
-		if t := betterTargets(*d.call, res.Call().Targets); t != nil {
+		if lc := llmWithDefaultSL(res, h.defs).Call(); d.call.SLDefault && !lc.SLDefault {
+			r.betterStop(it, *d.call, lc.SLPaise)
+		}
+		if t := betterTargets(*d.call, res.Call().Targets, h.targetMaxR); t != nil {
 			// The pattern read missed the caller's targets: give the
 			// armed (or already bought) call the LLM's.
 			f := model.TGFollowUp{ChatID: it.m.ChatID, MsgID: it.m.MsgID, ReplyToMsgID: it.m.MsgID,
@@ -809,12 +812,39 @@ func (r *router) finish(it *item, d decision, english string) {
 	r.add(-1)
 }
 
+// betterStop gives a regex call armed on a default stop the stop the LLM
+// read from the message, when it is higher (a stop never moves down
+// here) and below the entry.
+func (r *router) betterStop(it *item, rx model.TGSignal, sl int64) {
+	if sl <= rx.SLPaise || sl >= rx.TriggerPaise {
+		log.Printf("[tgsignal] 🛑 call %d:%d keeps default stop %d (LLM read %d, entry %d)", it.m.ChatID, it.m.MsgID, rx.SLPaise, sl, rx.TriggerPaise)
+		return
+	}
+	f := model.TGFollowUp{ChatID: it.m.ChatID, MsgID: it.m.MsgID, ReplyToMsgID: it.m.MsgID,
+		Action: model.TGMoveSL, NewSLPaise: sl, ReceivedAt: it.now, Text: it.m.Text}
+	if err := r.h.publishFollowUp(f); err != nil {
+		log.Printf("[tgsignal] 🚨 publish LLM stop %s: %v", f.Key(), err)
+		return
+	}
+	log.Printf("[tgsignal] 🛑 call %d:%d takes the LLM's stop %d (default was %d)", it.m.ChatID, it.m.MsgID, sl, rx.SLPaise)
+}
+
 // betterTargets is the LLM's targets when the pattern read of the same
 // call found none of the caller's (defaults) or fewer, nil otherwise. Only
-// ascending targets above the entry count.
-func betterTargets(rx model.TGSignal, llm []int64) []int64 {
+// ascending targets above the entry count, and with maxR > 0 only those
+// within maxR × the call's risk above the entry: a farther one is a
+// misread (1400 for 140), and it and every later one are dropped.
+func betterTargets(rx model.TGSignal, llm []int64, maxR int64) []int64 {
 	var t []int64
+	limit := int64(0)
+	if risk := rx.TriggerPaise - rx.SLPaise; maxR > 0 && risk > 0 {
+		limit = rx.TriggerPaise + maxR*risk
+	}
 	for _, v := range llm {
+		if limit > 0 && v > limit {
+			log.Printf("[tgsignal] 🎯 LLM target %d dropped: above %dR (%d) of entry %d", v, maxR, limit, rx.TriggerPaise)
+			break
+		}
 		if v > rx.TriggerPaise && (len(t) == 0 || v > t[len(t)-1]) {
 			t = append(t, v)
 		}
