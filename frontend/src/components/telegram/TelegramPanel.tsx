@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { Bot, ChevronDown, MessageSquare, RefreshCw, Send, XCircle } from 'lucide-react';
-import { fetchTelegram, type TelegramView } from '../../services/api';
+import { fetchTelegram, fetchTelegramChat, type TelegramMessage, type TelegramView } from '../../services/api';
 import { cn } from '@/lib/utils';
 import { Badge } from '@/components/ui/badge';
 import { Card } from '@/components/ui/card';
@@ -53,12 +53,35 @@ export function TelegramPanel() {
         };
     }, [tick]);
 
+    // The open group's history (7 days), loaded with it and refreshed
+    // like the rest; until it arrives the recent list stands in.
+    const [history, setHistory] = useState<{ chat: number; messages: TelegramMessage[] } | null>(null);
+    useEffect(() => {
+        if (selected === undefined) return;
+        let alive = true;
+        const load = async () => {
+            const v = await fetchTelegramChat(selected);
+            if (alive && v) setHistory({ chat: selected, messages: v.messages });
+        };
+        load();
+        const id = setInterval(load, POLL_MS);
+        return () => {
+            alive = false;
+            clearInterval(id);
+        };
+    }, [selected, tick]);
+
     const all = useMemo(() => view?.messages ?? [], [view]);
     const chats = useMemo(() => view?.status?.telegram.chats ?? [], [view]);
     const titles = view?.status?.telegram.chat_titles;
-    const groups = useMemo(() => buildGroups(all, chats, titles), [all, chats, titles]);
+    const summaries = view?.groups;
+    const groups = useMemo(() => buildGroups(all, chats, titles, Date.now(), summaries), [all, chats, titles, summaries]);
     const group = selected !== undefined ? groups.find(g => g.id === selected) : undefined;
-    const groupMsgs = useMemo(() => (selected === undefined ? [] : all.filter(m => m.chat_id === selected)), [all, selected]);
+    const groupMsgs = useMemo(() => {
+        if (selected === undefined) return [];
+        if (history?.chat === selected) return history.messages;
+        return all.filter(m => m.chat_id === selected);
+    }, [all, selected, history]);
     const trades = useMemo(() => (selected === undefined ? [] : buildTrades(groupMsgs, selected)), [groupMsgs, selected]);
 
     if (loading) {
@@ -103,6 +126,14 @@ export function TelegramPanel() {
                         <Field label="Groups followed" value={groups.length ? groups.map(g => g.title).join(', ') : '—'} />
                         <Field label="Connected since" value={time(tg?.since)} />
                         <Field label="Last message" value={ago(tg?.last_message_at)} />
+                        {st?.reads && Object.keys(st.reads).length > 0 && <Field label="Read by regex today" value={groups
+                            .filter(g => st.reads?.[String(g.id)])
+                            .map(g => {
+                                const r = st.reads![String(g.id)];
+                                return `${g.title} ${Math.round((100 * r.code) / Math.max(r.code + r.llm, 1))}% (${r.code}/${r.code + r.llm})`;
+                            }).join(' · ') || '—'} />}
+                        {!!tg?.poll_rps && <Field label="Poll" value={`${tg.poll_rps.toFixed(1)} req/s · call ${((tg.poll_hot_ms ?? 0) / 1000).toFixed(1)}s · other ${((tg.poll_cold_ms ?? 0) / 1000).toFixed(1)}s`} />}
+                        {has(tg?.last_flood_at) && <Field label="Last FLOOD_WAIT" value={`${tg?.last_flood_sec ?? 0}s · ${ago(tg?.last_flood_at)}`} tone="text-sg-warn" />}
                     </div>
                 </Card>
 
@@ -125,6 +156,18 @@ export function TelegramPanel() {
                         <Field label="Budget left" value={llm?.budget_tokens === undefined || llm.budget_tokens < 0 ? 'no limit' : `${llm.budget_tokens.toLocaleString('en-IN')} tokens`} />
                         {llm?.provider_in_use && llm.provider_in_use !== llm.provider && <Field label="Using" value={llm.provider_in_use} tone="text-sg-warn" />}
                     </div>
+                    {llm?.health && llm.health.length > 0 && (
+                        <div className="flex flex-col gap-[4px] text-[0.8rem]">
+                            {llm.health.map(h => (
+                                <div key={h.name} className="flex flex-wrap items-center gap-x-[10px] gap-y-[2px]">
+                                    <span className={`font-medium ${h.sick ? 'text-sg-loss' : ''}`}>{h.name}{h.sick ? ' · skipped' : ''}</span>
+                                    <span className="text-sg-muted">{h.reads} reads · {h.avg_ms} ms avg</span>
+                                    {h.fails > 0 && <span className={h.bad > 0 ? 'text-sg-warn' : 'text-sg-muted'}>{h.fails} failed{h.bad > 0 ? ` (${h.bad} bad reply)` : ''}</span>}
+                                    {!!h.hedge_wins && <span className="text-sg-muted">{h.hedge_wins} hedges won</span>}
+                                </div>
+                            ))}
+                        </div>
+                    )}
                 </Card>
             </div>
 

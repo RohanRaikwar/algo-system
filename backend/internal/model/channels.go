@@ -103,6 +103,14 @@ const (
 	// "SL hit", "SL cost") read by the LLM (tgsignal → stratengine),
 	// payload TGFollowUp.
 	TGFollowUpChannel = "cmd:tgfollowup"
+	// TGSignalStream and TGFollowUpStream carry the same payloads as the
+	// two channels above, durably (Redis Streams, field "p"): stratengine
+	// reads them from the last id it applied (…LastKey), so a restart or
+	// a dropped connection loses no call or exit.
+	TGSignalStream          = "stream:tgsignal"
+	TGFollowUpStream        = "stream:tgfollowup"
+	TGSignalStreamLastKey   = "stream:tgsignal:last"
+	TGFollowUpStreamLastKey = "stream:tgfollowup:last"
 	// TGOutcomeChannel reports what stratengine did with each call
 	// (armed, entered, exited, refused) back to tgsignal's review log,
 	// payload TGOutcome.
@@ -117,6 +125,11 @@ const (
 	TGMessagesKey = "tgsignal:messages"
 	TGOutcomesKey = "tgsignal:outcomes"
 	TGTimelineKey = "tgsignal:timeline"
+	// TGChatMessagesKeyPrefix + chat id is one chat's trade messages
+	// (calls, follow-ups, trade context, refused; not noise), newest
+	// first, at most TGChatMessagesKept and TGHistoryDays old: the
+	// dashboard's per-group history. Use TGChatMessagesKey.
+	TGChatMessagesKeyPrefix = "tgsignal:messages:"
 	// TGPositionKey holds TELEGRAM_SIGNAL's open trade (strategy.TGPosition)
 	// so a stratengine restart keeps the call's stop. Key only. A channel
 	// strategy (TG_VIKASH, …) uses TGPositionKeyFor.

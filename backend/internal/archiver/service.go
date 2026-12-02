@@ -61,6 +61,7 @@ const legacyCandles = "candles"
 // Day expressions for tables whose time is not a unix-second ts column.
 const (
 	signalsDayExpr = `CAST(strftime('%s', candle_ts) AS INTEGER)` // RFC3339 text
+	tgDayExpr      = `CAST(strftime('%s', sent_at) AS INTEGER)`   // go-sqlite3 DATETIME text (UTC)
 	nanosDayExpr   = `(%s / 1000000000)`                          // unix-nano column
 )
 
@@ -72,7 +73,13 @@ type daySource struct {
 	// pruneOnly rows are never uploaded, only deleted past the keep
 	// window: option candles left from before options stopped being stored.
 	pruneOnly bool
+	// remoteKeepDays > 0 deletes this source's MEGA files older than that
+	// many days (counted back from the archived day); 0 keeps them forever.
+	remoteKeepDays int
 }
+
+// TGSource is the archive source of tgsignal's message journal.
+const TGSource = "tgsignal"
 
 // maxCatchUpDays bounds the per-run day loop if a table holds a bogus
 // ancient ts.
@@ -87,6 +94,7 @@ type Service struct {
 	cfg      Config
 	uploader Uploader
 	store    Downloader
+	remover  Remover // MEGA retention; nil = never delete remote files
 	now      func() time.Time
 	backoff  []time.Duration // waits between upload attempts
 }
@@ -98,6 +106,7 @@ func New(cfg Config) *Service {
 		cfg:      cfg,
 		uploader: ms,
 		store:    ms,
+		remover:  ms,
 		now:      time.Now,
 		backoff:  []time.Duration{30 * time.Second, 2 * time.Minute},
 	}
@@ -148,6 +157,10 @@ func (s *Service) otherSources() []daySource {
 			{"order_events", fmt.Sprintf(nanosDayExpr, "ts"), -1, ""},
 			{"intents", fmt.Sprintf(nanosDayExpr, "claimed_ts"), -1, ""},
 		}})
+	}
+	if s.cfg.TGJournalPath != "" {
+		srcs = append(srcs, daySource{name: TGSource, path: s.cfg.TGJournalPath, remoteKeepDays: s.cfg.TGMegaDays,
+			tables: []dayTable{{"messages", tgDayExpr, s.cfg.KeepTGDays, ""}}})
 	}
 	if s.cfg.ExitPolicyPath != "" {
 		srcs = append(srcs, daySource{name: baseName(s.cfg.ExitPolicyPath), path: s.cfg.ExitPolicyPath, tables: []dayTable{
@@ -240,6 +253,9 @@ func (s *Service) RunOnce(ctx context.Context) error {
 	for _, src := range s.daySources() {
 		if err := s.archiveDaySource(ctx, man, src, lastDay); err != nil {
 			log.Printf("[archiver] ❌ %s: %v", src.name, err)
+		}
+		if err := s.pruneRemote(ctx, man, src, lastDay); err != nil {
+			log.Printf("[archiver] ❌ %s: MEGA retention: %v", src.name, err)
 		}
 	}
 	log.Printf("[archiver] run done in %s", time.Since(start).Round(time.Millisecond))
@@ -432,4 +448,29 @@ func (s *Service) rearchiveDirty(ctx context.Context, man *manifest, db *sql.DB,
 		}
 	}
 	return clearDirty(ctx, db, src.name, key)
+}
+
+// pruneRemote deletes src's MEGA files older than src.remoteKeepDays
+// (the archived day lastDay counts as one), once each. Only sources with
+// a remote window (the Telegram journal) are touched.
+func (s *Service) pruneRemote(ctx context.Context, man *manifest, src daySource, lastDay time.Time) error {
+	if src.remoteKeepDays <= 0 || s.remover == nil {
+		return nil
+	}
+	keepFrom := dayKey(lastDay.AddDate(0, 0, 1-src.remoteKeepDays))
+	old, err := man.remoteBefore(ctx, src.name, keepFrom)
+	if err != nil {
+		return err
+	}
+	for day, remotePath := range old {
+		parts := strings.Split(remotePath, "/")
+		if err := s.remover.Remove(ctx, parts[:len(parts)-1], parts[len(parts)-1]); err != nil {
+			return fmt.Errorf("%s: %w", day, err)
+		}
+		if err := man.markRemotePruned(ctx, src.name, day); err != nil {
+			return err
+		}
+		log.Printf("[archiver] 🗑 %s %s: MEGA file deleted (keeping %d days)", src.name, day, src.remoteKeepDays)
+	}
+	return nil
 }

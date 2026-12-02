@@ -185,20 +185,20 @@ func TestLLMTargetsFillMissedTargets(t *testing.T) {
 
 func TestBetterTargets(t *testing.T) {
 	rx := model.TGSignal{TriggerPaise: 25000, Targets: []int64{26000}, TargetsDefault: true}
-	if got := betterTargets(rx, []int64{26000, 29000}); len(got) != 2 {
+	if got := betterTargets(rx, []int64{26000, 29000}, 0); len(got) != 2 {
 		t.Fatalf("default targets not replaced: %v", got)
 	}
-	if got := betterTargets(rx, []int64{24000}); got != nil {
+	if got := betterTargets(rx, []int64{24000}, 0); got != nil {
 		t.Fatalf("target below entry taken: %v", got)
 	}
 	own := model.TGSignal{TriggerPaise: 25000, Targets: []int64{26000, 29000}}
-	if got := betterTargets(own, []int64{26000, 29000}); got != nil {
+	if got := betterTargets(own, []int64{26000, 29000}, 0); got != nil {
 		t.Fatalf("same targets resent: %v", got)
 	}
-	if got := betterTargets(own, []int64{26000, 29000, 31000}); len(got) != 3 {
+	if got := betterTargets(own, []int64{26000, 29000, 31000}, 0); len(got) != 3 {
 		t.Fatalf("more targets not taken: %v", got)
 	}
-	if got := betterTargets(own, []int64{27000}); got != nil {
+	if got := betterTargets(own, []int64{27000}, 0); got != nil {
 		t.Fatalf("fewer LLM targets replaced the caller's: %v", got)
 	}
 }

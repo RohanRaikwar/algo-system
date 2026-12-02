@@ -101,3 +101,52 @@ func TestTGHandTargetKeptAfterT1(t *testing.T) {
 		t.Fatalf("hand target %d", s.Position().Target)
 	}
 }
+
+// ExitAllAtT1: every lot sells at T1, and the exchange order targets T1.
+func TestTGExitAllAtT1(t *testing.T) {
+	s := NewTelegramSignal("", 65, TelegramSignalConfig{MaxChasePct: 5, MaxPriceGapPct: 40, LadderTrailPct: 10,
+		ArmFor: 30 * time.Minute, CallTargets: true, Lots: 3, T1ExitLots: 2, ExitAllAtT1: true})
+	a := tgArm()
+	a.Call.TriggerPaise, a.Call.SLPaise, a.Call.Targets = 17200, 16600, []int64{18400, 19400, 20400}
+	if _, err := s.Arm(a); err != nil {
+		t.Fatal(err)
+	}
+	sig := s.OnTick(tgTick("45001", 17200, time.Minute))
+	if sig == nil || sig.Lots != 3 || sig.TargetPaise != 18400 {
+		t.Fatalf("entry %+v", sig)
+	}
+	if _, target := s.ExitLevels(); target != 18400 {
+		t.Fatalf("exchange target %d, want T1 18400", target)
+	}
+	sig = s.OnTick(tgTick("45001", 18450, 2*time.Minute))
+	if sig == nil || sig.ExitLots != 0 || !strings.HasPrefix(sig.Reason, "TG TARGET") || sig.ExitAtPaise != 18400 || s.Position() != nil {
+		t.Fatalf("T1 exit %+v", sig)
+	}
+}
+
+// TargetEarlyPaise: the target sells ₹2 below it, so a touch fills; the
+// exchange order rests there too. Never at or below our entry.
+func TestTGSellEarlyBeforeTarget(t *testing.T) {
+	s := NewTelegramSignal("", 65, TelegramSignalConfig{MaxChasePct: 5, MaxPriceGapPct: 40, LadderTrailPct: 10,
+		ArmFor: 30 * time.Minute, CallTargets: true, Lots: 3, T1ExitLots: 2, ExitAllAtT1: true, TargetEarlyPaise: 200})
+	a := tgArm()
+	a.Call.TriggerPaise, a.Call.SLPaise, a.Call.Targets = 17200, 16600, []int64{18400, 19400}
+	if _, err := s.Arm(a); err != nil {
+		t.Fatal(err)
+	}
+	sig := s.OnTick(tgTick("45001", 17200, time.Minute))
+	if sig == nil || sig.TargetPaise != 18200 {
+		t.Fatalf("entry target %+v", sig)
+	}
+	if sig := s.OnTick(tgTick("45001", 18150, 2*time.Minute)); sig != nil {
+		t.Fatalf("exit below the sell level: %+v", sig)
+	}
+	sig = s.OnTick(tgTick("45001", 18200, 3*time.Minute))
+	if sig == nil || sig.ExitAtPaise != 18200 || !strings.HasPrefix(sig.Reason, "TG TARGET") || s.Position() != nil {
+		t.Fatalf("exit %+v", sig)
+	}
+	p := &TGPosition{Entry: 18300}
+	if got := s.sellAt(p, 18400); got != 18400 {
+		t.Fatalf("sell level at or below entry: %d", got)
+	}
+}

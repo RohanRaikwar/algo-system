@@ -1,6 +1,9 @@
 package model
 
-import "time"
+import (
+	"strconv"
+	"time"
+)
 
 // TGStatus is the tgsignal service's health for the dashboard.
 type TGStatus struct {
@@ -9,6 +12,16 @@ type TGStatus struct {
 	LLM       TGLLMStatus      `json:"llm"`
 	// Verdicts counts today's messages by verdict (SENT, FOLLOW_UP, NOISE, ...).
 	Verdicts map[string]int `json:"verdicts"`
+	// Reads counts today's published readings per chat (id as a string):
+	// read by code (regex or a local format) or only by the LLM. A low
+	// code share means the caller writes in a way the regex misses.
+	Reads map[string]TGReadCount `json:"reads,omitempty"`
+}
+
+// TGReadCount is one chat's published readings today.
+type TGReadCount struct {
+	Code int `json:"code"`
+	LLM  int `json:"llm"`
 }
 
 // TGTelegramStatus is the Telegram user session.
@@ -22,6 +35,14 @@ type TGTelegramStatus struct {
 	Since         time.Time         `json:"since,omitzero"`           // connected at
 	LastMessageAt time.Time         `json:"last_message_at,omitzero"` // last message from a followed chat
 	LastError     string            `json:"last_error,omitempty"`
+	// Channel poll budget: requests a second now (halved after a
+	// FLOOD_WAIT), how often a channel with an open call (hot) and one
+	// without (cold) is asked, and the last FLOOD_WAIT.
+	PollRPS      float64   `json:"poll_rps,omitempty"`
+	PollHotMS    int64     `json:"poll_hot_ms,omitempty"`
+	PollColdMS   int64     `json:"poll_cold_ms,omitempty"`
+	LastFloodAt  time.Time `json:"last_flood_at,omitzero"`
+	LastFloodSec int       `json:"last_flood_sec,omitempty"`
 }
 
 // TGLLMStatus is the LLM reader.
@@ -45,6 +66,21 @@ type TGLLMStatus struct {
 	BudgetTokens  int    `json:"budget_tokens"`
 	ProviderInUse string `json:"provider_in_use,omitempty"`
 	Providers     int    `json:"providers,omitempty"`
+	// Health is each provider's reads since start: failures, bad replies
+	// (schema, cut off, not JSON), average ms, hedges won, and whether it
+	// is skipped for too many bad replies.
+	Health []TGLLMProviderStatus `json:"health,omitempty"`
+}
+
+// TGLLMProviderStatus is one LLM provider's health.
+type TGLLMProviderStatus struct {
+	Name      string `json:"name"`
+	Reads     int    `json:"reads"`
+	Fails     int    `json:"fails"`
+	Bad       int    `json:"bad"`
+	AvgMS     int64  `json:"avg_ms"`
+	HedgeWins int    `json:"hedge_wins,omitempty"`
+	Sick      bool   `json:"sick,omitempty"`
 }
 
 // TGMessageView is one message read, as the dashboard shows it.
@@ -88,3 +124,27 @@ type TGStage struct {
 
 // Key is the message's TGSignal/TGFollowUp key.
 func (m TGMessageView) Key() string { return TGMsgKey(m.ChatID, m.MsgID) }
+
+// TGHistoryDays is how long the dashboard keeps each group's trade
+// messages, call outcomes and timelines; TGChatMessagesKept caps one
+// group's list.
+const (
+	TGHistoryDays      = 7
+	TGChatMessagesKept = 500
+)
+
+// TGChatMessagesKey is chat's trade-message list.
+func TGChatMessagesKey(chat int64) string {
+	return TGChatMessagesKeyPrefix + strconv.FormatInt(chat, 10)
+}
+
+// TGTradeVerdict reports a message that belongs to a group's trade
+// history: a call, a follow-up, a trade-context reply, or a call refused
+// or disputed. Noise, skipped and old messages do not.
+func TGTradeVerdict(v string) bool {
+	switch v {
+	case "SENT", "FOLLOW_UP", "CONTEXT", "REFUSED", "DISAGREE", "AUDIT_DISAGREE", "LLM_STALE", "ERROR":
+		return true
+	}
+	return false
+}

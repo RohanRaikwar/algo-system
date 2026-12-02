@@ -376,7 +376,10 @@ func (r *router) verified(tc *tradeCtx, ver int, it *item, res LLMResult, err er
 	if err == nil && d.call != nil && d.call.Source == "AGREE" {
 		d.call.Source = "REGEX_FIRST"
 		d.reason = "armed on regex, " + d.reason
-		if t := betterTargets(*d.call, res.Call().Targets); t != nil {
+		if lc := llmWithDefaultSL(res, h.defs).Call(); d.call.SLDefault && !lc.SLDefault {
+			r.betterStop(it, *d.call, lc.SLPaise)
+		}
+		if t := betterTargets(*d.call, res.Call().Targets, h.targetMaxR); t != nil {
 			// The pattern read missed the caller's targets: give the
 			// armed (or already bought) call the LLM's.
 			f := model.TGFollowUp{ChatID: it.m.ChatID, MsgID: it.m.MsgID, ReplyToMsgID: it.m.MsgID,
@@ -462,6 +465,9 @@ var (
 	reLocalCTC = regexp.MustCompile(`(?i)^[^\pL\d]*(sl|stop ?loss) (ctc|cost|cost (pe|par)|at cost)( (kar|kr) (lena|lo|do|dena)| le aao| kar lijiye)?[^\pL\d]*$|^[^\pL\d]*ctc sl[^\pL\d]*$`)
 	// reLocalSLAt moves the stop to a price: "sl 112 par le aao".
 	reLocalSLAt = regexp.MustCompile(`(?i)^[^\pL\d]*(?:sl|stop ?loss) ?(?:₹|rs\.? ?)?(\d+(?:\.\d+)?) (?:pe|par|pr)( (?:kar|kr) (?:lena|lo|do|dena)| le aao| shift (?:kar|kr) (?:lena|lo|do))?[^\pL\d]*$`)
+	// reLocalTargets gives the call its targets: "TGT 140/160",
+	// "Target 140, 160", "new targets 180 220".
+	reLocalTargets = regexp.MustCompile(`(?i)^[^\pL\d]*(?:new |revised |updated |next )?(?:targets?|tgts?|tg|trgt)\s*[:=\-–]?\s*((?:₹|rs\.? ?)?\d+(?:\.\d+)?(?:\s*(?:/|,|&|\s|and)\s*(?:₹|rs\.? ?)?\d+(?:\.\d+)?)*)[\s.!+]*$`)
 	// reLocalCancel drops a call not yet bought: "Avoid", "cancel".
 	reLocalCancel = regexp.MustCompile(`(?i)^[^\pL\d]*(avoid|cancel|skip|call cancel|avoid (it|this|karo|kare|kijiye)|skip (it|this|karo|kare))[^\pL\d]*$`)
 )
@@ -474,6 +480,34 @@ func localSLAt(text string) int64 {
 		return 0
 	}
 	return toPaise(sm[1])
+}
+
+// reTargetNum is one price in a target list.
+var reTargetNum = regexp.MustCompile(`\d+(?:\.\d+)?`)
+
+// localTargets is the targets of a reLocalTargets message in paise: only
+// ascending ones above entry. Nil when none qualifies ("Target 2").
+func localTargets(text string, entry int64) []int64 {
+	sm := reLocalTargets.FindStringSubmatch(text)
+	if sm == nil {
+		return nil
+	}
+	var vals []int64
+	for _, n := range reTargetNum.FindAllString(sm[1], -1) {
+		vals = append(vals, toPaise(n))
+	}
+	return targetsAbove(vals, entry)
+}
+
+// targetsAbove keeps the ascending targets above entry.
+func targetsAbove(vals []int64, entry int64) []int64 {
+	var t []int64
+	for _, v := range vals {
+		if v > entry && (len(t) == 0 || v > t[len(t)-1]) {
+			t = append(t, v)
+		}
+	}
+	return t
 }
 
 // inContext handles a message linked to tc. It runs on tc's mailbox.
@@ -528,6 +562,10 @@ func (r *router) inContext(tc *tradeCtx, link ctxLink, it *item) {
 	case link == linkReply && h.ctxs.isConfirmed(tc) && localSLAt(m.Text) > 0:
 		p := localSLAt(m.Text)
 		r.localAct(tc, it, model.TGFollowUp{Action: model.TGMoveSL, NewSLPaise: p}, "stop to "+rupees(p))
+		return
+	case link == linkReply && localTargets(m.Text, tc.call.TriggerPaise) != nil:
+		t := localTargets(m.Text, tc.call.TriggerPaise)
+		r.localAct(tc, it, model.TGFollowUp{Action: model.TGSetTargets, Targets: t}, fmt.Sprintf("caller's targets %v", t))
 		return
 	case link == linkReply && !h.ctxs.isHeld(tc) && reLocalCancel.MatchString(m.Text):
 		r.localAct(tc, it, model.TGFollowUp{Action: model.TGCancel}, "cancel")
@@ -618,6 +656,10 @@ func (r *router) contextRead(tc *tradeCtx, link ctxLink, it *item, res LLMResult
 			d = decision{verdict: VerdictContext, reason: "activate: call already confirmed, held or closed: " + res.Reason}
 		case f.Action == model.TGActivate:
 			activate = true
+		case f.Action == model.TGSetTargets:
+			if f.Targets = targetsAbove(f.Targets, tc.call.TriggerPaise); len(f.Targets) == 0 {
+				d = decision{verdict: VerdictContext, reason: "LLM targets not above entry: " + res.Reason}
+			}
 		}
 		d.callMsgID = callID
 	}
@@ -809,12 +851,39 @@ func (r *router) finish(it *item, d decision, english string) {
 	r.add(-1)
 }
 
+// betterStop gives a regex call armed on a default stop the stop the LLM
+// read from the message, when it is higher (a stop never moves down
+// here) and below the entry.
+func (r *router) betterStop(it *item, rx model.TGSignal, sl int64) {
+	if sl <= rx.SLPaise || sl >= rx.TriggerPaise {
+		log.Printf("[tgsignal] 🛑 call %d:%d keeps default stop %d (LLM read %d, entry %d)", it.m.ChatID, it.m.MsgID, rx.SLPaise, sl, rx.TriggerPaise)
+		return
+	}
+	f := model.TGFollowUp{ChatID: it.m.ChatID, MsgID: it.m.MsgID, ReplyToMsgID: it.m.MsgID,
+		Action: model.TGMoveSL, NewSLPaise: sl, ReceivedAt: it.now, Text: it.m.Text}
+	if err := r.h.publishFollowUp(f); err != nil {
+		log.Printf("[tgsignal] 🚨 publish LLM stop %s: %v", f.Key(), err)
+		return
+	}
+	log.Printf("[tgsignal] 🛑 call %d:%d takes the LLM's stop %d (default was %d)", it.m.ChatID, it.m.MsgID, sl, rx.SLPaise)
+}
+
 // betterTargets is the LLM's targets when the pattern read of the same
 // call found none of the caller's (defaults) or fewer, nil otherwise. Only
-// ascending targets above the entry count.
-func betterTargets(rx model.TGSignal, llm []int64) []int64 {
+// ascending targets above the entry count, and with maxR > 0 only those
+// within maxR × the call's risk above the entry: a farther one is a
+// misread (1400 for 140), and it and every later one are dropped.
+func betterTargets(rx model.TGSignal, llm []int64, maxR int64) []int64 {
 	var t []int64
+	limit := int64(0)
+	if risk := rx.TriggerPaise - rx.SLPaise; maxR > 0 && risk > 0 {
+		limit = rx.TriggerPaise + maxR*risk
+	}
 	for _, v := range llm {
+		if limit > 0 && v > limit {
+			log.Printf("[tgsignal] 🎯 LLM target %d dropped: above %dR (%d) of entry %d", v, maxR, limit, rx.TriggerPaise)
+			break
+		}
 		if v > rx.TriggerPaise && (len(t) == 0 || v > t[len(t)-1]) {
 			t = append(t, v)
 		}

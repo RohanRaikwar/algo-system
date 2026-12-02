@@ -196,9 +196,9 @@ func TestTGEntryCapActiveAtStop(t *testing.T) {
 	}
 }
 
-// A fill above the call's entry moves the stop and every target up by what
-// we paid extra, once; a fill below the entry raises nothing.
-func TestTGLateFillShiftsStopAndTargets(t *testing.T) {
+// A fill above the call's entry moves the stop up by what we paid extra,
+// once; the targets stay as set. A fill below the entry raises nothing.
+func TestTGLateFillShiftsStopNotTargets(t *testing.T) {
 	enter := func(t *testing.T, a TGArm) (*TelegramSignal, *[]string) {
 		s := NewTelegramSignal("TG_TCI", 65, TelegramSignalConfig{MaxPriceGapPct: 40, ArmFor: 15 * time.Minute, WaitActive: true,
 			EntryCapPaise: 1000, CallTargets: true, Lots: 3, T1ExitLots: 2})
@@ -220,24 +220,15 @@ func TestTGLateFillShiftsStopAndTargets(t *testing.T) {
 	s, evs := enter(t, tgArm()) // entry 120, SL 100, T 140/160
 	s.FillEntry(SideCall, 12700)
 	p := s.Position()
-	if p.Entry != 12700 || p.SL != 10700 || p.Targets[0] != 14700 || p.Target != 14700 || p.Targets[1] != 16700 || !p.LateApplied {
+	if p.Entry != 12700 || p.SL != 10700 || p.Targets[0] != 14000 || p.Target != 14000 || p.Targets[1] != 16000 || !p.LateApplied {
 		t.Fatalf("late fill %+v", p)
 	}
-	if len(*evs) != 1 || (*evs)[0] != "fill 12700 is 700 above entry 12000: stop 10000→10700, targets [14000 16000]→[14700 16700]" {
+	if len(*evs) != 1 || (*evs)[0] != "fill 12700 is 700 above entry 12000: stop 10000→10700, targets unchanged [14000 16000]" {
 		t.Fatalf("events %q", *evs)
 	}
 	s.FillEntry(SideCall, 12700) // a second report does not shift again
-	if p := s.Position(); p.SL != 10700 || p.Targets[0] != 14700 || len(*evs) != 1 {
+	if p := s.Position(); p.SL != 10700 || p.Targets[0] != 14000 || len(*evs) != 1 {
 		t.Fatalf("shifted twice %+v", p)
-	}
-
-	// Close targets all move together; the trade target follows T1 only.
-	close := tgArm()
-	close.Call.Targets = []int64{12500, 12900}
-	s, _ = enter(t, close)
-	s.FillEntry(SideCall, 12400)
-	if p := s.Position(); p.Targets[0] != 12900 || p.Targets[1] != 13300 || p.Target != 12900 || p.SL != 10400 {
-		t.Fatalf("close targets %+v", p)
 	}
 
 	// Below the entry: no late shift (the stop moves down instead,
@@ -320,7 +311,7 @@ func TestTGSetTargets(t *testing.T) {
 		t.Fatalf("bought %+v sig target %d", p, sig.TargetPaise)
 	}
 
-	// Bought late (fill 127): new targets get the late shift.
+	// Bought late (fill 127): new targets are used exactly as sent.
 	s = newS()
 	s.Arm(def)
 	s.FollowUp(tgFollow(9, model.TGActivate, 0))
@@ -328,7 +319,7 @@ func TestTGSetTargets(t *testing.T) {
 	if _, res, err := s.FollowUp(set(14000, 16000)); err != nil || res != TGTargetsSet {
 		t.Fatalf("held: %s %v", res, err)
 	}
-	if p := s.Position(); p.Targets[0] != 14700 || p.Targets[1] != 16700 || p.Target != 14700 {
+	if p := s.Position(); p.Targets[0] != 14000 || p.Targets[1] != 16000 || p.Target != 14000 || p.SL != 10700 {
 		t.Fatalf("held targets %+v", p)
 	}
 

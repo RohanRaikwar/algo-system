@@ -15,6 +15,8 @@ type statusTracker struct {
 	st    model.TGStatus
 	day   string
 	sched *llmScheduler // nil = no LLM queue to show
+	// poller is the channel poller, nil until it runs.
+	poller *channelPoller
 }
 
 func newStatusTracker(cfg Config) *statusTracker {
@@ -34,6 +36,7 @@ func (t *statusTracker) rollDay(now time.Time) {
 	if d := now.Format("2006-01-02"); d != t.day {
 		t.day = d
 		t.st.Verdicts = map[string]int{}
+		t.st.Reads = nil
 		t.st.LLM.ReadsToday, t.st.LLM.ErrorsToday, t.st.LLM.TokensToday, t.st.LLM.AvgTokens = 0, 0, 0, 0
 	}
 }
@@ -85,6 +88,25 @@ func (t *statusTracker) verdict(v string, now time.Time) {
 	t.st.Verdicts[v]++
 }
 
+// reading counts one published reading of chat: by code, or only by the
+// LLM (a miss).
+func (t *statusTracker) reading(chat int64, miss bool, now time.Time) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.rollDay(now)
+	if t.st.Reads == nil {
+		t.st.Reads = map[string]model.TGReadCount{}
+	}
+	k := strconv.FormatInt(chat, 10)
+	c := t.st.Reads[k]
+	if miss {
+		c.LLM++
+	} else {
+		c.Code++
+	}
+	t.st.Reads[k] = c
+}
+
 func (t *statusTracker) llmRead(tokens int, err error, now time.Time) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -111,13 +133,24 @@ func (t *statusTracker) snapshot(now time.Time) model.TGStatus {
 	if t.sched != nil {
 		q := t.sched.stats()
 		s.LLM.Queue, s.LLM.Running, s.LLM.BudgetTokens, s.LLM.ProviderInUse = q.Queue, q.Running, q.Budget, q.Provider
-		s.LLM.Providers = q.Providers
+		s.LLM.Providers, s.LLM.Health = q.Providers, q.Health
+	}
+	if t.poller != nil {
+		rps, hot, cold, floodAt, flood := t.poller.state()
+		s.Telegram.PollRPS, s.Telegram.PollHotMS, s.Telegram.PollColdMS = rps, hot.Milliseconds(), cold.Milliseconds()
+		s.Telegram.LastFloodAt, s.Telegram.LastFloodSec = floodAt, int(flood.Seconds())
 	}
 	s.Telegram.Chats = append([]int64(nil), t.st.Telegram.Chats...)
 	if len(t.st.Telegram.ChatTitles) > 0 {
 		s.Telegram.ChatTitles = make(map[string]string, len(t.st.Telegram.ChatTitles))
 		for k, v := range t.st.Telegram.ChatTitles {
 			s.Telegram.ChatTitles[k] = v
+		}
+	}
+	if len(t.st.Reads) > 0 {
+		s.Reads = make(map[string]model.TGReadCount, len(t.st.Reads))
+		for k, v := range t.st.Reads {
+			s.Reads[k] = v
 		}
 	}
 	s.Verdicts = make(map[string]int, len(t.st.Verdicts))

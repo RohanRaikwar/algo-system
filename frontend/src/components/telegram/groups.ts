@@ -1,4 +1,4 @@
-import type { TelegramMessage } from '../../services/api';
+import type { TelegramGroupSummary, TelegramMessage } from '../../services/api';
 import { armedLevels } from './humanize';
 import { clock, istDay, tradeEvents, type EventTone, type TradeEvent } from './timeline';
 
@@ -45,6 +45,8 @@ export interface Group {
     last?: TelegramMessage;
     lastAt: number;
     tradesToday: number;
+    /** Calls in the group's history (7 days), 0 when unknown. */
+    trades: number;
     openTrades: number;
 }
 
@@ -195,7 +197,13 @@ export function buildTrades(messages: TelegramMessage[], chatId: number, now = D
  * The followed groups (chats list order), plus any chat seen in the
  * messages but no longer followed. Newest activity first.
  */
-export function buildGroups(messages: TelegramMessage[], chats: number[], titles: Record<string, string> = {}, now = Date.now()): Group[] {
+export function buildGroups(
+    messages: TelegramMessage[],
+    chats: number[],
+    titles: Record<string, string> = {},
+    now = Date.now(),
+    summaries: Record<string, TelegramGroupSummary> = {},
+): Group[] {
     const ids = [...chats];
     for (const m of messages) if (!ids.includes(m.chat_id)) ids.push(m.chat_id);
     const today = istDay(new Date(now).toISOString());
@@ -205,12 +213,18 @@ export function buildGroups(messages: TelegramMessage[], chats: number[], titles
             let last: TelegramMessage | undefined;
             for (const m of msgs) if (!last || arrivedAt(m) > arrivedAt(last)) last = m;
             const trades = buildTrades(msgs, id, now);
+            // The group's history (gateway summary) knows calls that left
+            // the recent list.
+            const sum = summaries[String(id)];
+            if (sum?.last && (!last || arrivedAt(sum.last) > arrivedAt(last))) last = sum.last;
+            const recentToday = trades.filter(t => istDay(t.versions[0].sent_at) === today).length;
             return {
                 id,
                 title: titles[String(id)] || (i < chats.length ? `Group ${i + 1}` : `Chat ${id}`),
                 last,
                 lastAt: last ? arrivedAt(last) : 0,
-                tradesToday: trades.filter(t => istDay(t.versions[0].sent_at) === today).length,
+                tradesToday: Math.max(recentToday, sum?.trades_today ?? 0),
+                trades: sum?.trades ?? 0,
                 openTrades: trades.filter(t => t.status.open).length,
             };
         })

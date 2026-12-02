@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"trading-systemv1/internal/circuitbreaker"
+	"trading-systemv1/internal/model"
 )
 
 // The LLM scheduler runs every LLM read of the service: one priority
@@ -50,14 +51,31 @@ type llmJob struct {
 	key     uint64
 	cost    int
 	tries   int
+	tried   uint64                   // providers that read it, by index bit
 	waiters []func(LLMResult, error) // identical prompts read once
 }
 
-// Request timeout per attempt, and attempts per job across providers.
+// Attempts per job across providers, and the reading cache size.
 const (
-	llmRequestTimeout = 20 * time.Second
-	llmMaxTries       = 3
-	llmCacheSize      = 512
+	llmMaxTries  = 3
+	llmCacheSize = 512
+)
+
+// prioTimeout is one attempt's timeout by priority: an urgent read that
+// hangs moves to the next provider long before the call goes stale.
+var prioTimeout = [numPrios]time.Duration{
+	prioExit: 4 * time.Second, prioConfirm: 4 * time.Second, prioVerify: 6 * time.Second,
+	prioNew: 8 * time.Second, prioAudit: 20 * time.Second, prioNoise: 20 * time.Second,
+}
+
+// Provider health: a provider with more than healthBadPct % bad replies
+// over its last healthWindow reads (at least healthMinReads) is skipped
+// for healthSickFor while another provider is up.
+const (
+	healthWindow   = 20
+	healthMinReads = 10
+	healthBadPct   = 30
+	healthSickFor  = 2 * time.Minute
 )
 
 // tokenBucket refills perSec up to cap. cap 0 = unlimited.
@@ -101,13 +119,46 @@ func (b *tokenBucket) take(n float64) {
 
 // llmProvider is one API (primary or fallback) with its own budget.
 type llmProvider struct {
+	idx     int
 	name    string
 	reader  CallReader
 	cb      *circuitbreaker.CircuitBreaker
 	tokens  tokenBucket
 	reqs    tokenBucket
 	blocked time.Time // after a 429: not before this
+
+	// health: the last healthWindow reads, true = bad reply.
+	window    [healthWindow]bool
+	wn, wi    int
+	sickUntil time.Time
+	// Counters for the dashboard (since start).
+	reads, fails, bad, hedgeWins int
+	msTotal                      int64
 }
+
+// record adds one read to p's health; true when it just turned sick.
+func (p *llmProvider) record(bad bool, now time.Time) bool {
+	p.window[p.wi] = bad
+	p.wi = (p.wi + 1) % healthWindow
+	p.wn = min(p.wn+1, healthWindow)
+	if p.wn < healthMinReads {
+		return false
+	}
+	n := 0
+	for i := range p.wn {
+		if p.window[i] {
+			n++
+		}
+	}
+	if n*100 <= healthBadPct*p.wn {
+		return false
+	}
+	p.sickUntil = now.Add(healthSickFor)
+	p.window, p.wn, p.wi = [healthWindow]bool{}, 0, 0
+	return true
+}
+
+func (p *llmProvider) sick(now time.Time) bool { return now.Before(p.sickUntil) }
 
 // llmScheduler is the shared LLM queue.
 type llmScheduler struct {
@@ -125,6 +176,10 @@ type llmScheduler struct {
 	now       func() time.Time
 	// cost estimates a request before it is sent (estimate by default).
 	cost func(text, ctxText string) int
+	// hedgeAfter: an exit, confirm or verify read still unanswered after
+	// this is also sent to a second provider; the first valid reply wins.
+	// 0 = off.
+	hedgeAfter time.Duration
 }
 
 type cacheEntry struct {
@@ -139,6 +194,8 @@ type llmLimits struct {
 	TPM, RPM int
 	Workers  int
 	CacheTTL time.Duration
+	// HedgeAfter: see llmScheduler.hedgeAfter.
+	HedgeAfter time.Duration
 }
 
 func newLLMScheduler(lim llmLimits) *llmScheduler {
@@ -148,6 +205,7 @@ func newLLMScheduler(lim llmLimits) *llmScheduler {
 	return &llmScheduler{
 		queued: make(map[uint64]*llmJob), cache: make(map[uint64]*list.Element), lru: list.New(),
 		workers: lim.Workers, cacheTTL: lim.CacheTTL, wake: make(chan struct{}, 1), now: time.Now, cost: estimate,
+		hedgeAfter: lim.HedgeAfter,
 	}
 }
 
@@ -156,7 +214,7 @@ func (s *llmScheduler) addProvider(name string, r CallReader, lim llmLimits) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.providers = append(s.providers, &llmProvider{
-		name: name, reader: r, cb: circuitbreaker.NewCircuitBreaker(3, 30*time.Second),
+		idx: len(s.providers), name: name, reader: r, cb: circuitbreaker.NewCircuitBreaker(3, 30*time.Second),
 		tokens: newBucket(lim.TPM), reqs: newBucket(lim.RPM),
 	})
 }
@@ -287,7 +345,7 @@ func (s *llmScheduler) next(now time.Time) (*llmJob, *llmProvider, time.Duration
 		}
 		j := s.queues[p][0]
 		wait := time.Duration(-1)
-		for _, pr := range s.providers {
+		for _, pr := range s.order(j, now) {
 			if !pr.cb.Allow() {
 				if wait < 0 || time.Second < wait {
 					wait = time.Second
@@ -300,6 +358,7 @@ func (s *llmScheduler) next(now time.Time) (*llmJob, *llmProvider, time.Duration
 			if w == 0 {
 				pr.tokens.take(float64(j.cost))
 				pr.reqs.take(1)
+				j.tried |= 1 << pr.idx
 				s.queues[p] = s.queues[p][1:]
 				return j, pr, 0, stale
 			}
@@ -315,48 +374,171 @@ func (s *llmScheduler) next(now time.Time) (*llmJob, *llmProvider, time.Duration
 	return nil, nil, 0, stale
 }
 
-// run sends j to p and settles it: done, or back to the queue for another
-// provider after a 429/5xx.
-func (s *llmScheduler) run(j *llmJob, p *llmProvider) {
-	var res LLMResult
-	var err error
-	start := s.now()
-	ctx, cancel := context.WithTimeout(context.Background(), llmRequestTimeout)
-	_ = p.cb.Execute(func() error {
-		res, err = p.reader.Read(ctx, j.text, j.ctxText)
-		var re *rateError
-		if errors.As(err, &re) {
-			return err
+// order is the providers j may use, best first: ones that have not read
+// it before ones that have, healthy before sick. A sick provider is left
+// out while a healthy one exists. The caller holds s.mu.
+func (s *llmScheduler) order(j *llmJob, now time.Time) []*llmProvider {
+	healthy := false
+	for _, p := range s.providers {
+		if !p.sick(now) {
+			healthy = true
+			break
 		}
-		return nil // a bad reply is not the provider's outage
+	}
+	out := make([]*llmProvider, 0, len(s.providers))
+	for _, tried := range []bool{false, true} {
+		for _, p := range s.providers {
+			if (j.tried&(1<<p.idx) != 0) != tried || (healthy && p.sick(now)) {
+				continue
+			}
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// attempt is one provider's read of a job.
+type attempt struct {
+	p          *llmProvider
+	res        LLMResult
+	err        error
+	start, end time.Time
+	cancelled  bool // lost a hedge: not the provider's fault
+}
+
+// try reads j on p. Only an outage (429, 5xx, network, timeout) counts
+// against p's circuit breaker; a bad reply counts against its health.
+func (s *llmScheduler) try(ctx context.Context, j *llmJob, p *llmProvider) attempt {
+	a := attempt{p: p, start: s.now()}
+	_ = p.cb.Execute(func() error {
+		a.res, a.err = p.reader.Read(ctx, j.text, j.ctxText)
+		if a.err != nil && errors.Is(ctx.Err(), context.Canceled) {
+			a.cancelled = true
+			return nil
+		}
+		var re *rateError
+		if errors.As(a.err, &re) {
+			return a.err
+		}
+		return nil
 	})
-	cancel()
+	a.end = s.now()
+	return a
+}
+
+// timeoutFor is j's attempt timeout, by priority. The job's deadline
+// only bounds when it may start.
+func (s *llmScheduler) timeoutFor(j *llmJob) time.Duration {
+	return prioTimeout[j.prio]
+}
+
+// hedgeProvider takes a second provider for j now (budget taken), nil if
+// none can run it at once. The caller does not hold s.mu.
+func (s *llmScheduler) hedgeProvider(j *llmJob, first *llmProvider) *llmProvider {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	now := s.now()
-	res.QueueMS, res.APIMS, res.Provider = start.Sub(j.queuedAt).Milliseconds(), now.Sub(start).Milliseconds(), p.name
+	for _, p := range s.order(j, now) {
+		if p == first || p.sick(now) || now.Before(p.blocked) || !p.cb.Allow() {
+			continue
+		}
+		p.tokens.refill(now)
+		p.reqs.refill(now)
+		if p.tokens.wait(float64(j.cost)) > 0 || p.reqs.wait(1) > 0 {
+			continue
+		}
+		p.tokens.take(float64(j.cost))
+		p.reqs.take(1)
+		j.tried |= 1 << p.idx
+		return p
+	}
+	return nil
+}
+
+// hedges reports whether j may be sent to a second provider.
+func (s *llmScheduler) hedges(j *llmJob) bool {
+	return s.hedgeAfter > 0 && j.prio <= prioVerify && len(s.providers) > 1
+}
+
+// run sends j to p, and for an urgent read still unanswered after
+// hedgeAfter also to a second provider; the first valid reply settles it.
+// A 429/5xx or a bad reply sends j back to the queue for another
+// provider.
+func (s *llmScheduler) run(j *llmJob, p *llmProvider) {
+	timeout := s.timeoutFor(j)
+	results := make(chan attempt, 2)
+	var cancels []context.CancelFunc
+	launch := func(pr *llmProvider) {
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		cancels = append(cancels, cancel)
+		go func() { results <- s.try(ctx, j, pr) }()
+	}
+	launch(p)
+	pending := 1
+	var hedgeC <-chan time.Time
+	if s.hedges(j) {
+		t := time.NewTimer(s.hedgeAfter)
+		defer t.Stop()
+		hedgeC = t.C
+	}
+	var won, failed *attempt
+	hedged := false
+	for pending > 0 && won == nil {
+		select {
+		case <-hedgeC:
+			hedgeC = nil
+			if q := s.hedgeProvider(j, p); q != nil {
+				hedged = true
+				pending++
+				launch(q)
+				log.Printf("[tgsignal] ⚡ LLM %s read: %s slow after %s, hedged to %s", j.prio, p.name, s.hedgeAfter, q.name)
+			}
+		case a := <-results:
+			pending--
+			s.noteAttempt(a)
+			if a.err == nil {
+				won = &a
+			} else if failed == nil || !a.cancelled {
+				failed = &a
+			}
+		}
+	}
+	for _, c := range cancels {
+		c() // the loser of a hedge stops; its result is dropped
+	}
+	a := won
+	if a == nil {
+		a = failed
+	}
+	res, err := a.res, a.err
+	res.QueueMS, res.APIMS, res.Provider = a.start.Sub(j.queuedAt).Milliseconds(), a.end.Sub(a.start).Milliseconds(), a.p.name
+	now := s.now()
 
 	s.mu.Lock()
-	s.lastUsed = p.name
+	s.lastUsed = a.p.name
 	var re *rateError
 	switch {
 	case err == nil:
+		if hedged {
+			a.p.hedgeWins++
+			if a.p != p {
+				log.Printf("[tgsignal] ⚡ hedge won by %s (%dms)", a.p.name, res.APIMS)
+			}
+		}
 		// Correct the estimate with what was used, then trust the
 		// provider's own count.
 		if res.Usage.Total > 0 {
-			p.tokens.level += float64(j.cost - res.Usage.Total)
-			p.tokens.level = min(p.tokens.level, p.tokens.cap)
+			a.p.tokens.level += float64(j.cost - res.Usage.Total)
+			a.p.tokens.level = min(a.p.tokens.level, a.p.tokens.cap)
 		}
-		if res.rate.ok && p.tokens.cap > 0 {
-			p.tokens.level = min(p.tokens.level, float64(res.rate.remainingTokens))
+		if res.rate.ok && a.p.tokens.cap > 0 {
+			a.p.tokens.level = min(a.p.tokens.level, float64(res.rate.remainingTokens))
 		}
 		s.store(j.key, res, now)
-	case errors.As(err, &re):
-		p.blocked = now.Add(re.wait)
-		if re.rate.ok && re.rate.reset > re.wait {
-			p.blocked = now.Add(re.rate.reset)
-		}
+	case errors.As(err, &re), isBadReply(err) && s.untried(j):
 		j.tries++
 		if j.tries < llmMaxTries*len(s.providers) {
-			log.Printf("[tgsignal] LLM %s busy (%v), %s read requeued", p.name, err, j.prio)
+			log.Printf("[tgsignal] LLM %s failed (%v), %s read requeued", a.p.name, err, j.prio)
 			s.queues[j.prio] = append([]*llmJob{j}, s.queues[j.prio]...)
 			s.mu.Unlock()
 			s.poke()
@@ -366,6 +548,48 @@ func (s *llmScheduler) run(j *llmJob, p *llmProvider) {
 	delete(s.queued, j.key)
 	s.mu.Unlock()
 	finishAll([]*llmJob{j}, res, err)
+}
+
+// untried reports whether a provider has not read j yet. The caller
+// holds s.mu.
+func (s *llmScheduler) untried(j *llmJob) bool {
+	for _, p := range s.providers {
+		if j.tried&(1<<p.idx) == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// noteAttempt books one attempt on its provider: a 429 block, health,
+// and the dashboard counters.
+func (s *llmScheduler) noteAttempt(a attempt) {
+	if a.cancelled {
+		return
+	}
+	now := s.now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p := a.p
+	p.reads++
+	p.msTotal += a.end.Sub(a.start).Milliseconds()
+	if a.err != nil {
+		p.fails++
+	}
+	var re *rateError
+	if errors.As(a.err, &re) {
+		p.blocked = now.Add(re.wait)
+		if re.rate.ok && re.rate.reset > re.wait {
+			p.blocked = now.Add(re.rate.reset)
+		}
+	}
+	bad := isBadReply(a.err)
+	if bad {
+		p.bad++
+	}
+	if p.record(bad, now) {
+		log.Printf("[tgsignal] 🚑 LLM %s: over %d%% bad replies, skipped for %s while another provider is up", p.name, healthBadPct, healthSickFor)
+	}
 }
 
 // store caches a reading. The caller holds s.mu.
@@ -402,12 +626,20 @@ type llmQueueStats struct {
 	Budget    int // tokens all providers have now, -1 = no budget
 	Provider  string
 	Providers int
+	Health    []model.TGLLMProviderStatus
 }
 
 func (s *llmScheduler) stats() llmQueueStats {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st := llmQueueStats{Queue: map[string]int{}, Running: s.running, Budget: -1, Provider: s.lastUsed, Providers: len(s.providers)}
+	for _, p := range s.providers {
+		h := model.TGLLMProviderStatus{Name: p.name, Reads: p.reads, Fails: p.fails, Bad: p.bad, HedgeWins: p.hedgeWins, Sick: p.sick(s.now())}
+		if p.reads > 0 {
+			h.AvgMS = p.msTotal / int64(p.reads)
+		}
+		st.Health = append(st.Health, h)
+	}
 	for p, q := range s.queues {
 		if len(q) > 0 {
 			st.Queue[prioNames[p]] = len(q)

@@ -353,6 +353,12 @@ export interface TelegramStatus {
         chat_titles?: Record<string, string>;
         since?: string;
         last_message_at?: string;
+        /** Channel poll budget: requests/s now (halved after a FLOOD_WAIT), intervals of channels with and without an open call, last FLOOD_WAIT. */
+        poll_rps?: number;
+        poll_hot_ms?: number;
+        poll_cold_ms?: number;
+        last_flood_at?: string;
+        last_flood_sec?: number;
         last_error?: string;
     };
     llm: {
@@ -374,8 +380,12 @@ export interface TelegramStatus {
         provider_in_use?: string;
         /** LLM APIs/keys in use (primary + TG_LLM_2…). */
         providers?: number;
+        /** Per-provider health since start; sick = skipped for too many bad replies. */
+        health?: { name: string; reads: number; fails: number; bad: number; avg_ms: number; hedge_wins?: number; sick?: boolean }[];
     };
     verdicts: Record<string, number>;
+    /** Today's published readings per chat id: read by code (regex) or only by the LLM. */
+    reads?: Record<string, { code: number; llm: number }>;
 }
 
 /** One step of a call after it was read. ts and detail are missing on older rows. */
@@ -417,6 +427,15 @@ export interface TelegramView {
     running: boolean;
     status: TelegramStatus | null;
     messages: TelegramMessage[];
+    /** Each group's trade history in short (7 days), by chat id. */
+    groups?: Record<string, TelegramGroupSummary>;
+}
+
+/** A group's trade history in short: calls in the history, today's, newest message. */
+export interface TelegramGroupSummary {
+    trades: number;
+    trades_today: number;
+    last?: TelegramMessage;
 }
 
 /** A followed Telegram channel (GET/POST /api/telegram/channels). */
@@ -465,6 +484,18 @@ export async function saveTelegramChannels(list: TelegramChannel[], pin: string)
     });
     if (!res.ok) throw new Error((await res.text()).trim() || `HTTP ${res.status}`);
     return (await res.json()).channels;
+}
+
+/** One group's trade history (7 days) merged with its recent messages, newest first. Null on failure. */
+export async function fetchTelegramChat(chat: number): Promise<TelegramView | null> {
+    try {
+        const res = await fetch(`${BASE}/api/telegram?chat=${chat}`);
+        if (!res.ok) return null;
+        return res.json();
+    } catch (error) {
+        console.error('Failed to fetch telegram group history:', error);
+        return null;
+    }
 }
 
 /** tgsignal health and the latest group messages it read. Null if the gateway is unreachable. */

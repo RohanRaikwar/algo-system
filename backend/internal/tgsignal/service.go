@@ -118,13 +118,13 @@ func New(cfg Config) (*Service, error) {
 
 func (svc *Service) publishCall(sig model.TGSignal) error {
 	sig.RecvLagMS = recvLagMS(sig.SentAt, sig.ReceivedAt)
-	return svc.publishJSON(model.TGSignalChannel, sig)
+	return svc.publishJSON(model.TGSignalChannel, model.TGSignalStream, sig)
 }
 
 func (svc *Service) publishFollowUp(f model.TGFollowUp) error {
 	f.PublishedAt = time.Now()
 	f.RecvLagMS = recvLagMS(f.SentAt, f.ReceivedAt)
-	return svc.publishJSON(model.TGFollowUpChannel, f)
+	return svc.publishJSON(model.TGFollowUpChannel, model.TGFollowUpStream, f)
 }
 
 // recvLagMS is model.TGRecvLagMS with this host's last measured clock
@@ -133,14 +133,26 @@ func recvLagMS(sent, recv time.Time) int64 {
 	return model.TGRecvLagMS(sent, recv, clockcheck.Offset())
 }
 
-func (svc *Service) publishJSON(channel string, v any) error {
+// tgStreamMaxLen caps each Telegram stream (approximate trim): days of
+// calls and follow-ups.
+const tgStreamMaxLen = 2000
+
+// publishJSON appends v to stream (stratengine's durable read) and, for
+// one release, also publishes it on channel. Both go in one round trip.
+func (svc *Service) publishJSON(channel, stream string, v any) error {
 	payload, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	return svc.rdb.Publish(ctx, channel, payload).Err()
+	pipe := svc.rdb.Pipeline()
+	add := pipe.XAdd(ctx, &redis.XAddArgs{Stream: stream, MaxLen: tgStreamMaxLen, Approx: true, Values: map[string]any{"p": payload}})
+	pipe.Publish(ctx, channel, payload)
+	if _, err := pipe.Exec(ctx); err != nil {
+		return err
+	}
+	return add.Err()
 }
 
 // Run connects and follows the chats until ctx ends. Telegram reconnects
@@ -357,13 +369,21 @@ func (svc *Service) showMessage(v model.TGMessageView) {
 	pipe := svc.rdb.TxPipeline()
 	pipe.LPush(ctx, model.TGMessagesKey, b)
 	pipe.LTrim(ctx, model.TGMessagesKey, 0, tgMessagesKept-1)
+	if model.TGTradeVerdict(v.Verdict) {
+		// The group's own history: noise in other groups never pushes
+		// its trades out.
+		k := model.TGChatMessagesKey(v.ChatID)
+		pipe.LPush(ctx, k, b)
+		pipe.LTrim(ctx, k, 0, model.TGChatMessagesKept-1)
+		pipe.Expire(ctx, k, model.TGHistoryDays*24*time.Hour)
+	}
 	if _, err := pipe.Exec(ctx); err != nil {
 		log.Printf("[tgsignal] dashboard list: %v", err)
 	}
 }
 
 // addOutcome appends an outcome line to the call's entry in the outcomes
-// hash (kept two days).
+// hash (kept model.TGHistoryDays).
 func (svc *Service) addOutcome(ctx context.Context, callKey, line string) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
@@ -373,7 +393,7 @@ func (svc *Service) addOutcome(ctx context.Context, callKey, line string) {
 	}
 	pipe := svc.rdb.TxPipeline()
 	pipe.HSet(ctx, model.TGOutcomesKey, callKey, line)
-	pipe.Expire(ctx, model.TGOutcomesKey, 48*time.Hour)
+	pipe.Expire(ctx, model.TGOutcomesKey, model.TGHistoryDays*24*time.Hour)
 	if _, err := pipe.Exec(ctx); err != nil {
 		log.Printf("[tgsignal] outcome: %v", err)
 	}
@@ -396,7 +416,7 @@ func (svc *Service) addStage(ctx context.Context, callKey string, st model.TGSta
 	}
 	pipe := svc.rdb.TxPipeline()
 	pipe.HSet(ctx, model.TGTimelineKey, callKey, b)
-	pipe.Expire(ctx, model.TGTimelineKey, 48*time.Hour)
+	pipe.Expire(ctx, model.TGTimelineKey, model.TGHistoryDays*24*time.Hour)
 	if _, err := pipe.Exec(ctx); err != nil {
 		log.Printf("[tgsignal] timeline: %v", err)
 	}

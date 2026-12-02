@@ -65,9 +65,18 @@ type Config struct {
 	DefaultSLPoints map[string]int64
 	// DefaultTargetPoints are the targets for a call without any, in
 	// premium points above the trigger per underlying
-	// (TG_DEFAULT_TARGET_POINTS, default NIFTY=10,SENSEX=20,BANKNIFTY=20;
+	// (TG_DEFAULT_TARGET_POINTS, default NIFTY=10,SENSEX=25,BANKNIFTY=25;
 	// "off" = none).
 	DefaultTargetPoints map[string][]int64
+	// LLMTargetMaxR caps the LLM's targets for a regex call at entry + this
+	// many times the call's risk (entry − stop): a farther one is a misread
+	// (TG_LLM_TARGET_MAX_R, default 6, 0 = no cap).
+	LLMTargetMaxR int64
+	// LLMHedgeAfter: an exit, confirm or verify read still unanswered
+	// after this is also sent to a second provider, first valid reply
+	// wins (TG_LLM_HEDGE_AFTER, default 800ms, 0 = off; needs 2+
+	// providers).
+	LLMHedgeAfter time.Duration
 	// defaultsErr is a bad TG_DEFAULT_*_POINTS value, reported by Validate.
 	defaultsErr error
 	// PollInterval is how often each followed channel's difference is
@@ -77,11 +86,16 @@ type Config struct {
 	// not push every update of a large channel.
 	PollInterval, PollIdle time.Duration
 	// PollCold is how often a channel with no open call (armed, waiting
-	// or held) is polled in market hours (TG_POLL_COLD, default 3s; 0 or
+	// or held) is polled in market hours (TG_POLL_COLD, default 2s; 0 or
 	// at most PollInterval = every round). Fewer requests per round keep
 	// the account under Telegram's FLOOD_WAIT limit; a channel with an
 	// open call keeps PollInterval.
 	PollCold time.Duration
+	// PollRPS is the poller's request budget: getChannelDifference calls
+	// a second for all channels together, one channel per tick (TG_POLL_RPS,
+	// default 8). Hot channels go first; cold ones share the rest. A
+	// FLOOD_WAIT halves it for a while.
+	PollRPS float64
 }
 
 // LoadConfig reads all environment variables and returns a Config.
@@ -97,7 +111,7 @@ func LoadConfig() Config {
 		maxAge = 60 * time.Second
 	}
 	slPoints, slErr := parseSLPoints(config.GetEnv("TG_DEFAULT_SL_POINTS", "NIFTY=10,SENSEX=30,BANKNIFTY=30"))
-	tgtPoints, tgtErr := parseTargetPoints(config.GetEnv("TG_DEFAULT_TARGET_POINTS", "NIFTY=10,SENSEX=20,BANKNIFTY=20"))
+	tgtPoints, tgtErr := parseTargetPoints(config.GetEnv("TG_DEFAULT_TARGET_POINTS", "NIFTY=10,SENSEX=25,BANKNIFTY=25"))
 	defaultsErr := slErr
 	if defaultsErr == nil {
 		defaultsErr = tgtErr
@@ -132,11 +146,14 @@ func LoadConfig() Config {
 			TPM:     config.GetEnvInt("TG_LLM_CTX_TPM", 0),
 			RPM:     config.GetEnvInt("TG_LLM_CTX_RPM", 0),
 		},
-		LLMCtxReason: config.GetEnv("TG_LLM_CTX_REASONING", ""),
-		DefaultSLPct: int64(config.GetEnvInt("TG_DEFAULT_SL_PCT", 0)),
-		PollInterval: envDuration("TG_POLL_INTERVAL", time.Second),
-		PollIdle:     envDuration("TG_POLL_IDLE", 30*time.Second),
-		PollCold:     envDuration("TG_POLL_COLD", 3*time.Second),
+		LLMCtxReason:  config.GetEnv("TG_LLM_CTX_REASONING", ""),
+		LLMTargetMaxR: int64(config.GetEnvInt("TG_LLM_TARGET_MAX_R", 6)),
+		LLMHedgeAfter: envDuration("TG_LLM_HEDGE_AFTER", 800*time.Millisecond),
+		DefaultSLPct:  int64(config.GetEnvInt("TG_DEFAULT_SL_PCT", 0)),
+		PollInterval:  envDuration("TG_POLL_INTERVAL", time.Second),
+		PollIdle:      envDuration("TG_POLL_IDLE", 30*time.Second),
+		PollCold:      envDuration("TG_POLL_COLD", 2*time.Second),
+		PollRPS:       envFloat("TG_POLL_RPS", 8),
 
 		DefaultSLPoints:     slPoints,
 		DefaultTargetPoints: tgtPoints,
@@ -286,4 +303,13 @@ func envDuration(key string, def time.Duration) time.Duration {
 // Defaults are the stop and targets given to calls that leave them out.
 func (c Config) Defaults() Defaults {
 	return Defaults{SLPoints: c.DefaultSLPoints, SLPct: c.DefaultSLPct, TargetPoints: c.DefaultTargetPoints}
+}
+
+// envFloat reads a positive number, def when unset or bad.
+func envFloat(key string, def float64) float64 {
+	v, err := strconv.ParseFloat(strings.TrimSpace(config.GetEnv(key, "")), 64)
+	if err != nil || v <= 0 {
+		return def
+	}
+	return v
 }
