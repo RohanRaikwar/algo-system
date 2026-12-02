@@ -250,7 +250,7 @@ const (
 // maxTokens is r's reply cap.
 func (r *OpenAIReader) maxTokens(fast bool) int {
 	switch {
-	case r.reasoning != "":
+	case r.reasoning != "" && r.reasoning != "none":
 		return llmMaxTokensReasoning
 	case fast:
 		return llmMaxTokensCtx
@@ -282,6 +282,9 @@ type Usage struct {
 // NewOpenAIReader builds a reader for baseURL (e.g.
 // https://api.groq.com/openai/v1).
 func NewOpenAIReader(baseURL, apiKey, model, reasoning string) *OpenAIReader {
+	if reasoning == "" && thinksByDefault(model) {
+		reasoning = "none"
+	}
 	return &OpenAIReader{
 		baseURL:   strings.TrimRight(baseURL, "/"),
 		apiKey:    apiKey,
@@ -289,6 +292,15 @@ func NewOpenAIReader(baseURL, apiKey, model, reasoning string) *OpenAIReader {
 		reasoning: reasoning,
 		client:    &http.Client{Timeout: 15 * time.Second},
 	}
+}
+
+// thinksByDefault reports a model that reasons before answering unless
+// told not to (Qwen3 on Groq). Its hidden thinking eats the small reply
+// cap and the provider rejects the cut JSON ("json_validate_failed",
+// failed_generation "{"), so such a model gets reasoning_effort "none"
+// when TG_LLM_REASONING is unset.
+func thinksByDefault(model string) bool {
+	return strings.Contains(strings.ToLower(model), "qwen3")
 }
 
 // NewFastContextReader builds the fast trade-context reader.
