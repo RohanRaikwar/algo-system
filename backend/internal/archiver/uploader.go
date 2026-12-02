@@ -34,6 +34,12 @@ type Downloader interface {
 	Download(ctx context.Context, dir []string, name, localPath string) error
 }
 
+// Remover deletes one stored file (dir/name under the storage root). A
+// missing file is not an error.
+type Remover interface {
+	Remove(ctx context.Context, dir []string, name string) error
+}
+
 // megaStore uploads to and downloads from MEGA via go-mega. It logs in lazily and once:
 // go-mega keeps its session and filesystem tree in memory.
 type megaStore struct {
@@ -220,4 +226,36 @@ func ensureDir(m *mega.Mega, dir []string) (*mega.Node, error) {
 		node = next
 	}
 	return node, nil
+}
+
+// Remove moves dir/name to MEGA's rubbish bin; a missing file or folder is
+// not an error. go-mega has no context support; ctx is checked first.
+func (u *megaStore) Remove(ctx context.Context, dir []string, name string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	m, err := u.client()
+	if err != nil {
+		return err
+	}
+	parent, err := findDir(m, dir)
+	if err != nil || parent == nil {
+		return err
+	}
+	children, err := m.FS.GetChildren(parent)
+	if err != nil {
+		u.m = nil
+		return fmt.Errorf("mega list %v: %w", dir, err)
+	}
+	for _, c := range children {
+		if c.GetType() == mega.FILE && c.GetName() == name {
+			if err := m.Delete(c, false); err != nil {
+				u.m = nil
+				return fmt.Errorf("mega remove %s: %w", name, err)
+			}
+		}
+	}
+	return nil
 }

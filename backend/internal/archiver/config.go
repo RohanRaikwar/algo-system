@@ -28,6 +28,12 @@ type Config struct {
 	JournalPaths   []string // signal journals: archived per day, never pruned
 	OrdersPath     string   // STRAT_ORDER_JOURNAL_PATH: archived per day, never pruned
 	ExitPolicyPath string   // STRAT_EXITPOLICY_DB: archived per day, never pruned
+	// TGJournalPath (TG_JOURNAL_PATH): tgsignal's message journal. Kept
+	// locally KeepTGDays (1 = only the archived day, i.e. today after the
+	// run) and in MEGA only the last TGMegaDays days.
+	TGJournalPath string
+	KeepTGDays    int
+	TGMegaDays    int
 
 	// Local retention in calendar days, counted back from the archived day.
 	// Rows older than this are deleted only once their day is in MEGA.
@@ -73,6 +79,9 @@ func LoadConfig() Config {
 		JournalPaths:     journals,
 		OrdersPath:       config.GetEnv("STRAT_ORDER_JOURNAL_PATH", "data/orders.db"),
 		ExitPolicyPath:   config.GetEnv("STRAT_EXITPOLICY_DB", "data/exitpolicy.db"),
+		TGJournalPath:    config.GetEnv("TG_JOURNAL_PATH", "data/tgsignal.db"),
+		KeepTGDays:       config.GetEnvInt("ARCHIVE_KEEP_TG_DAYS", 1),
+		TGMegaDays:       config.GetEnvInt("ARCHIVE_TG_MEGA_DAYS", 7),
 		Keep1sDays:       config.GetEnvInt("ARCHIVE_KEEP_1S_DAYS", 10),
 		KeepTFDays:       config.GetEnvInt("ARCHIVE_KEEP_TF_DAYS", 10),
 		KeepFeaturesDays: config.GetEnvInt("ARCHIVE_KEEP_FEATURES_DAYS", 10),
@@ -105,6 +114,9 @@ func (c Config) Validate() error {
 	}
 	if h*60+m < 15*60+30 {
 		return fmt.Errorf("ARCHIVE_RUN_AT %q must be after the 15:30 close", c.RunAt)
+	}
+	if c.TGJournalPath != "" && (c.KeepTGDays < 1 || c.TGMegaDays < 1) {
+		return fmt.Errorf("ARCHIVE_KEEP_TG_DAYS and ARCHIVE_TG_MEGA_DAYS must be at least 1")
 	}
 	if c.Keep1sDays < 0 || c.KeepFeaturesDays < 0 {
 		return fmt.Errorf("ARCHIVE_KEEP_* days cannot be negative")
