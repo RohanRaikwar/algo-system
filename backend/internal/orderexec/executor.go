@@ -193,14 +193,44 @@ type OrderExecutor struct {
 	mu  sync.RWMutex
 	ltp map[string]int64 // token → latest price (paise)
 	// watch: real positions whose exchange stop switches to a target
-	// LIMIT near the target (token → watch), guarded by mu. See levels.go.
-	watch        map[string]*levelWatch
+	// LIMIT near the target (position key → watch), guarded by mu. See
+	// levels.go.
+	watch        map[string]*levelWatch // by position key
 	positionInst map[string]fnoInstrument
 	entryOrders  map[string]OrderRecord // position key → entry order details (value type; mutations write the whole record back under mu)
 	inflight     map[string]inflightBuy // BUYs between the position gate and a stored entry
+	// blockedAlerted: position key → the entry order a BUY was last
+	// refused for ("already open"), so a stuck position alerts once.
+	blockedAlerted map[string]string
 
 	live      bool // true = real orders, false = dry-run log
 	sessionOK bool
+
+	// stopCh closes on Shutdown: background retries and order follows
+	// end, so no order is sent after the final snapshot is written.
+	stopCh   chan struct{}
+	stopOnce sync.Once
+}
+
+// Shutdown stops the executor's background work (exit retries, order
+// follows) before the process exits. Orders already at the broker stay
+// there; the next process restores and reconciles them.
+func (oe *OrderExecutor) Shutdown() {
+	oe.stopOnce.Do(func() {
+		if oe.stopCh != nil {
+			close(oe.stopCh)
+		}
+	})
+}
+
+// stopping reports whether Shutdown was called.
+func (oe *OrderExecutor) stopping() bool {
+	select {
+	case <-oe.stopCh:
+		return true
+	default:
+		return false
+	}
 }
 
 // FillReport is a completed fill: broker-confirmed for a real order,
@@ -218,7 +248,10 @@ type FillReport struct {
 }
 
 // SetFillListener registers fn to be called for every fill, real or paper.
-// fn runs on the order goroutine and must not block.
+// fn runs on the order goroutine, often while ExecuteSignal holds the
+// position's key lock: it must not block, and must not call an executor
+// method that takes that lock (LowerStopAfterFill, MoveStop, SetTarget…)
+// except from a new goroutine. Doing so hangs the strategy's order worker.
 func (oe *OrderExecutor) SetFillListener(fn func(FillReport)) {
 	oe.mu.Lock()
 	oe.onFill = fn
@@ -267,12 +300,12 @@ type OrderRecord struct {
 	// (Telegram trades; 0 = the configured stop distance, no target).
 	// TargetMode: the stop order was changed into a LIMIT SELL at the
 	// target because the price came near it (levels.go).
-	StopPaise   int64  `json:",omitempty"`
-	TargetPaise int64  `json:",omitempty"`
-	TargetMode  bool   `json:",omitempty"`
+	StopPaise   int64 `json:",omitempty"`
+	TargetPaise int64 `json:",omitempty"`
+	TargetMode  bool  `json:",omitempty"`
 	// StopLowered: the stop was moved down once after an entry filled
 	// below the call's entry (LowerStopAfterFill); never again.
-	StopLowered bool `json:",omitempty"`
+	StopLowered bool   `json:",omitempty"`
 	Leg         string `json:",omitempty"` // multi-leg id (paper legs only); "" for single-leg positions
 	Short       bool   `json:",omitempty"` // leg was sold to open
 }
@@ -324,6 +357,7 @@ func NewOrderExecutor(cfg Config) *OrderExecutor {
 		cfg:            cfg,
 		ltp:            make(map[string]int64),
 		watch:          make(map[string]*levelWatch),
+		stopCh:         make(chan struct{}),
 		inflight:       make(map[string]inflightBuy),
 		positionInst:   make(map[string]fnoInstrument),
 		entryOrders:    make(map[string]OrderRecord),
@@ -415,14 +449,23 @@ func NewOrderExecutor(cfg Config) *OrderExecutor {
 func (oe *OrderExecutor) UpdateLTP(tick model.Tick) {
 	oe.mu.Lock()
 	oe.ltp[tick.Token] = tick.Price
-	w := oe.watch[tick.Token]
-	var toTarget, ok bool
-	if w != nil {
-		toTarget, ok = w.due(tick.Price, time.Now())
+	// Few real positions: a scan is cheaper than a second index.
+	type switchTo struct {
+		posKey   string
+		toTarget bool
+	}
+	var due []switchTo
+	for _, w := range oe.watch {
+		if w.token != tick.Token {
+			continue
+		}
+		if toTarget, ok := w.due(tick.Price, time.Now()); ok {
+			due = append(due, switchTo{w.posKey, toTarget})
+		}
 	}
 	oe.mu.Unlock()
-	if ok {
-		go oe.switchTarget(w.posKey, toTarget)
+	for _, d := range due {
+		go oe.switchTarget(d.posKey, d.toTarget)
 	}
 }
 
@@ -579,6 +622,42 @@ func (oe *OrderExecutor) reportMetrics() {
 	oe.prom.OrderCBState.Set(float64(oe.cb.CurrentState()))
 	oe.prom.OrderCBFailures.Set(float64(oe.cb.Failures()))
 	oe.prom.OrderRLCount.Set(float64(oe.rl.Count()))
+}
+
+// refuseEntry tells the strategy a BUY was refused before anything was
+// bought, so it forgets the trade instead of following a position that
+// does not exist (its exit would then book nothing).
+func (oe *OrderExecutor) refuseEntry(sig model.Signal, why string) {
+	oe.notifyEntryDropped(sig, "entry refused: "+why)
+}
+
+// alertBlocked raises one alert per stuck entry when a BUY is refused
+// because the executor already holds (or is entering) its position.
+func (oe *OrderExecutor) alertBlocked(posKey string, entry OrderRecord, hasEntry bool, sig model.Signal) {
+	id := "inst"
+	if hasEntry {
+		// Paper ids are millisecond stamps; the entry time tells two apart.
+		id = entry.OrderID + "@" + entry.Timestamp.Format(time.RFC3339Nano)
+	}
+	oe.mu.Lock()
+	if oe.blockedAlerted == nil {
+		oe.blockedAlerted = make(map[string]string)
+	}
+	seen := oe.blockedAlerted[posKey] == id
+	oe.blockedAlerted[posKey] = id
+	oe.mu.Unlock()
+	if seen {
+		return
+	}
+	held := "an entry instrument with no entry"
+	if hasEntry {
+		held = fmt.Sprintf("%s order %s since %s", entry.Symbol, entry.OrderID, entry.Timestamp.Format("02 Jan 15:04"))
+		if entry.Pending {
+			held += " (pending)"
+		}
+	}
+	oe.alertf("BUY %s %s refused: executor already holds %s — %s. If that position is stale, exit it from the dashboard",
+		sig.StrategyName, sig.Side, posKey, held)
 }
 
 func (oe *OrderExecutor) positionKey(sig model.Signal) string {
@@ -771,6 +850,9 @@ func (oe *OrderExecutor) ExecuteSignal(sig model.Signal) {
 	fnoToken, fnoSymbol, err := oe.resolveInstrument(sig, direction)
 	if err != nil {
 		log.Printf("%s %v", prefix, err)
+		if !isExit {
+			oe.refuseEntry(sig, fmt.Sprintf("no contract: %v", err))
+		}
 		return
 	}
 
@@ -790,10 +872,16 @@ func (oe *OrderExecutor) ExecuteSignal(sig model.Signal) {
 		case hasEntry || instLocked:
 			oe.mu.Unlock()
 			log.Printf("%s 🚫 BLOCKED: %s BUY while %s is already open or pending", prefix, sig.Side, posKey)
+			// The strategy is not told: the executor holds a position for
+			// this key, and the strategy's exit is what closes it. A
+			// strategy that sends a BUY believes it is flat, so the two
+			// disagree; say so once per stuck entry.
+			oe.alertBlocked(posKey, entry, hasEntry, sig)
 			return
 		case oe.oppositeConflictLocked(sig, sendReal):
 			oe.mu.Unlock()
 			log.Printf("%s 🚫 BLOCKED: %s BUY for %s while an opposite-side position is active — wait for its exit", prefix, sig.Side, sig.StrategyName)
+			oe.refuseEntry(sig, "opposite-side position open")
 			return
 		}
 		oe.inflight[posKey] = inflightBuy{strategy: sig.StrategyName, side: sig.Side, real: sendReal}
@@ -812,6 +900,7 @@ func (oe *OrderExecutor) ExecuteSignal(sig model.Signal) {
 		if err := oe.rl.Allow(); err != nil {
 			log.Printf("%s 🚫 RATE LIMITED: %s %s %s — too many orders in window (count=%d)",
 				prefix, direction, sig.StrategyName, fnoSymbol, oe.rl.Count())
+			oe.refuseEntry(sig, "rate limited")
 			return
 		}
 		// Allow (not CurrentState) so an open breaker moves to half-open
@@ -819,11 +908,13 @@ func (oe *OrderExecutor) ExecuteSignal(sig model.Signal) {
 		if !oe.cb.Allow() {
 			log.Printf("%s 🔌 CIRCUIT OPEN: %s %s %s — broker unreachable, skipping order (failures=%d)",
 				prefix, direction, sig.StrategyName, fnoSymbol, oe.cb.Failures())
+			oe.refuseEntry(sig, "broker circuit open")
 			return
 		}
 		if pnl, blocked := oe.dayLossBlocked(sig.StrategyName); blocked {
 			oe.alertf("DAY LOSS LIMIT: %s daily P&L %d paise (strategy limit -%d, account limit -%d) — real BUY %s refused, exits still allowed",
 				sig.StrategyName, pnl, oe.cfg.MaxDayLossPaise, oe.cfg.MaxDayLossTotalPaise, fnoSymbol)
+			oe.refuseEntry(sig, "day loss limit")
 			return
 		}
 	}
@@ -844,6 +935,7 @@ func (oe *OrderExecutor) ExecuteSignal(sig model.Signal) {
 		q, err := oe.realEntryQty(fnoSymbol)
 		if err != nil {
 			oe.alertf("real BUY %s %s refused: %v", sig.StrategyName, fnoSymbol, err)
+			oe.refuseEntry(sig, err.Error())
 			return
 		}
 		qty = q
@@ -1325,9 +1417,20 @@ func (oe *OrderExecutor) settleUnknown(sig model.Signal, posKey, direction, fnoT
 	match := matchByTags(key, retryTag(key))
 
 	if direction == "BUY" {
+		// A resting entry keeps its resting state: once its order shows
+		// in the book it gets its id, its window expiry and an exit's
+		// cancel, like one whose placement was acknowledged.
+		prev, _ := oe.entry(posKey)
+		if prev.Resting {
+			match = oe.adoptUnknownResting(posKey, match)
+		}
 		// Provisional real entry: blocks a second BUY, defers exits, and
 		// lets the background settle adopt it with GTT protection.
 		oe.storeEntry(sig, OrderRecord{
+			Resting:       prev.Resting,
+			Variety:       prev.Variety,
+			RestUntil:     prev.RestUntil,
+			ExitRequested: prev.ExitRequested,
 			ClientOrderID: key,
 			Symbol:        fnoSymbol,
 			Token:         fnoToken,

@@ -69,6 +69,8 @@ func (svc *Service) tgSignalLoop(ctx context.Context) {
 		}
 		if res == strategy.TGSLRaised {
 			svc.saveTGPosition(ctx, tg.Name())
+		} else {
+			svc.saveTGArms(ctx, tg.Name())
 		}
 	})
 }
@@ -391,6 +393,9 @@ func (svc *Service) tgOutcome(callKey, event, detail string, now time.Time) mode
 func (svc *Service) publishTGOutcomeAsync(name, callKey, event, detail string) {
 	go func() {
 		ctx := context.Background()
+		// Waiting calls (armed, Active, dropped, entered) must survive a
+		// restart too.
+		svc.saveTGArms(ctx, name)
 		// A raised stop (ladder or follow-up) must survive a restart and
 		// show on the dashboard.
 		if event == strategy.TGSLRaised || event == strategy.TGTargetsSet || event == strategy.TGRebased || event == strategy.TGLateFill || event == strategy.TGTargetHoldEnd {
@@ -468,6 +473,7 @@ func (svc *Service) tgStrategyConfig(cfg Config) strategy.TelegramSignalConfig {
 		TargetEarlyPaise:  max(cfg.TGTargetEarlyPaise, 0),
 		TargetHold:        cfg.TGTargetHold,
 		DefaultTargetLots: max(cfg.TGDefaultTargetLots, 0),
+		LotsByIndex:       cfg.TGLotsByIndex,
 	}
 }
 
@@ -586,6 +592,71 @@ func (svc *Service) saveTGPosition(ctx context.Context, name string) {
 	}
 }
 
+// saveTGArms stores the named Telegram strategy's calls still waiting to
+// enter, or clears them, so a restart keeps a call waiting for Active.
+func (svc *Service) saveTGArms(ctx context.Context, name string) {
+	tg := svc.tgByName(name)
+	if tg == nil || svc.redisWriter == nil {
+		return
+	}
+	svc.tgArmsSaveMu.Lock()
+	defer svc.tgArmsSaveMu.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	client := svc.redisWriter.Client()
+	key := model.TGArmsKeyFor(name)
+	arms := tg.Arms()
+	var err error
+	if len(arms) == 0 {
+		err = client.Del(ctx, key).Err()
+	} else {
+		var b []byte
+		if b, err = json.Marshal(arms); err == nil {
+			err = client.Set(ctx, key, b, 12*time.Hour).Err()
+		}
+	}
+	if err != nil {
+		log.Printf("[stratengine] tgsignal save waiting calls of %s: %v", name, err)
+	}
+}
+
+// restoreTGArmsOf reinstates the strategy's saved waiting calls (those
+// still inside their arm window) and subscribes their contracts again.
+func (svc *Service) restoreTGArmsOf(ctx context.Context, tg *strategy.TelegramSignal, now time.Time) {
+	if svc.redisWriter == nil {
+		return
+	}
+	rctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	raw, err := svc.redisWriter.Client().Get(rctx, model.TGArmsKeyFor(tg.Name())).Result()
+	cancel()
+	if err != nil {
+		return
+	}
+	var arms []strategy.TGArm
+	if err := json.Unmarshal([]byte(raw), &arms); err != nil {
+		log.Printf("[stratengine] tgsignal bad saved waiting calls: %v", err)
+		return
+	}
+	svc.applyRestoredTGArms(ctx, tg, arms, now)
+}
+
+func (svc *Service) applyRestoredTGArms(ctx context.Context, tg *strategy.TelegramSignal, arms []strategy.TGArm, now time.Time) {
+	kept := tg.RestoreArms(arms, now)
+	for _, a := range kept {
+		svc.tgContracts.put(a.Call.Key(), tgContractRef{Exchange: a.FNOExchange, Token: a.FNOToken}, now)
+		if svc.subscribeHook != nil {
+			svc.subscribeHook([]string{a.FNOToken})
+		} else if svc.redisWriter != nil {
+			svc.publishSubscriptionMode(ctx, tgExchType(a.FNOExchange), svc.fnoSubscribeMode(), a.FNOToken)
+		}
+		log.Printf("[stratengine] %s restored waiting call %s %s (armed %s, active=%v)",
+			tg.Name(), a.Call.Key(), a.FNOSymbol, a.ArmedAt.Format("15:04:05"), a.Active)
+	}
+	if len(kept) != len(arms) {
+		svc.saveTGArms(ctx, tg.Name())
+	}
+}
+
 // restoreTGPosition reinstates each Telegram strategy's saved trade when
 // the executor still holds it, so its stop keeps working after a restart.
 func (svc *Service) restoreTGPosition(ctx context.Context) {
@@ -603,6 +674,7 @@ func (svc *Service) restoreTGPositionOf(ctx context.Context, tg *strategy.Telegr
 	defer cancel()
 	raw, err := svc.redisWriter.Client().Get(ctx, model.TGPositionKeyFor(name)).Result()
 	if err != nil {
+		svc.restoreTGArmsOf(ctx, tg, time.Now()) // no trade: calls may be waiting
 		return
 	}
 	var p strategy.TGPosition
@@ -614,6 +686,7 @@ func (svc *Service) restoreTGPositionOf(ctx context.Context, tg *strategy.Telegr
 	if !ok || svc.unqualifyToken(rec.Token) != p.Arm.FNOToken {
 		log.Printf("[stratengine] %s saved position %s no longer held — dropped", name, p.Arm.FNOSymbol)
 		svc.saveTGPosition(ctx, name)
+		svc.restoreTGArmsOf(ctx, tg, time.Now())
 		return
 	}
 	tg.Restore(p)
@@ -702,8 +775,10 @@ func (r *tgContracts) get(key string) (tgContractRef, bool) {
 // without a fill (cancelled, expired, rejected, or a paper price above the
 // cap), so the strategy does not think it holds the trade.
 func (svc *Service) tgEntryDropped(sig model.Signal, reason string) {
-	if tg := svc.tgByName(sig.StrategyName); tg != nil {
-		tg.CancelEntry(sig.Side, reason)
+	// Telegram and SR strategies forget the trade: the executor refused
+	// or dropped the BUY, so nothing is held.
+	if c := svc.entryCancellerFor(sig.StrategyName); c != nil {
+		c.CancelEntry(sig.Side, reason)
 	}
 	// The BUY was journaled and shown: close it there too, or the
 	// dashboard keeps an open row nothing holds. Not on this (order)
@@ -764,8 +839,11 @@ func (svc *Service) tgFilled(f orderexec.FillReport) {
 	}
 	if p.StopLowered && svc.orderExecutor != nil {
 		// Filled below the call's entry: the exchange stop follows the
-		// strategy's lower stop, once.
-		svc.orderExecutor.LowerStopAfterFill(strategy.Signal{StrategyName: f.Signal.StrategyName, Side: p.Arm.Call.Side()}, p.SL)
+		// strategy's lower stop, once. Off this goroutine: fill reports run
+		// under the executor's position lock, which LowerStopAfterFill
+		// takes too (calling it here hung the channel's order worker).
+		sig, sl := strategy.Signal{StrategyName: f.Signal.StrategyName, Side: p.Arm.Call.Side()}, p.SL
+		go svc.orderExecutor.LowerStopAfterFill(sig, sl)
 	}
 	if p.LateApplied || p.Rebased {
 		// The fill moved the levels: keep them across a restart.

@@ -434,3 +434,28 @@ func TestTGEarlyFillLowersStop(t *testing.T) {
 		t.Fatalf("fill at entry shifted %+v", p)
 	}
 }
+
+// A fill above T1 (inside the cap) must not leave a target at or below
+// our entry: that would exit at once, at a loss. T1 is dropped and the
+// order target moves to the next target.
+func TestTGFillAboveT1DropsT1(t *testing.T) {
+	s := NewTelegramSignal("TG_VIKASH", 65, TelegramSignalConfig{MaxPriceGapPct: 40, ArmFor: 15 * time.Minute,
+		WaitActive: true, EntryCapPaise: 1000, CallTargets: true})
+	a := tgArm()
+	a.Call.Targets = []int64{12300, 14000}
+	if _, err := s.Arm(a); err != nil {
+		t.Fatal(err)
+	}
+	s.OnTick(tgTick("45001", 12050, time.Minute))
+	if sig, _, err := s.FollowUp(tgFollow(9, model.TGActivate, 0)); err != nil || sig == nil {
+		t.Fatalf("active: %+v %v", sig, err)
+	}
+	s.FillEntry(SideCall, 12400)
+	p := s.Position()
+	if p == nil || p.Target != 14000 || len(p.Targets) != 1 || p.Targets[0] != 14000 {
+		t.Fatalf("position after fill above T1 %+v", p)
+	}
+	if sig := s.OnTick(tgTick("45001", 12400, 2*time.Minute)); sig != nil {
+		t.Fatalf("exited at a target below entry: %+v", sig)
+	}
+}

@@ -138,6 +138,9 @@ type Config struct {
 	// TGDefaultTargetLots (STRAT_TG_DEFAULT_TARGET_LOTS, default 1): paper
 	// lots of a trade whose call gave no target.
 	TGDefaultTargetLots int64
+	// TGLotsByIndex (STRAT_TG_LOTS_BY_INDEX, default NIFTY=1): paper lots
+	// per underlying, over TGLots and TGDefaultTargetLots.
+	TGLotsByIndex map[string]int64
 	// TGChannels gives a Telegram chat its own strategy (one trade per
 	// channel): chat id → name starting with TG_. Other chats trade as
 	// TELEGRAM_SIGNAL. STRAT_TG_CHANNELS=4340040418=TG_VIKASH,…
@@ -302,6 +305,7 @@ func LoadConfig() Config {
 		TGTargetEarlyPaise:    config.GetEnvInt64("STRAT_TG_TARGET_EARLY_PAISE", 200),
 		TGTargetHold:          getEnvDuration("STRAT_TG_TARGET_HOLD", 3*time.Second),
 		TGDefaultTargetLots:   config.GetEnvInt64("STRAT_TG_DEFAULT_TARGET_LOTS", 1),
+		TGLotsByIndex:         parseLotsByIndex(config.GetEnv("STRAT_TG_LOTS_BY_INDEX", defaultTGLotsByIndex)),
 		SREnabled:             config.GetEnvBool("STRAT_SR_ENABLED", false),
 		SRMaxDayLossPts:       config.GetEnvInt64("STRAT_SR_MAX_DAY_LOSS_PAISE", 6000),
 		SRDeltaMin:            getEnvFloat("STRAT_SR_DELTA_MIN", 0.45),
@@ -472,6 +476,30 @@ func parseCapPoints(v string) map[string]int64 {
 			return parseCapPoints(defaultTGCapPoints)
 		}
 		out[k] = paise
+	}
+	return out
+}
+
+// defaultTGLotsByIndex: NIFTY Telegram trades buy one lot (sold at T1).
+const defaultTGLotsByIndex = "NIFTY=1"
+
+// parseLotsByIndex reads "NIFTY=1,SENSEX=3" (whole lots above 0). "off" or
+// empty = none. A bad value logs and falls back to defaultTGLotsByIndex.
+func parseLotsByIndex(v string) map[string]int64 {
+	out := map[string]int64{}
+	v = strings.TrimSpace(v)
+	if v == "" || strings.EqualFold(v, "off") {
+		return out
+	}
+	for _, item := range splitList(v) {
+		k, n, ok := strings.Cut(item, "=")
+		k = strings.ToUpper(strings.TrimSpace(k))
+		lots, err := strconv.ParseInt(strings.TrimSpace(n), 10, 64)
+		if !ok || k == "" || err != nil || lots <= 0 {
+			log.Printf("[stratengine] STRAT_TG_LOTS_BY_INDEX: bad entry %q (want INDEX=lots), using %s", item, defaultTGLotsByIndex)
+			return parseLotsByIndex(defaultTGLotsByIndex)
+		}
+		out[k] = lots
 	}
 	return out
 }

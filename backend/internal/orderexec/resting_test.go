@@ -125,7 +125,9 @@ func TestResting_PartialFillThenExitSellsPart(t *testing.T) {
 	e, _ := entryFor(oe, s)
 	f.setRow(map[string]any{"orderid": e.OrderID, "orderstatus": "open", "averageprice": 123.50, "filledshares": "25"})
 
+	f.mu.Lock() // the resting watch reads the fake concurrently
 	f.autoStatus, f.autoAvg = "complete", 125.00 // the SELL fills
+	f.mu.Unlock()
 	oe.ExecuteSignal(realSig(model.ActionExit))
 	waitFor(t, "part sold", func() bool {
 		for _, c := range f.calls() {
@@ -135,6 +137,9 @@ func TestResting_PartialFillThenExitSellsPart(t *testing.T) {
 		}
 		return false
 	})
+	// The deferred exit's fill wait must end before the cleanup restores
+	// the poll delays it reads.
+	waitFor(t, "position closed", func() bool { _, ok := entryFor(oe, s); return !ok })
 	f.mu.Lock()
 	var sold map[string]any
 	for _, p := range f.placed {
@@ -409,4 +414,49 @@ func TestPaperLevelFill(t *testing.T) {
 			t.Errorf("%+v ltp %d: fill %d, want %d", c.s, c.ltp, got, c.want)
 		}
 	}
+}
+
+// A resting entry whose placement outcome was unknown: once its order
+// shows in the book (not terminal), it gets its id and is cancelled at
+// once when an exit came meanwhile, or at the end of its window.
+func TestResting_UnknownOutcomeAdopted(t *testing.T) {
+	row := map[string]any{"orderid": "OID-77", "orderstatus": "trigger pending"}
+	match := func(map[string]any) (map[string]any, bool) { return row, true }
+
+	// Exit asked while unknown: cancelled as soon as it is seen.
+	f := &fakeAPI{}
+	oe := stopExecutor(t, f)
+	s := restingSig()
+	posKey := oe.positionKey(s)
+	oe.storeEntry(s, OrderRecord{Symbol: "NIFTY_CE", Token: "111", Side: "BUY", Quantity: 75, Real: true, Pending: true,
+		Resting: true, Variety: "STOPLOSS", RestUntil: time.Now().Add(time.Hour), ExitRequested: true,
+		StrategyName: s.StrategyName, PositionSide: string(s.Side)})
+	m := oe.adoptUnknownResting(posKey, match)
+	m(nil)
+	m(nil) // adopted once
+	waitFor(t, "cancel sent", func() bool {
+		for _, c := range f.calls() {
+			if c == "cancel:OID-77" {
+				return true
+			}
+		}
+		return false
+	})
+
+	// No exit: cancelled when the window ends.
+	f2 := &fakeAPI{}
+	oe2 := stopExecutor(t, f2)
+	oe2.storeEntry(s, OrderRecord{Symbol: "NIFTY_CE", Token: "111", Side: "BUY", Quantity: 75, Real: true, Pending: true,
+		Resting: true, Variety: "STOPLOSS", RestUntil: time.Now().Add(30 * time.Millisecond),
+		StrategyName: s.StrategyName, PositionSide: string(s.Side)})
+	oe2.adoptUnknownResting(posKey, match)(nil)
+	waitFor(t, "id recorded", func() bool { e, _ := entryFor(oe2, s); return e.OrderID == "OID-77" })
+	waitFor(t, "cancelled at window end", func() bool {
+		for _, c := range f2.calls() {
+			if c == "cancel:OID-77" {
+				return true
+			}
+		}
+		return false
+	})
 }

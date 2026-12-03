@@ -208,3 +208,20 @@ func TestSweep_GTTModeIsNoop(t *testing.T) {
 		t.Fatal("sweep placed orders in GTT mode")
 	}
 }
+
+// After Shutdown a scheduled exit retry sends nothing.
+func TestShutdownStopsExitRetry(t *testing.T) {
+	f := &fakeAPI{}
+	oe := stopExecutor(t, f)
+	old := exitRetryDelays
+	exitRetryDelays = []time.Duration{30 * time.Millisecond}
+	t.Cleanup(func() { exitRetryDelays = old })
+	before := len(f.calls())
+	oe.scheduleExitRetry(realSig(model.ActionExit))
+	oe.Shutdown()
+	oe.Shutdown() // twice is fine
+	time.Sleep(60 * time.Millisecond)
+	if got := f.calls(); len(got) != before {
+		t.Fatalf("broker calls after shutdown: %v", got[before:])
+	}
+}

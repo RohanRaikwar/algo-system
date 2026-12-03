@@ -57,6 +57,9 @@ export interface SignalRecord {
     leg?: string;
     strike?: number;
     short?: boolean;
+    /** REST only: whether the executor bought this BUY (or the BUY this EXIT
+     *  closes), from the P&L ledger; absent when unknown. */
+    filled?: boolean;
 }
 
 export interface LiveOrderStatePayload {

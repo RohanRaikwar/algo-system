@@ -547,3 +547,25 @@ func TestTGWaitActiveBelowStop(t *testing.T) {
 		t.Fatalf("no entry above stop: %+v", sig)
 	}
 }
+
+// Entering one call ends the channel's other waiting calls as DROPPED
+// (drop callback fired), so their contexts close and contracts release.
+func TestTGEntryDropsOtherWaitingCalls(t *testing.T) {
+	s := newTG(t)
+	other := tgArm()
+	other.Call.MsgID, other.Call.Strike, other.FNOToken = 10, 24600, "45002"
+	if _, err := s.Arm(other); err != nil {
+		t.Fatal(err)
+	}
+	var dropped []string
+	s.SetOnDrop(func(a TGArm, reason string) { dropped = append(dropped, a.Call.Key()) })
+	if sig := s.OnTick(tgTick("45001", 12100, time.Minute)); sig == nil || sig.Action != ActionBuy {
+		t.Fatalf("entry %+v", sig)
+	}
+	if len(dropped) != 1 || dropped[0] != other.Call.Key() {
+		t.Fatalf("dropped %v, want %s", dropped, other.Call.Key())
+	}
+	if len(s.Arms()) != 0 {
+		t.Fatalf("arms left %+v", s.Arms())
+	}
+}

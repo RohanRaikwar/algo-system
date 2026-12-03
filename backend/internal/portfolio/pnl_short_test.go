@@ -11,7 +11,7 @@ func TestShortLeg_SellOpensBuyCloses(t *testing.T) {
 	if r := p.RecordTrade(shortTrade("SELL", 75, 10000)); r != 0 {
 		t.Fatalf("opening a short realizes %d, want 0", r)
 	}
-	if ce := p.costBasis["NFO:CE1"]; ce.Qty != -75 || ce.AvgPrice != 10000 {
+	if ce := p.costBasis["IC|NFO:CE1"]; ce.Qty != -75 || ce.AvgPrice != 10000 {
 		t.Fatalf("cost basis after short open = %+v", ce)
 	}
 	// Premium decays 100.00 → 60.00: profit 40.00 × 75.
@@ -19,7 +19,7 @@ func TestShortLeg_SellOpensBuyCloses(t *testing.T) {
 	if want := int64(4000 * 75); r != want {
 		t.Fatalf("realized %d, want %d", r, want)
 	}
-	if p.costBasis["NFO:CE1"].Qty != 0 {
+	if p.costBasis["IC|NFO:CE1"].Qty != 0 {
 		t.Error("short not flat after buy-to-close")
 	}
 	if p.GetStrategyDailyPnL("IC") != 4000*75 {
@@ -50,7 +50,7 @@ func TestShortLeg_BuyToCloseWithoutOpenRealizesNothing(t *testing.T) {
 	if r := p.RecordTrade(shortTrade("BUY", 50, 13000)); r != 0 {
 		t.Fatalf("close with no short realized %d", r)
 	}
-	if p.costBasis["NFO:CE1"].Qty != 0 {
+	if p.costBasis["IC|NFO:CE1"].Qty != 0 {
 		t.Error("buy-to-close must not open a long")
 	}
 }

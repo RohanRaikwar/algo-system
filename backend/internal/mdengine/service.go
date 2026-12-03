@@ -95,7 +95,7 @@ func New(cfg Config) (*Service, error) {
 		tfFinalCh:        make(chan model.TFCandle, tfFinalQueueLen),
 		redisTFCandleCh:  make(chan model.TFCandle, tfSinkQueueLen),
 		sqliteTFCandleCh: make(chan model.TFCandle, tfSinkQueueLen),
-		dynamicSubCh:     make(chan dynSub, 10),
+		dynamicSubCh:     make(chan dynSub, 256),
 		leases:           newOptionLeases(optionLiveLinger()),
 		tfFlushReq:       make(chan chan struct{}),
 	}
@@ -290,24 +290,39 @@ func (s *Service) listenForDynamicSubscriptions(ctx context.Context) {
 				log.Printf("[mdengine] ⚠️  invalid subscribe_token command: %s", msg.Payload)
 				continue
 			}
-			if sub.Unsub {
-				// A contract the dashboard still charts keeps streaming;
-				// its lease drops it later.
-				sub = s.leases.unpin(sub)
-				if len(sub.Tokens) == 0 {
-					continue
-				}
-				log.Printf("[mdengine] 📡 received dynamic unsubscribe command: mode=%d tokens=%v", sub.Mode, sub.Tokens)
-			} else {
-				log.Printf("[mdengine] 📡 received dynamic subscribe command: mode=%d tokens=%v", sub.Mode, sub.Tokens)
-				s.leases.pin(sub)
-			}
-			select {
-			case s.dynamicSubCh <- sub:
-			default:
-				log.Println("[mdengine] ⚠️  dynamicSubCh full, dropping subscribe command")
-			}
+			s.applySubscribeCommand(sub)
 		}
+	}
+}
+
+// applySubscribeCommand applies one cmd:subscribe_token command: lease
+// bookkeeping, the tokens wanted for every session start, and the live
+// socket when one runs.
+func (s *Service) applySubscribeCommand(sub dynSub) {
+	if sub.Unsub {
+		// A contract the dashboard still charts keeps streaming;
+		// its lease drops it later.
+		sub = s.leases.unpin(sub)
+		if len(sub.Tokens) == 0 {
+			return
+		}
+		log.Printf("[mdengine] 📡 received dynamic unsubscribe command: mode=%d tokens=%v", sub.Mode, sub.Tokens)
+	} else {
+		log.Printf("[mdengine] 📡 received dynamic subscribe command: mode=%d tokens=%v", sub.Mode, sub.Tokens)
+		s.leases.pin(sub)
+	}
+	// Record the wanted tokens first: a session that is down (feed
+	// lost, login retry, pre-open) subscribes them when it starts,
+	// so a command the live socket misses is never lost.
+	if sub.Unsub {
+		s.forgetDynamicTokens(sub)
+	} else {
+		s.rememberDynamicTokens(sub)
+	}
+	select {
+	case s.dynamicSubCh <- sub:
+	default:
+		log.Printf("[mdengine] ⚠️  dynamicSubCh full: %v kept for the next session start, not sent on the live socket now", sub.Tokens)
 	}
 }
 

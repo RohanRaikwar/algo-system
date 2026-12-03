@@ -73,6 +73,45 @@ func TestLevels_StopAtSLMovesAndSwitchesToTarget(t *testing.T) {
 	}
 }
 
+// A stop trailed to the entry or above it (ladder after T1) moves the
+// exchange stop up there, never back to the configured distance below the
+// entry; the switch back from the target returns to that stop too.
+func TestLevels_StopTrailedToEntryOrAboveStaysUp(t *testing.T) {
+	old := switchMinGap
+	switchMinGap = 0
+	t.Cleanup(func() { switchMinGap = old })
+	f := &fakeAPI{autoStatus: "complete", autoAvg: 100.0}
+	oe := stopExecutor(t, f)
+	buy := realSig(model.ActionBuy)
+	buy.StopPaise, buy.TargetPaise = 9000, 12000
+	oe.ExecuteSignal(buy)
+	oe.UpdateLTP(model.Tick{Token: "111", Price: 10800})
+
+	n := len(f.modifies())
+	oe.MoveStop(buy, 10000) // breakeven
+	m := f.modifies()
+	if len(m) != n+1 || m[n]["triggerprice"] != "100.00" {
+		t.Fatalf("stop to entry: %v", m)
+	}
+	oe.MoveStop(buy, 10500) // above entry
+	m = f.modifies()
+	if len(m) != n+2 || m[n+1]["triggerprice"] != "105.00" {
+		t.Fatalf("stop above entry: %v", m)
+	}
+
+	inTarget := func(want bool) func() bool {
+		return func() bool { e, _ := entryFor(oe, buy); return e.TargetMode == want }
+	}
+	oe.UpdateLTP(model.Tick{Token: "111", Price: 11850})
+	waitUntil(t, "switch to target", inTarget(true))
+	oe.UpdateLTP(model.Tick{Token: "111", Price: 11650})
+	waitUntil(t, "switch back to stop", inTarget(false))
+	m = f.modifies()
+	if last := m[len(m)-1]; last["ordertype"] != "STOPLOSS_LIMIT" || last["triggerprice"] != "105.00" {
+		t.Fatalf("back to stop %v", last)
+	}
+}
+
 // Without levels the stop keeps the configured distance and nothing
 // switches.
 func TestLevels_DefaultsWithoutLevels(t *testing.T) {
@@ -196,5 +235,30 @@ func TestLevels_LowerStopAfterFill(t *testing.T) {
 	rec, _ := oe.entry(oe.positionKey(buy))
 	if rec.StopPaise != 8600 || !rec.StopLowered {
 		t.Fatalf("record %+v", rec)
+	}
+}
+
+// Two real positions on one contract keep their own target switch: the
+// second never replaces the first, and a tick near both targets makes
+// both due.
+func TestLevels_WatchPerPositionOnSameToken(t *testing.T) {
+	oe := stopExecutor(t, &fakeAPI{})
+	a := OrderRecord{Real: true, SLOrderID: "S1", TargetPaise: 12000, Token: "111"}
+	b := OrderRecord{Real: true, SLOrderID: "S2", TargetPaise: 12100, Token: "111"}
+	oe.watchLevels("A|CALL", a)
+	oe.watchLevels("B|CALL", b)
+	oe.mu.RLock()
+	n := len(oe.watch)
+	oe.mu.RUnlock()
+	if n != 2 {
+		t.Fatalf("watches %d, want 2", n)
+	}
+	oe.unwatchLevels("A|CALL")
+	oe.mu.RLock()
+	_, okA := oe.watch["A|CALL"]
+	_, okB := oe.watch["B|CALL"]
+	oe.mu.RUnlock()
+	if okA || !okB {
+		t.Fatalf("after unwatch A: A=%v B=%v", okA, okB)
 	}
 }

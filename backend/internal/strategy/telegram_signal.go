@@ -85,6 +85,10 @@ type TelegramSignalConfig struct {
 	// DefaultTargetLots is the size of a trade whose call gave no target
 	// (default targets), paper like Lots; 0 = Lots.
 	DefaultTargetLots int64
+	// LotsByIndex is the trade size per underlying (STRAT_TG_LOTS_BY_INDEX,
+	// default NIFTY=1). It wins over Lots and DefaultTargetLots. A trade of
+	// one lot cannot be split, so it sells whole at the first target.
+	LotsByIndex map[string]int64
 }
 
 // TGArm is a call waiting for its trigger, with its contract resolved.
@@ -624,6 +628,35 @@ func (s *TelegramSignal) Restore(p TGPosition) {
 	s.arms = nil
 }
 
+// RestoreArms reinstates calls saved while they waited to enter, after a
+// restart. Calls past the arm window are skipped, and nothing is restored
+// while a trade is open (entering drops every waiting call). It returns
+// the calls kept.
+func (s *TelegramSignal) RestoreArms(arms []TGArm, now time.Time) []TGArm {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.pos != nil {
+		return nil
+	}
+	var kept []TGArm
+	for _, a := range arms {
+		if s.cfg.ArmFor > 0 && now.Sub(a.ArmedAt) > s.cfg.ArmFor {
+			continue
+		}
+		dup := false
+		for _, b := range s.arms {
+			if b.Call.Key() == a.Call.Key() {
+				dup = true
+			}
+		}
+		if !dup {
+			s.arms = append(s.arms, a)
+			kept = append(kept, a)
+		}
+	}
+	return kept
+}
+
 // FillEntry sets the open trade's entry to its fill price (an exchange
 // order can fill below the cap), and the own target with it.
 func (s *TelegramSignal) FillEntry(side PositionSide, price int64) {
@@ -639,9 +672,10 @@ func (s *TelegramSignal) FillEntry(side PositionSide, price int64) {
 	}
 	if s.pos.Rebased {
 		s.refitRebased(s.pos, price)
-		return
+	} else {
+		s.shiftForLateFill(s.pos, price)
 	}
-	s.shiftForLateFill(s.pos, price)
+	s.dropTargetsAtOrBelowEntry(s.pos)
 }
 
 // refitRebased moves a rebased trade's levels from the price it was
@@ -966,8 +1000,18 @@ func (s *TelegramSignal) enter(a TGArm, price int64, now time.Time) *Signal {
 	case s.cfg.TargetPct > 0:
 		p.Target = entry * (100 + s.cfg.TargetPct) / 100
 	}
+	s.dropTargetsAtOrBelowEntry(p) // no-op while the capped order rests
+	others := s.arms
 	s.pos, s.arms = p, nil
 	c := a.Call
+	// One trade per channel: the other waiting calls end here, reported
+	// as dropped so tgsignal closes their contexts and their contracts
+	// are released.
+	for _, o := range others {
+		if o.Call.Key() != c.Key() {
+			s.drop(o, fmt.Sprintf("dropped: call %s entered", c.Key()))
+		}
+	}
 	s.event(c.Key(), "ENTERED", fmt.Sprintf("%s premium=%d sl=%d target=%d targets=%v lots=%d%s", a.FNOSymbol, price, p.SL, p.Target, p.Targets, p.Lots, enteredNote(c, p)))
 	sig := &Signal{
 		StrategyName: s.Name(),
@@ -1002,6 +1046,9 @@ func (s *TelegramSignal) enter(a TGArm, price int64, now time.Time) *Signal {
 // lotsFor is the trade size of call c: DefaultTargetLots when the caller
 // gave no target, else Lots.
 func (s *TelegramSignal) lotsFor(c model.TGSignal) int64 {
+	if n := s.cfg.LotsByIndex[strings.ToUpper(c.Underlying)]; n > 0 {
+		return n
+	}
 	if c.TargetsDefault && s.cfg.DefaultTargetLots > 0 {
 		return s.cfg.DefaultTargetLots
 	}
@@ -1068,6 +1115,7 @@ func (s *TelegramSignal) setTargets(held bool, armIdx int, targets []int64) (*Si
 				p.Target = p.Targets[0]
 			}
 		}
+		s.dropTargetsAtOrBelowEntry(p)
 	}
 	s.event(c.Key(), TGTargetsSet, fmt.Sprintf("targets %v (were %v)", t, old))
 	return nil, TGTargetsSet, nil
@@ -1152,7 +1200,7 @@ func (s *TelegramSignal) rebaseLevels(a *TGArm, price int64) {
 // still to be sold there. Needs a later target for the rest.
 func (s *TelegramSignal) partialDue(p *TGPosition, price int64) bool {
 	n := s.cfg.T1ExitLots
-	return s.cfg.CallTargets && !s.cfg.ExitAllAtT1 && !p.T1Done && n > 0 && p.LotsLeft > n && len(p.Targets) > 1 && price >= s.sellAt(p, p.Targets[0])
+	return s.cfg.CallTargets && !s.exitAllAtT1(p) && !p.T1Done && n > 0 && p.LotsLeft > n && len(p.Targets) > 1 && price >= s.sellAt(p, p.Targets[0])
 }
 
 // partialExit sells T1ExitLots at the first target and keeps the rest
@@ -1181,10 +1229,16 @@ func (s *TelegramSignal) orderTarget(p *TGPosition) int64 {
 	if p.TargetHeld {
 		return 0
 	}
-	if s.cfg.CallTargets && !s.cfg.ExitAllAtT1 && len(p.Targets) > 1 {
+	if s.cfg.CallTargets && !s.exitAllAtT1(p) && len(p.Targets) > 1 {
 		return s.sellAt(p, p.Targets[len(p.Targets)-1])
 	}
 	return s.sellAt(p, p.Target)
+}
+
+// exitAllAtT1: p sells whole at its first target (ExitAllAtT1, or a
+// one-lot trade, which cannot be split).
+func (s *TelegramSignal) exitAllAtT1(p *TGPosition) bool {
+	return s.cfg.ExitAllAtT1 || p.Lots == 1
 }
 
 // sellAt is the price p sells at for target: TargetEarlyPaise below it,
@@ -1197,6 +1251,38 @@ func (s *TelegramSignal) sellAt(p *TGPosition, target int64) int64 {
 		return at
 	}
 	return target
+}
+
+// dropTargetsAtOrBelowEntry removes the targets at or below the trade's
+// entry (a fill above T1): such a target would exit at once, at a loss,
+// and the real LIMIT SELL below the price would fill at once. The order
+// target moves to the next target left, or to none. The caller holds s.mu.
+func (s *TelegramSignal) dropTargetsAtOrBelowEntry(p *TGPosition) {
+	if p == nil || p.Entry <= 0 || p.Resting {
+		return
+	}
+	var kept []int64
+	for _, v := range p.Targets {
+		if v > p.Entry {
+			kept = append(kept, v)
+		}
+	}
+	if len(kept) == len(p.Targets) && (p.Target == 0 || p.Target > p.Entry) {
+		return
+	}
+	oldTargets, oldTarget := append([]int64(nil), p.Targets...), p.Target
+	p.Targets = kept
+	if p.Target > 0 && p.Target <= p.Entry {
+		p.Target = 0
+		if s.cfg.CallTargets && len(kept) > 0 {
+			p.Target = kept[0]
+			if p.T1Done {
+				p.Target = kept[len(kept)-1]
+			}
+		}
+	}
+	s.event(p.Arm.Call.Key(), TGTargetsSet, fmt.Sprintf("entry %d is at or above targets: targets %v→%v, target %d→%d",
+		p.Entry, oldTargets, p.Targets, oldTarget, p.Target))
 }
 
 // ExitLevels is the open trade's stop and the target its exchange order

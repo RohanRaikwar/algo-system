@@ -373,6 +373,11 @@ func (svc *Service) startPELReclaimer(ctx context.Context) {
 // shutdown saves final snapshot and closes connections.
 func (svc *Service) shutdown() {
 	log.Println("[stratengine] shutdown — saving final snapshot...")
+	// Background exit retries and order follows must not send anything
+	// after the final snapshot.
+	if svc.orderExecutor != nil {
+		svc.orderExecutor.Shutdown()
+	}
 
 	shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()

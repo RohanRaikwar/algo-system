@@ -93,9 +93,10 @@ func opposite(side model.PositionSide) model.PositionSide {
 
 // oppositeConflictLocked reports whether a BUY for sig must wait: an
 // opposite-side position (open, pending or in flight) exists for the same
-// strategy, or — when the BUY is real — any real one on the same
-// underlying (a real NIFTY CALL does not block a SENSEX PUT). Caller holds
-// oe.mu.
+// strategy, or — when the BUY is real — any real one of another SR
+// strategy on the same underlying (a real NIFTY CALL does not block a
+// SENSEX PUT). Telegram channels never block each other (crossGuarded).
+// Caller holds oe.mu.
 func (oe *OrderExecutor) oppositeConflictLocked(sig model.Signal, real bool) bool {
 	opp := string(opposite(sig.Side))
 	und := underlyingOfStrategy(sig.StrategyName)
@@ -104,13 +105,13 @@ func (oe *OrderExecutor) oppositeConflictLocked(sig model.Signal, real bool) boo
 			continue // paper legs are hedged baskets, not a directional side
 		}
 		if r.PositionSide == opp && (r.StrategyName == sig.StrategyName ||
-			(real && r.Real && underlyingOfStrategy(r.StrategyName) == und)) {
+			(real && r.Real && crossGuarded(sig.StrategyName, r.StrategyName) && underlyingOfStrategy(r.StrategyName) == und)) {
 			return true
 		}
 	}
 	for _, b := range oe.inflight {
 		if string(b.side) == opp && (b.strategy == sig.StrategyName ||
-			(real && b.real && underlyingOfStrategy(b.strategy) == und)) {
+			(real && b.real && crossGuarded(sig.StrategyName, b.strategy) && underlyingOfStrategy(b.strategy) == und)) {
 			return true
 		}
 	}
@@ -324,11 +325,20 @@ func (oe *OrderExecutor) followOrder(posKey, what, orderID string, match func(ma
 		settleUnder := func(f func()) {
 			kl := oe.keyLock(posKey)
 			kl.Lock()
+			if oe.stopping() {
+				// Settling may send an order (a deferred exit): not now.
+				kl.Unlock()
+				return
+			}
 			f()
 			kl.Unlock()
 			oe.notifyState()
 		}
 		for i := 0; i < tries+slowTries; i++ {
+			if oe.stopping() {
+				log.Printf("%s %s: no longer followed — shutting down (the next start restores it)", oe.logPrefix(), what)
+				return
+			}
 			if i == tries && alertSlow {
 				oe.alertf("%s: not settled after %s (last status %q, book readable=%v) — still following it slowly every %s; check Angel order book",
 					what, time.Duration(tries)*every, lastStatus, sawBook, slowEvery)
@@ -537,9 +547,18 @@ func (oe *OrderExecutor) scheduleExitRetry(sig model.Signal) {
 	delay := exitRetryDelays[n]
 	log.Printf("%s 🔁 exit retry %d/%d for %s in %s", oe.logPrefix(), n+1, len(exitRetryDelays), posKey, delay)
 	go func() {
-		time.Sleep(delay)
+		select {
+		case <-time.After(delay):
+		case <-oe.stopCh:
+			log.Printf("%s 🔁 exit retry %d for %s not sent: shutting down (the next start reconciles it)", oe.logPrefix(), n+1, posKey)
+			return
+		}
 		kl := oe.keyLock(posKey)
 		kl.Lock()
+		if oe.stopping() {
+			kl.Unlock()
+			return
+		}
 		oe.retryExitLocked(sig, n+1)
 		kl.Unlock()
 		oe.notifyState()

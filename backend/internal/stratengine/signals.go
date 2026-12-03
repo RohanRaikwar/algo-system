@@ -137,6 +137,7 @@ func (svc *Service) handleSignal(ctx context.Context, book *signalBook, sig stra
 		// so open REAL positions can be closed properly.
 		log.Printf("[stratengine] 🛑 PROFIT CAP: skipping new BUY — dailyPnL >= ₹650 (mode=%s) %s",
 			out.orderMode, sig.StrategyName)
+		svc.cancelStrategyEntry(ctx, sig, "daily profit cap hit", now)
 	} else if sig.BookOnly {
 		log.Printf("[stratengine] 📕 %s %s closed in the book only (no order): %s", sig.StrategyName, sig.Side, sig.Reason)
 	} else {
@@ -195,7 +196,7 @@ func (svc *Service) admitSignal(ctx context.Context, sig *strategy.Signal, now t
 	if svc.killSwitchActive() && sig.Action == strategy.ActionBuy {
 		log.Printf("[stratengine] KILL SWITCH: blocked entry signal %s %s:%s",
 			sig.StrategyName, sig.Exchange, sig.Token)
-		svc.recordRefusedEntry(ctx, *sig, "kill switch active", now)
+		svc.cancelStrategyEntry(ctx, *sig, "kill switch active", now)
 		return false
 	}
 
@@ -205,7 +206,7 @@ func (svc *Service) admitSignal(ctx context.Context, sig *strategy.Signal, now t
 	if sig.Action == strategy.ActionBuy && !markethours.IsMarketOpen(now) {
 		log.Printf("[stratengine] MARKET CLOSED: blocked entry signal %s %s:%s at %s",
 			sig.StrategyName, sig.Exchange, sig.Token, now.In(markethours.IST).Format("15:04:05"))
-		svc.recordRefusedEntry(ctx, *sig, "market closed", now)
+		svc.cancelStrategyEntry(ctx, *sig, "market closed", now)
 		return false
 	}
 
@@ -214,7 +215,7 @@ func (svc *Service) admitSignal(ctx context.Context, sig *strategy.Signal, now t
 	if sig.Action == strategy.ActionBuy && svc.pastEODCutoff(now) {
 		log.Printf("[stratengine] EOD CUTOFF: blocked entry signal %s %s:%s at %s",
 			sig.StrategyName, sig.Exchange, sig.Token, now.In(markethours.IST).Format("15:04:05"))
-		svc.recordRefusedEntry(ctx, *sig, "past EOD entry cutoff", now)
+		svc.cancelStrategyEntry(ctx, *sig, "past EOD entry cutoff", now)
 		return false
 	}
 

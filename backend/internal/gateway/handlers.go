@@ -455,6 +455,9 @@ func RegisterRoutes(mux *http.ServeMux, hub *Hub, rdb *goredis.Client, ctx conte
 			FNOSymbol   string `json:"fno_symbol,omitempty"`
 			CandleTS    string `json:"candle_ts"`
 			CreatedAt   string `json:"created_at"`
+			// Filled: for a BUY and the EXIT closing it, whether the
+			// executor bought it (P&L ledger); absent when unknown.
+			Filled *bool `json:"filled,omitempty"`
 		}
 
 		var allRecords []signalRecord
@@ -495,6 +498,16 @@ func RegisterRoutes(mux *http.ServeMux, hub *Hub, rdb *goredis.Client, ctx conte
 		}
 		if allRecords == nil {
 			allRecords = []signalRecord{}
+		}
+		if n := len(allRecords); n > 0 {
+			if oldest, err := time.Parse(time.RFC3339Nano, allRecords[n-1].CreatedAt); err == nil {
+				rows := make([]fillRow, n)
+				for i := range allRecords {
+					r := &allRecords[i]
+					rows[i] = fillRow{Strategy: r.Strategy, Action: r.Action, Side: r.Side, FNOToken: r.FNOToken, CreatedAt: r.CreatedAt, Filled: &r.Filled}
+				}
+				markSignalFills(dailyAnalytics.signalFills(oldest), rows)
+			}
 		}
 		json.NewEncoder(w).Encode(allRecords)
 	})
