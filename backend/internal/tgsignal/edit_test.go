@@ -26,7 +26,8 @@ func TestEditCallWithdrawnCancels(t *testing.T) {
 	}
 }
 
-// Withdrawn after our entry filled: no cancel (it would sell), noted.
+// An edit after our entry filled that does not say exit or cancel: the
+// trade is kept, the edit noted.
 func TestEditCallWithdrawnAfterFillKeeps(t *testing.T) {
 	r := &scriptReader{res: agreeing}
 	h, s, _ := newPipeline(t, r, true)
@@ -40,7 +41,7 @@ func TestEditCallWithdrawnAfterFillKeeps(t *testing.T) {
 	if len(s.actions()) != 0 {
 		t.Fatalf("follow-ups %v", s.actions())
 	}
-	if !strings.Contains(strings.Join(notes, "|"), "CALL_WITHDRAWN") {
+	if !strings.Contains(strings.Join(notes, "|"), "CALL_EDITED_IN_TRADE") {
 		t.Fatalf("notes %v", notes)
 	}
 }

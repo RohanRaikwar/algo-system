@@ -13,7 +13,10 @@ import (
 // targets. Points are option premium points (1 point = 100 paise).
 type Defaults struct {
 	// SLPoints is the stop distance below the trigger per underlying
-	// (TG_DEFAULT_SL_POINTS, e.g. SENSEX=30). It wins over SLPct.
+	// (TG_DEFAULT_SL_POINTS, e.g. SENSEX=30). It wins over SLPct. A small
+	// premium (trigger at or below the points) gets half-entry levels
+	// instead: stop trigger/2, target trigger×1.5 (smallPremium, up to
+	// twice the points).
 	SLPoints map[string]int64
 	// SLPct is the stop % below the trigger for an underlying without
 	// points (TG_DEFAULT_SL_PCT). 0 = such calls are refused.
@@ -29,15 +32,25 @@ type Defaults struct {
 // when there is none (the call is refused).
 func (d Defaults) stopFor(underlying string, trigger int64) int64 {
 	if pts := d.SLPoints[strings.ToUpper(underlying)]; pts > 0 {
-		if sl := trigger - pts*100; sl > 0 {
-			return sl
+		if d.smallPremium(underlying, trigger) {
+			return trigger / 2
 		}
-		return 0
+		return trigger - pts*100
 	}
 	if d.SLPct > 0 {
 		return trigger * (100 - d.SLPct) / 100
 	}
 	return 0
+}
+
+// smallPremium reports a trigger at or below twice its underlying's
+// default stop points (SENSEX ₹13 or ₹55 with 30 points): the points
+// would take more than half the premium, so the defaults are half the
+// entry below and above it. At twice the points both rules give the same
+// stop, so the levels do not jump.
+func (d Defaults) smallPremium(underlying string, trigger int64) bool {
+	pts := d.SLPoints[strings.ToUpper(underlying)]
+	return pts > 0 && trigger > 0 && trigger <= 2*pts*100
 }
 
 // withDefaultSL gives a regex call without a stop (ErrNoSL) the default
@@ -76,6 +89,10 @@ func llmWithDefaultSL(r LLMResult, d Defaults) LLMResult {
 // its underlying (else the "*" ones).
 func withDefaultTargets(c model.TGSignal, d Defaults) model.TGSignal {
 	if len(c.Targets) > 0 || c.TriggerPaise <= 0 {
+		return c
+	}
+	if d.smallPremium(c.Underlying, c.TriggerPaise) {
+		c.Targets, c.TargetsDefault = []int64{c.TriggerPaise + c.TriggerPaise/2}, true
 		return c
 	}
 	pts, ok := d.TargetPoints[strings.ToUpper(c.Underlying)]

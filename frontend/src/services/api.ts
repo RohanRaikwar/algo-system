@@ -381,7 +381,7 @@ export interface TelegramStatus {
         /** LLM APIs/keys in use (primary + TG_LLM_2…). */
         providers?: number;
         /** Per-provider health since start; sick = skipped for too many bad replies. */
-        health?: { name: string; reads: number; fails: number; bad: number; avg_ms: number; hedge_wins?: number; sick?: boolean }[];
+        health?: { name: string; reads: number; fails: number; bad: number; avg_ms: number; hedge_wins?: number; sick?: boolean; day_tokens?: number; day_limit?: number }[];
     };
     verdicts: Record<string, number>;
     /** Today's published readings per chat id: read by code (regex) or only by the LLM. */

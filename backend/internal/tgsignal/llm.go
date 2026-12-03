@@ -29,7 +29,7 @@ type LLMResult struct {
 	Trigger    string   `json:"trigger"`
 	SL         string   `json:"sl"`
 	Targets    []string `json:"targets"`
-	Action     string   `json:"action"` // follow_up: activate | exit | sl_hit | target_hit | move_sl | set_targets | cancel | none
+	Action     string   `json:"action"` // follow_up: activate | exit | sl_hit | target_hit | move_sl | set_targets | modify_entry | cancel | none
 	NewSL      string   `json:"new_sl"`
 	// AboutCall: with a trade context, the message is about that call.
 	AboutCall  bool   `json:"about_call"`
@@ -63,6 +63,10 @@ type rateError struct {
 	wait time.Duration
 	rate rateInfo
 	err  error
+	// A tokens-per-day 429 (Groq "TPD"): the provider's daily limit, its
+	// count, and its wait. dayLimit 0 = not a daily limit.
+	dayLimit, dayUsed int
+	dayWait           time.Duration
 }
 
 func (e *rateError) Error() string { return e.err.Error() }
@@ -107,7 +111,13 @@ func (r LLMResult) FollowUp() model.TGFollowUp {
 		Strike:     r.Strike,
 		OptionType: strings.ToUpper(r.OptionType),
 	}
-	if f.Action == model.TGSetTargets {
+	if f.Action == model.TGModifyEntry {
+		// No entry read: the targets alone count, as set_targets.
+		if f.NewEntryPaise = toPaise(cleanPrice(r.Trigger)); f.NewEntryPaise <= 0 {
+			f.Action = model.TGSetTargets
+		}
+	}
+	if f.Action == model.TGSetTargets || f.Action == model.TGModifyEntry {
 		for _, t := range r.Targets {
 			if p := toPaise(cleanPrice(t)); p > 0 && (len(f.Targets) == 0 || p > f.Targets[len(f.Targets)-1]) {
 				f.Targets = append(f.Targets, p)
@@ -148,6 +158,7 @@ First write "english": the message in plain English, at most 15 words. Then deci
 - target_hit: "All target done". One numbered target ("First TG done ✅", "2nd target hit", "T1 done") is NOT target_hit: it is noise (the trade rides on to the later targets).
 - move_sl: "Sl ctc kar lena"/"SL cost" -> new_sl = the call's entry; "sl 112 par le aao" -> new_sl "112"; no price -> new_sl ""
 - set_targets: the caller gives the call's targets, new or more: "TGT 140/160", "target 180 rakho", "next target 220" -> targets ["140","160"] (premiums in order). A target reached ("140 done", "target hit") is not set_targets.
+- modify_entry: the caller changes the entry of a call not yet active: "Entry modify 215", "new entry 215", "entry change 215" -> trigger "215", and the targets of the same message in targets ("Entry modify 215 TG 225/250/280" -> trigger "215", targets ["225","250","280"]).
 - cancel: "avoid", "cancel", "skip"
 Emojis are hints, not orders; a hint line explains them. Read them with the call's state: "✅" or "🎯" alone on a bought call after a target price = target_hit; "😵"/"☠" alone on a bought call = sl_hit; "❌"/"🛑" alone on a waiting call = cancel; "🔥"/"🚀" = price running (noise). When unsure, noise.`
 
@@ -189,7 +200,7 @@ var llmCtxSchema = map[string]any{
 	"required":             []string{"kind", "action", "new_sl", "targets", "about_call", "confidence", "reason"},
 	"properties": map[string]any{
 		"kind":       map[string]any{"type": "string", "enum": []string{"new_call", "follow_up", "noise"}},
-		"action":     map[string]any{"type": "string", "enum": []string{"activate", "exit", "sl_hit", "target_hit", "move_sl", "set_targets", "cancel", "none"}},
+		"action":     map[string]any{"type": "string", "enum": []string{"activate", "exit", "sl_hit", "target_hit", "move_sl", "set_targets", "modify_entry", "cancel", "none"}},
 		"new_sl":     map[string]any{"type": "string"},
 		"targets":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 		"about_call": map[string]any{"type": "boolean"},
@@ -239,7 +250,7 @@ var llmSchema = map[string]any{
 		"trigger":     map[string]any{"type": "string"},
 		"sl":          map[string]any{"type": "string"},
 		"targets":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-		"action":      map[string]any{"type": "string", "enum": []string{"activate", "exit", "sl_hit", "target_hit", "move_sl", "set_targets", "cancel", "none"}},
+		"action":      map[string]any{"type": "string", "enum": []string{"activate", "exit", "sl_hit", "target_hit", "move_sl", "set_targets", "modify_entry", "cancel", "none"}},
 		"new_sl":      map[string]any{"type": "string"},
 		"about_call":  map[string]any{"type": "boolean"},
 		"confidence":  map[string]any{"type": "string", "enum": []string{"high", "medium", "low"}},
@@ -394,18 +405,23 @@ func (r *OpenAIReader) Read(ctx context.Context, text, contextText string) (LLMR
 	if err != nil {
 		return LLMResult{}, err
 	}
-	res, err := r.post(ctx, body)
+	res, err := r.postValid(ctx, body, fast)
 	switch {
 	case errors.Is(err, errTruncated) && req["max_tokens"] != llmMaxTokensReasoning:
 		// A reply longer than the small cap: once more with room.
 		req["max_tokens"] = llmMaxTokensReasoning
-	case errors.Is(err, errBadGeneration):
-		// The provider rejected the reply against the schema (empty, or
-		// prose instead of JSON, often hidden reasoning eating the cap).
-		// Once more with room and a little temperature, so the same
-		// greedy output is not produced again.
+	case errors.Is(err, errBadGeneration), errors.Is(err, errBadJSON):
+		// The reply broke the schema (Groq "json_validate_failed": some
+		// models emit garbage under strict json_schema, "{\".Order"), or
+		// was not a valid reading. Once more in plain JSON mode, the keys
+		// named in the prompt and checked here (valid), with room and a
+		// little temperature so the same greedy output is not produced
+		// again.
 		req["max_tokens"] = llmMaxTokensReasoning
 		req["temperature"] = llmRetryTemperature
+		req["response_format"] = map[string]any{"type": "json_object"}
+		msgs := req["messages"].([]map[string]string)
+		msgs[0] = map[string]string{"role": "system", "content": msgs[0]["content"] + "\n\n" + jsonKeysHint(schema)}
 	default:
 		if fast && err == nil {
 			res = normalizeFast(res)
@@ -415,11 +431,49 @@ func (r *OpenAIReader) Read(ctx context.Context, text, contextText string) (LLMR
 	if body, err = json.Marshal(req); err != nil {
 		return LLMResult{}, err
 	}
-	res, err = r.post(ctx, body)
+	res, err = r.postValid(ctx, body, fast)
 	if fast && err == nil {
 		res = normalizeFast(res)
 	}
 	return res, err
+}
+
+// postValid sends one request and checks the reading's enum fields, which
+// plain JSON mode does not enforce.
+func (r *OpenAIReader) postValid(ctx context.Context, body []byte, fast bool) (LLMResult, error) {
+	res, err := r.post(ctx, body)
+	if err == nil {
+		err = res.valid(fast)
+	}
+	return res, err
+}
+
+// jsonKeysHint names the schema's keys for plain JSON mode.
+func jsonKeysHint(schema map[string]any) string {
+	keys, _ := schema["required"].([]string)
+	return "Reply with one JSON object only, with exactly these keys: " + strings.Join(keys, ", ") + "."
+}
+
+var (
+	validKinds       = map[string]bool{"new_call": true, "follow_up": true, "noise": true}
+	validActions     = map[string]bool{"": true, "activate": true, "exit": true, "sl_hit": true, "target_hit": true, "move_sl": true, "set_targets": true, "modify_entry": true, "cancel": true, "none": true}
+	validConfidence  = map[string]bool{"": true, "high": true, "medium": true, "low": true}
+	validOptionTypes = map[string]bool{"": true, "CE": true, "PE": true}
+)
+
+// valid checks a reading's enum fields (errBadJSON if one is off).
+func (r LLMResult) valid(fast bool) error {
+	switch {
+	case !validKinds[r.Kind]:
+		return fmt.Errorf("%w: kind %q", errBadJSON, r.Kind)
+	case !validActions[r.Action]:
+		return fmt.Errorf("%w: action %q", errBadJSON, r.Action)
+	case !validConfidence[r.Confidence]:
+		return fmt.Errorf("%w: confidence %q", errBadJSON, r.Confidence)
+	case !fast && !validOptionTypes[strings.ToUpper(r.OptionType)]:
+		return fmt.Errorf("%w: option_type %q", errBadJSON, r.OptionType)
+	}
+	return nil
 }
 
 // normalizeFast completes a fast context reply as a full LLMResult: a
@@ -471,14 +525,18 @@ func (r *OpenAIReader) post(ctx context.Context, body []byte) (LLMResult, error)
 	defer resp.Body.Close()
 	rate := readRate(resp.Header)
 	if resp.StatusCode != http.StatusOK {
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 300))
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 600))
 		err := fmt.Errorf("HTTP %d: %s", resp.StatusCode, b)
 		if resp.StatusCode == http.StatusBadRequest &&
 			(bytes.Contains(b, []byte("json_validate_failed")) || bytes.Contains(b, []byte("does not match the expected schema"))) {
 			return LLMResult{}, fmt.Errorf("%w: %v", errBadGeneration, err)
 		}
 		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
-			return LLMResult{}, &rateError{wait: retryAfter(resp.Header.Get("Retry-After")), rate: rate, err: err}
+			re := &rateError{wait: retryAfter(resp.Header.Get("Retry-After")), rate: rate, err: err}
+			if resp.StatusCode == http.StatusTooManyRequests {
+				re.dayLimit, re.dayUsed, re.dayWait = parseDayLimit(string(b))
+			}
+			return LLMResult{}, re
 		}
 		return LLMResult{}, err
 	}
@@ -506,6 +564,24 @@ func (r *OpenAIReader) post(ctx context.Context, body []byte) (LLMResult, error)
 	}
 	res.Usage, res.rate = out.Usage, rate
 	return res, nil
+}
+
+// reDayLimit reads Groq's tokens-per-day 429: "on tokens per day (TPD):
+// Limit 200000, Used 199127, Requested 1215. Please try again in 2m27.744s."
+var reDayLimit = regexp.MustCompile(`per day \(TPD\): Limit (\d+), Used (\d+)(?:.*?try again in ([0-9hms.]+))?`)
+
+// parseDayLimit returns a tokens-per-day 429's limit, count and wait;
+// limit 0 when the body is not one. The wait is at least a minute and at
+// most an hour, so a misread never blocks a key for the day.
+func parseDayLimit(body string) (limit, used int, wait time.Duration) {
+	m := reDayLimit.FindStringSubmatch(body)
+	if m == nil {
+		return 0, 0, 0
+	}
+	limit, _ = strconv.Atoi(m[1])
+	used, _ = strconv.Atoi(m[2])
+	wait, _ = time.ParseDuration(strings.TrimSuffix(m[3], "."))
+	return limit, used, min(max(wait, time.Minute), time.Hour)
 }
 
 // retryAfter parses a Retry-After seconds value: 1s to 20s, 3s if absent.

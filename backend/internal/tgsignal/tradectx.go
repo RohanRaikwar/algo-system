@@ -115,6 +115,21 @@ func (cs *contexts) open(c model.TGSignal, verified bool, now time.Time) (*trade
 	return tc, 0
 }
 
+// setEntry moves a waiting call's entry (the caller's "Entry modify"):
+// the stop moves by the same amount, as stratengine does. False when the
+// call is held or closed: its levels stay.
+func (cs *contexts) setEntry(tc *tradeCtx, entry int64) bool {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	if tc.held || tc.closed || entry <= 0 {
+		return false
+	}
+	shift := entry - tc.call.TriggerPaise
+	tc.call.TriggerPaise = entry
+	tc.call.SLPaise = max(tc.call.SLPaise+shift, 5)
+	return true
+}
+
 // hasOpen reports whether chat has a call that is not closed: armed,
 // waiting for its confirmation, or held.
 func (cs *contexts) hasOpen(chat int64) bool {
