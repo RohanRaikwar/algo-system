@@ -173,6 +173,10 @@ const (
 // TGTargetsSet: the call took the targets the LLM read from its message.
 const TGTargetsSet = "TARGETS_SET"
 
+// TGEntryModified: the caller moved a waiting call's entry ("Entry
+// modify 215"); the stop and default targets moved by the same amount.
+const TGEntryModified = "ENTRY_MODIFIED"
+
 // TGRebased: the caller's Active came with our price at or below the
 // call's stop; the stop (and default targets) moved down by that gap.
 const TGRebased = "REBASED"
@@ -447,6 +451,9 @@ func (s *TelegramSignal) FollowUp(f model.TGFollowUp) (*Signal, string, error) {
 	}
 	if f.Action == model.TGSetTargets {
 		return s.setTargets(held, armIdx, f.Targets)
+	}
+	if f.Action == model.TGModifyEntry {
+		return s.modifyEntry(held, armIdx, f)
 	}
 	switch {
 	case held && f.Action == model.TGMoveSL:
@@ -1064,6 +1071,58 @@ func (s *TelegramSignal) setTargets(held bool, armIdx int, targets []int64) (*Si
 	}
 	s.event(c.Key(), TGTargetsSet, fmt.Sprintf("targets %v (were %v)", t, old))
 	return nil, TGTargetsSet, nil
+}
+
+// modifyEntry gives a waiting call the caller's new entry. The stop and
+// default targets move by the same amount, so the call keeps its risk;
+// the caller's targets stay, then the message's own targets (if any)
+// replace them, checked against the new entry. A call already bought (or
+// with its entry order out) keeps its levels. The caller holds s.mu.
+func (s *TelegramSignal) modifyEntry(held bool, armIdx int, f model.TGFollowUp) (*Signal, string, error) {
+	if held {
+		return nil, "", fmt.Errorf("entry %d: call already bought, levels kept", f.NewEntryPaise)
+	}
+	a := &s.arms[armIdx]
+	c := &a.Call
+	shift := f.NewEntryPaise - c.TriggerPaise
+	oldEntry, oldSL := c.TriggerPaise, c.SLPaise
+	c.TriggerPaise = f.NewEntryPaise
+	c.SLPaise = max(c.SLPaise+shift, 5)
+	if shift > 0 {
+		a.AboveSL = a.Last > c.SLPaise
+	}
+	a.StopNoted = false
+	detail := fmt.Sprintf("caller %s: entry %d→%d, stop %d→%d", f.Key(), oldEntry, c.TriggerPaise, oldSL, c.SLPaise)
+	if c.TargetsDefault && len(c.Targets) > 0 {
+		old := append([]int64(nil), c.Targets...)
+		for i := range c.Targets {
+			c.Targets[i] += shift
+		}
+		detail += fmt.Sprintf(", default targets %v→%v", old, c.Targets)
+	} else if kept := above(c.Targets, c.TriggerPaise); len(kept) > 0 && len(kept) < len(c.Targets) {
+		detail += fmt.Sprintf(", targets %v→%v (at or below the new entry dropped)", c.Targets, kept)
+		c.Targets = kept
+	}
+	s.event(c.Key(), TGEntryModified, detail)
+	if len(f.Targets) == 0 {
+		return nil, TGEntryModified, nil
+	}
+	if _, _, err := s.setTargets(false, armIdx, f.Targets); err != nil {
+		s.event(c.Key(), TGEntryModified, "targets of the message not used: "+err.Error())
+		return nil, TGEntryModified, nil // the entry stands
+	}
+	return nil, TGEntryModified + "+" + TGTargetsSet, nil
+}
+
+// above keeps the values above entry.
+func above(vals []int64, entry int64) []int64 {
+	var out []int64
+	for _, v := range vals {
+		if v > entry {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 // rebaseLevels moves a call's stop, and its default targets, by the gap

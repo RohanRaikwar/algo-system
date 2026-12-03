@@ -23,10 +23,11 @@ func TestDefaultSLPointsPerIndex(t *testing.T) {
 			t.Errorf("%s: sl %d (%v), want %d", tc.under, got.SLPaise, err, tc.want)
 		}
 	}
-	// A trigger below the points keeps the refusal.
-	rx := model.TGSignal{Underlying: "SENSEX", Strike: 84100, OptionType: "PE", TriggerPaise: 2500}
-	if _, err := withDefaultSL(rx, ErrNoSL, prodDefaults); err == nil {
-		t.Error("stop below 0 accepted")
+	// A small premium (trigger at or below the points) gets half the
+	// entry: #247333, SENSEX above 13 with "SL paid".
+	rx := model.TGSignal{Underlying: "SENSEX", Strike: 83600, OptionType: "CE", TriggerPaise: 1300}
+	if got, err := withDefaultSL(rx, ErrNoSL, prodDefaults); err != nil || got.SLPaise != 650 || !got.SLDefault {
+		t.Errorf("small premium: %+v %v", got, err)
 	}
 	// LLM reading, same rule.
 	r := llmWithDefaultSL(LLMResult{Kind: "new_call", Underlying: "Sensex", Strike: 84100, OptionType: "PE", Trigger: "450"}, prodDefaults)
@@ -110,5 +111,41 @@ func TestSensexSLPaidCallGetsPointDefaults(t *testing.T) {
 	c := s.calls[0]
 	if c.SLPaise != 42000 || !c.SLDefault || len(c.Targets) != 1 || c.Targets[0] != 47000 || !c.TargetsDefault {
 		t.Fatalf("call %+v", c)
+	}
+}
+
+// Small premium: stop entry/2, one target entry×1.5; the points apply
+// above it, and caller levels are never changed.
+func TestSmallPremiumDefaults(t *testing.T) {
+	for _, tc := range []struct {
+		under   string
+		trigger int64
+		sl      int64
+		targets []int64
+	}{
+		{"SENSEX", 1300, 650, []int64{1950}},
+		{"NIFTY", 800, 400, []int64{1200}},
+		{"SENSEX", 3000, 1500, []int64{4500}},    // the points: small
+		{"SENSEX", 45000, 42000, []int64{47000}}, // normal premium: points
+		{"NIFTY", 1100, 550, []int64{1650}},      // just above the points: still small
+		{"NIFTY", 2000, 1000, []int64{3000}},     // twice the points: both rules agree
+		{"NIFTY", 2500, 1500, []int64{3500}},     // above twice: points
+	} {
+		if got := prodDefaults.stopFor(tc.under, tc.trigger); got != tc.sl {
+			t.Errorf("%s %d: stop %d, want %d", tc.under, tc.trigger, got, tc.sl)
+		}
+		c := withDefaultTargets(model.TGSignal{Underlying: tc.under, TriggerPaise: tc.trigger}, prodDefaults)
+		if !c.TargetsDefault || len(c.Targets) != len(tc.targets) || c.Targets[0] != tc.targets[0] {
+			t.Errorf("%s %d: targets %v, want %v", tc.under, tc.trigger, c.Targets, tc.targets)
+		}
+	}
+	c := withDefaultTargets(model.TGSignal{Underlying: "SENSEX", TriggerPaise: 1300, Targets: []int64{2500}}, prodDefaults)
+	if c.TargetsDefault || c.Targets[0] != 2500 {
+		t.Errorf("caller target changed: %+v", c)
+	}
+	// The LLM's reading of #247333 is a valid call.
+	r := llmWithDefaultSL(LLMResult{Kind: "new_call", Underlying: "SENSEX", Strike: 83600, OptionType: "CE", Trigger: "13"}, prodDefaults)
+	if call := withDefaultTargets(r.Call(), prodDefaults); call.Validate() != nil || call.SLPaise != 650 || call.Targets[0] != 1950 {
+		t.Errorf("llm call %+v: %v", call, call.Validate())
 	}
 }

@@ -22,6 +22,9 @@ const (
 	// TGSetTargets gives the call the targets the LLM read from its
 	// message when the pattern read found none (defaults) or fewer.
 	TGSetTargets TGFollowUpAction = "set_targets"
+	// TGModifyEntry is the caller's new entry for a call not yet bought
+	// ("Entry modify 215"), with the targets of the same message if any.
+	TGModifyEntry TGFollowUpAction = "modify_entry"
 )
 
 // TGFollowUp is the caller's message about an earlier call. ReplyToMsgID
@@ -35,11 +38,13 @@ type TGFollowUp struct {
 	ReplyToMsgID int              `json:"reply_to_msg_id,omitempty"`
 	Action       TGFollowUpAction `json:"action"`
 	NewSLPaise   int64            `json:"new_sl_paise,omitempty"` // move_sl only
-	Targets      []int64          `json:"targets,omitempty"`      // set_targets only (paise, ascending)
-	Strike       int64            `json:"strike,omitempty"`
-	OptionType   string           `json:"option_type,omitempty"`
-	Text         string           `json:"text,omitempty"`
-	ReceivedAt   time.Time        `json:"received_at"`
+	Targets      []int64          `json:"targets,omitempty"`      // set_targets, modify_entry (paise, ascending)
+	// NewEntryPaise is modify_entry's new entry (paise).
+	NewEntryPaise int64     `json:"new_entry_paise,omitempty"`
+	Strike        int64     `json:"strike,omitempty"`
+	OptionType    string    `json:"option_type,omitempty"`
+	Text          string    `json:"text,omitempty"`
+	ReceivedAt    time.Time `json:"received_at"`
 	// SentAt is Telegram's send time (1 s resolution); PublishedAt is when
 	// tgsignal published this follow-up. Latency stamps only.
 	SentAt      time.Time `json:"sent_at,omitzero"`
@@ -71,10 +76,15 @@ func (f TGFollowUp) Validate() error {
 		if len(f.Targets) == 0 {
 			return fmt.Errorf("set_targets without targets")
 		}
-		for i, t := range f.Targets {
-			if t <= 0 || (i > 0 && t <= f.Targets[i-1]) {
-				return fmt.Errorf("set_targets: targets %v not ascending above 0", f.Targets)
-			}
+		if !ascending(f.Targets) {
+			return fmt.Errorf("set_targets: targets %v not ascending above 0", f.Targets)
+		}
+	case TGModifyEntry:
+		if f.NewEntryPaise <= 0 {
+			return fmt.Errorf("modify_entry without an entry")
+		}
+		if !ascending(f.Targets) {
+			return fmt.Errorf("modify_entry: targets %v not ascending above 0", f.Targets)
 		}
 	default:
 		return fmt.Errorf("action %q", f.Action)
@@ -95,4 +105,14 @@ type TGOutcome struct {
 	// (empty when unknown), for the dashboard's live price.
 	Exchange string `json:"exchange,omitempty"`
 	Token    string `json:"token,omitempty"`
+}
+
+// ascending reports targets that are above 0 and strictly ascending.
+func ascending(t []int64) bool {
+	for i, v := range t {
+		if v <= 0 || (i > 0 && v <= t[i-1]) {
+			return false
+		}
+	}
+	return true
 }

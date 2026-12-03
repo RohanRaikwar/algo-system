@@ -14,7 +14,7 @@ import { ChannelManager } from './ChannelManager';
 import { GroupList } from './GroupList';
 import { GroupScreen } from './GroupScreen';
 import { buildGroups, buildTrades } from './groups';
-import { Field, StatePill, VERDICT, ago, has, queueSize, queueText, time } from './shared';
+import { Field, StatePill, VERDICT, ago, has, kTokens, queueSize, queueText, time } from './shared';
 
 const POLL_MS = 10_000;
 
@@ -164,6 +164,7 @@ export function TelegramPanel() {
                                     <span className="text-sg-muted">{h.reads} reads · {h.avg_ms} ms avg</span>
                                     {h.fails > 0 && <span className={h.bad > 0 ? 'text-sg-warn' : 'text-sg-muted'}>{h.fails} failed{h.bad > 0 ? ` (${h.bad} bad reply)` : ''}</span>}
                                     {!!h.hedge_wins && <span className="text-sg-muted">{h.hedge_wins} hedges won</span>}
+                                    {!!h.day_limit && <span className={(h.day_tokens ?? 0) * 100 >= h.day_limit * 80 ? 'text-sg-warn' : 'text-sg-muted'}>{kTokens(h.day_tokens ?? 0)}/{kTokens(h.day_limit)} today</span>}
                                 </div>
                             ))}
                         </div>

@@ -43,6 +43,11 @@ type Config struct {
 	// LLM budget and concurrency (TG_LLM_TPM, TG_LLM_RPM,
 	// TG_LLM_CONCURRENCY). 0 TPM/RPM = no budget.
 	LLMTPM, LLMRPM, LLMWorkers int
+	// LLMTPD is each key's tokens-per-day limit (TG_LLM_TPD, 0 = learnt
+	// from the provider's first tokens-per-day 429). LLMNoiseDayPct: noise
+	// reads skip a key past this share of it (TG_LLM_NOISE_DAY_PCT, 80,
+	// 0 = no gate).
+	LLMTPD, LLMNoiseDayPct int
 	// LLMCacheTTL reuses the reading of an identical prompt (same text,
 	// same context) this long; 0 = off.
 	LLMCacheTTL time.Duration
@@ -117,25 +122,27 @@ func LoadConfig() Config {
 		defaultsErr = tgtErr
 	}
 	return Config{
-		RedisAddr:     config.GetEnv("REDIS_ADDR", "localhost:6379"),
-		RedisPassword: config.GetEnv("REDIS_PASSWORD", ""),
-		APIID:         config.GetEnvInt("TG_API_ID", 0),
-		APIHash:       config.GetEnv("TG_API_HASH", ""),
-		Phone:         config.GetEnv("TG_PHONE", ""),
-		SessionPath:   config.GetEnv("TG_SESSION_PATH", "data/tg.session"),
-		SessionB64:    config.GetEnv("TG_SESSION_B64", ""),
-		ChatIDs:       ids,
-		MaxAge:        maxAge,
-		JournalPath:   config.GetEnv("TG_JOURNAL_PATH", "data/tgsignal.db"),
-		LLM:           strings.EqualFold(config.GetEnv("TG_LLM", "off"), "on"),
-		LLMBaseURL:    config.GetEnv("TG_LLM_BASE_URL", "https://api.groq.com/openai/v1"),
-		LLMAPIKey:     config.GetEnv("TG_LLM_API_KEY", ""),
-		LLMModel:      config.GetEnv("TG_LLM_MODEL", ""),
-		LLMReason:     config.GetEnv("TG_LLM_REASONING", ""),
-		LLMTPM:        config.GetEnvInt("TG_LLM_TPM", 8000),
-		LLMRPM:        config.GetEnvInt("TG_LLM_RPM", 30),
-		LLMWorkers:    config.GetEnvInt("TG_LLM_CONCURRENCY", 4),
-		LLMCacheTTL:   10 * time.Minute,
+		RedisAddr:      config.GetEnv("REDIS_ADDR", "localhost:6379"),
+		RedisPassword:  config.GetEnv("REDIS_PASSWORD", ""),
+		APIID:          config.GetEnvInt("TG_API_ID", 0),
+		APIHash:        config.GetEnv("TG_API_HASH", ""),
+		Phone:          config.GetEnv("TG_PHONE", ""),
+		SessionPath:    config.GetEnv("TG_SESSION_PATH", "data/tg.session"),
+		SessionB64:     config.GetEnv("TG_SESSION_B64", ""),
+		ChatIDs:        ids,
+		MaxAge:         maxAge,
+		JournalPath:    config.GetEnv("TG_JOURNAL_PATH", "data/tgsignal.db"),
+		LLM:            strings.EqualFold(config.GetEnv("TG_LLM", "off"), "on"),
+		LLMBaseURL:     config.GetEnv("TG_LLM_BASE_URL", "https://api.groq.com/openai/v1"),
+		LLMAPIKey:      config.GetEnv("TG_LLM_API_KEY", ""),
+		LLMModel:       config.GetEnv("TG_LLM_MODEL", ""),
+		LLMReason:      config.GetEnv("TG_LLM_REASONING", ""),
+		LLMTPM:         config.GetEnvInt("TG_LLM_TPM", 8000),
+		LLMRPM:         config.GetEnvInt("TG_LLM_RPM", 30),
+		LLMWorkers:     config.GetEnvInt("TG_LLM_CONCURRENCY", 4),
+		LLMTPD:         config.GetEnvInt("TG_LLM_TPD", 0),
+		LLMNoiseDayPct: config.GetEnvInt("TG_LLM_NOISE_DAY_PCT", noiseDayPct),
+		LLMCacheTTL:    10 * time.Minute,
 
 		LLMExtra: loadLLMExtra(),
 		LLMCtx: LLMEndpoint{
@@ -192,6 +199,7 @@ type LLMEndpoint struct {
 	Model   string // "" = TG_LLM_MODEL
 	TPM     int    // 0 = TG_LLM_TPM
 	RPM     int    // 0 = TG_LLM_RPM
+	TPD     int    // 0 = TG_LLM_TPD
 }
 
 // llmExtraMax is the highest TG_LLM_<n>_ prefix read.
@@ -213,6 +221,7 @@ func loadLLMExtra() []LLMEndpoint {
 			Model:   config.GetEnv(p+"_MODEL", ""),
 			TPM:     config.GetEnvInt(p+"_TPM", 0),
 			RPM:     config.GetEnvInt(p+"_RPM", 0),
+			TPD:     config.GetEnvInt(p+"_TPD", 0),
 		}
 		if e.APIKey != "" || e.BaseURL != "" {
 			out = append(out, e)
@@ -247,6 +256,9 @@ func (e LLMEndpoint) withDefaults(c Config) LLMEndpoint {
 	}
 	if e.RPM == 0 {
 		e.RPM = c.LLMRPM
+	}
+	if e.TPD == 0 {
+		e.TPD = c.LLMTPD
 	}
 	return e
 }

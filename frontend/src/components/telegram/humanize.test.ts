@@ -54,6 +54,11 @@ group('wait for Active', () => {
         expect(describe('LATE_FILL', 'fill 17900 is 700 above entry 17200: stop 15700→16400, T1 18000→18700')).toBe(
             "Bought ₹7.00 above the caller's entry ₹172.00: stop loss moved ₹157.00 → ₹164.00, first target ₹180.00 → ₹187.00.");
         expect(stepName('LATE_FILL')).toBe('Late fill');
+        expect(stepName('ENTRY_MODIFIED')).toBe('Entry modified');
+        expect(describe('ENTRY_MODIFIED', 'caller 42:5765: entry 23500→21500, stop 22500→20500, default targets [24500 27000 30000]→[22500 25000 28000]')).toBe(
+            'The caller moved the entry ₹235.00 → ₹215.00: stop loss ₹225.00 → ₹205.00, default targets ₹245.00, ₹270.00, ₹300.00 → ₹225.00, ₹250.00, ₹280.00.');
+        expect(describe('TARGETS_SET', 'targets [22500 25000 28000] (were [24500 27000 30000])')).toBe(
+            'Targets set to ₹225.00, ₹250.00, ₹280.00 (were ₹245.00, ₹270.00, ₹300.00).');
         expect(describe('TARGETS_SET', 'targets from LLM [26000 29000] (were [26000])')).toBe(
             "The pattern read missed the caller's targets; the LLM read ₹260.00, ₹290.00 (was ₹260.00).");
         expect(describe('REBASED', 'Active at premium 22670, at or below stop 24000: stop 24000→21670, default targets [26000]→[23670] (same distance from entry 25000)')).toBe(

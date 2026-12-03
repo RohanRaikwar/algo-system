@@ -25,6 +25,13 @@ export function queueSize(q?: Record<string, number>): number {
 }
 
 /** "2 waiting (exit 1, noise 1) · 1 running" */
+// kTokens shows a token count short: 182k, 1.2M, 950.
+export function kTokens(n: number): string {
+    if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+    if (n >= 1000) return `${Math.round(n / 1000)}k`;
+    return String(n);
+}
+
 export function queueText(q?: Record<string, number>, running?: number): string {
     const n = queueSize(q);
     const parts = q ? Object.entries(q).map(([k, v]) => `${k} ${v}`).join(', ') : '';

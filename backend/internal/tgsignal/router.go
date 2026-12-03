@@ -146,6 +146,158 @@ func (r *router) callGone(tc *tradeCtx, it *item, how string) {
 	}
 }
 
+// callEdited handles an edit of a call's own message. The edit is read
+// first (regex, else the LLM), then compared with the call:
+//   - not bought: the same call changes nothing; new levels re-publish
+//     the call as an edit (stratengine re-arms it); a cancel cancels; an
+//     edit that is no call any more withdraws it (callGone);
+//   - in the trade: an edit never changes the trade; only an edit that
+//     says exit or cancel closes it.
+//
+// An edit that cannot be read keeps the call. It runs on tc's mailbox.
+func (r *router) callEdited(tc *tradeCtx, it *item) {
+	h := r.h
+	switch {
+	case h.ctxs.isClosed(tc):
+		r.finish(it, decision{verdict: VerdictContext, reason: fmt.Sprintf("call %d edited (already closed)", tc.call.MsgID)}, "")
+	case h.ctxs.isHeld(tc):
+		r.editInTrade(tc, it)
+	case it.call && it.rxErr == nil && sameCall(tc.call, it.rx):
+		r.editSame(tc, it, "")
+	case it.call && it.rxErr == nil && h.sched == nil:
+		r.finish(it, r.publish(it, decideRegex(it.rx, it.rxErr)), "") // regex only, as any call
+	case it.call && it.rxErr == nil:
+		r.armFirst(it) // new levels: re-published as an edit, the LLM checks it
+	case h.sched == nil:
+		r.editUnread(tc, it, "no LLM")
+	default:
+		r.read(prioVerify, it, h.replyText(it.m), func(res LLMResult, err error) {
+			tc.w.box.push(func() { r.editRead(tc, it, res, err) })
+		})
+	}
+}
+
+// editRead applies the LLM's reading of an edited call not yet bought.
+func (r *router) editRead(tc *tradeCtx, it *item, res LLMResult, err error) {
+	h := r.h
+	if h.ctxs.isHeld(tc) || h.ctxs.isClosed(tc) {
+		// Bought or closed while the LLM read: the rules of that state.
+		english := r.readDone(it, res, err)
+		r.finishEditInTrade(tc, it, res, err, english)
+		return
+	}
+	if err != nil {
+		r.readDone(it, res, err)
+		r.editUnread(tc, it, "LLM: "+err.Error())
+		return
+	}
+	switch res.Kind {
+	case "new_call":
+		english := r.readDone(it, res, err)
+		lc := llmWithDefaultSL(res, h.defs).Call()
+		switch {
+		case lc.Underlying != "" && (normalizeUnderlying(lc.Underlying) != tc.call.Underlying || lc.Strike != tc.call.Strike || lc.OptionType != tc.call.OptionType):
+			_ = english
+			r.callGone(tc, it, fmt.Sprintf("edited to another contract (%s %d%s)", lc.Underlying, lc.Strike, lc.OptionType))
+		case sameCall(tc.call, lc):
+			r.editSame(tc, it, english)
+		default:
+			d := decide(it.rx, it.rxErr, llmWithDefaultSL(res, h.defs), nil)
+			if d.call == nil {
+				r.editUnreadAs(tc, it, english, "edit read but not usable: "+d.reason)
+				return
+			}
+			d.reason = "call edited: " + d.reason
+			r.finish(it, r.publish(it, d), english)
+		}
+	case "follow_up":
+		r.contextRead(tc, linkReply, it, res, nil)
+	default:
+		r.readDone(it, res, err)
+		r.callGone(tc, it, "edited away")
+	}
+}
+
+// editInTrade: the call is bought. Only an edit that says exit or cancel
+// acts; anything else is noted and the trade keeps its levels.
+func (r *router) editInTrade(tc *tradeCtx, it *item) {
+	h := r.h
+	switch {
+	case reLocalCancel.MatchString(it.m.Text):
+		r.localAct(tc, it, model.TGFollowUp{Action: model.TGCancel}, "call edited to cancel")
+	case reFastExit.MatchString(it.m.Text):
+		r.fastExit(tc, it)
+	case h.sched == nil || it.call:
+		r.finishEditInTrade(tc, it, LLMResult{}, nil, "")
+	default:
+		r.read(prioExit, it, h.replyText(it.m), func(res LLMResult, err error) {
+			tc.w.box.push(func() {
+				english := r.readDone(it, res, err)
+				r.finishEditInTrade(tc, it, res, err, english)
+			})
+		})
+	}
+}
+
+// finishEditInTrade sends an exit the edit's reading asks for, else notes
+// the edit and keeps the trade.
+func (r *router) finishEditInTrade(tc *tradeCtx, it *item, res LLMResult, err error, english string) {
+	h := r.h
+	callID := tc.call.MsgID
+	if err == nil && res.Kind == "follow_up" && !h.ctxs.isClosed(tc) {
+		switch a := model.TGFollowUpAction(res.Action); a {
+		case model.TGExit, model.TGSLHit, model.TGTargetHit, model.TGCancel:
+			d := decision{verdict: VerdictFollowUp, reason: "call edited to " + res.Action + ": " + res.Reason, callMsgID: callID, followUp: &model.TGFollowUp{Action: a}}
+			h.ctxs.add(tc, it.m, string(a)+" (call edited)")
+			r.finish(it, r.publish(it, d), english)
+			return
+		}
+	}
+	line := "CALL_EDITED_IN_TRADE: edit kept for the record, trade unchanged"
+	if h.ctxs.isClosed(tc) {
+		line = "call edited after it closed"
+	}
+	h.noteOutcome(tc.call.ChatID, callID, line)
+	r.finish(it, decision{verdict: VerdictContext, reason: line, callMsgID: callID}, english)
+}
+
+// editSame: the edit reads as the same call (a link preview, a format
+// change): nothing to do.
+func (r *router) editSame(tc *tradeCtx, it *item, english string) {
+	r.h.ctxs.add(tc, it.m, "call edited, same levels")
+	r.finish(it, decision{verdict: VerdictContext, reason: "edit: same call, nothing changed", callMsgID: tc.call.MsgID}, english)
+}
+
+// editUnread keeps the call when its edit cannot be read.
+func (r *router) editUnread(tc *tradeCtx, it *item, why string) {
+	r.editUnreadAs(tc, it, "", why)
+}
+
+func (r *router) editUnreadAs(tc *tradeCtx, it *item, english, why string) {
+	line := "CALL_EDIT_UNREAD: " + why + "; call kept"
+	r.h.noteOutcome(tc.call.ChatID, tc.call.MsgID, line)
+	r.finish(it, decision{verdict: VerdictContext, reason: line, callMsgID: tc.call.MsgID}, english)
+}
+
+// sameCall reports an edit that changes none of the call's levels: the
+// contract, entry, a stop read from the message, and the caller's
+// targets (default levels on either side are not compared).
+func sameCall(old, edit model.TGSignal) bool {
+	if edit.Underlying != "" && (normalizeUnderlying(edit.Underlying) != old.Underlying || edit.Strike != old.Strike || edit.OptionType != old.OptionType) {
+		return false
+	}
+	if edit.TriggerPaise != old.TriggerPaise {
+		return false
+	}
+	if !edit.SLDefault && !old.SLDefault && edit.SLPaise != old.SLPaise {
+		return false
+	}
+	if !edit.TargetsDefault && !old.TargetsDefault && len(edit.Targets) > 0 && !slices.Equal(edit.Targets, old.Targets) {
+		return false
+	}
+	return true
+}
+
 // deleted handles messages the caller deleted in chat: a deleted call is
 // withdrawn (callGone); a deleted message in a call's thread is noted.
 func (r *router) deleted(chat int64, ids []int, now time.Time) {
@@ -214,12 +366,13 @@ func (r *router) route(it *item) {
 		r.mu.Unlock()
 		return
 	}
-	// The call message itself edited into something that is no longer a
-	// call: the caller withdrew it.
-	if m.Edited && !it.call {
-		if tc := r.h.ctxs.byCall(m.ChatID, m.MsgID); tc != nil {
+	// The call message itself edited: read the edit and compare it with
+	// the call (callEdited). A closed call edited into a call again goes
+	// the normal way below: the caller re-arms it.
+	if m.Edited {
+		if tc := r.h.ctxs.byCall(m.ChatID, m.MsgID); tc != nil && !(it.call && r.h.ctxs.isClosed(tc)) {
 			r.mu.Unlock()
-			tc.w.box.push(func() { r.callGone(tc, it, "edited away") })
+			tc.w.box.push(func() { r.callEdited(tc, it) })
 			return
 		}
 	}
@@ -330,8 +483,12 @@ func (r *router) inChat(it *item, path chatPath, replyCall bool) {
 			r.chatBox(it.m.ChatID).push(func() {
 				english := r.readDone(it, res, err)
 				d := decide(it.rx, it.rxErr, llmWithDefaultSL(res, h.defs), err)
-				if err == ErrLLMStale {
+				switch err {
+				case ErrLLMStale:
 					d = decision{verdict: VerdictStale, reason: err.Error()}
+				case ErrLLMDaySaved:
+					d = decideRegex(it.rx, it.rxErr)
+					d.reason = "LLM skipped (day budget kept for trade reads); " + d.reason
 				}
 				r.finish(it, r.publish(it, d), english)
 				r.release(it.m)
@@ -455,7 +612,7 @@ func fastExitAction(text string) model.TGFollowUpAction {
 // three exit actions all close the position, so they agree.
 func auditAgrees(local, llm string) bool {
 	exits := map[string]bool{"exit": true, "sl_hit": true, "target_hit": true}
-	return local == llm || (exits[local] && exits[llm])
+	return local == llm || (exits[local] && exits[llm]) || (local == string(model.TGModifyEntry) && llm == string(model.TGSetTargets))
 }
 
 // Local formats of a reply in a call's thread: whole short messages only,
@@ -468,6 +625,9 @@ var (
 	// reLocalTargets gives the call its targets: "TGT 140/160",
 	// "Target 140, 160", "new targets 180 220".
 	reLocalTargets = regexp.MustCompile(`(?i)^[^\pL\d]*(?:new |revised |updated |next )?(?:targets?|tgts?|tg|trgt)\s*[:=\-–]?\s*((?:₹|rs\.? ?)?\d+(?:\.\d+)?(?:\s*(?:/|,|&|\s|and)\s*(?:₹|rs\.? ?)?\d+(?:\.\d+)?)*)[\s.!+]*$`)
+	// reEntryModify is the caller's new entry for a call not yet bought:
+	// "Entry modify 215", "modify entry 215", "new entry @ 215".
+	reEntryModify = regexp.MustCompile(`(?i)\b(?:entry\s*(?:modify|modified|change|changed|revised|updated?)|(?:modify|modified|change|changed|revised|updated?|new)\s*entry)\b\s*(?:[:=\-–@]|to|at|se)?\s*(?:₹|rs\.?\s*)?(\d+(?:\.\d+)?)`)
 	// reLocalCancel drops a call not yet bought: "Avoid", "cancel".
 	reLocalCancel = regexp.MustCompile(`(?i)^[^\pL\d]*(avoid|cancel|skip|call cancel|avoid (it|this|karo|kare|kijiye)|skip (it|this|karo|kare))[^\pL\d]*$`)
 )
@@ -497,6 +657,27 @@ func localTargets(text string, entry int64) []int64 {
 		vals = append(vals, toPaise(n))
 	}
 	return targetsAbove(vals, entry)
+}
+
+// localEntryModify reads "Entry modify 215\nTG 225/250/280": the new
+// entry (paise, 0 = none) and the targets of the message's other lines,
+// kept above the new entry.
+func localEntryModify(text string) (int64, []int64) {
+	sm := reEntryModify.FindStringSubmatch(text)
+	if sm == nil {
+		return 0, nil
+	}
+	entry := toPaise(sm[1])
+	var t []int64
+	for _, line := range strings.Split(text, "\n") {
+		if reEntryModify.MatchString(line) {
+			continue
+		}
+		if t = localTargets(strings.TrimSpace(line), entry); t != nil {
+			break
+		}
+	}
+	return entry, t
 }
 
 // targetsAbove keeps the ascending targets above entry.
@@ -562,6 +743,17 @@ func (r *router) inContext(tc *tradeCtx, link ctxLink, it *item) {
 	case link == linkReply && h.ctxs.isConfirmed(tc) && localSLAt(m.Text) > 0:
 		p := localSLAt(m.Text)
 		r.localAct(tc, it, model.TGFollowUp{Action: model.TGMoveSL, NewSLPaise: p}, "stop to "+rupees(p))
+		return
+	case link == linkReply && reEntryModify.MatchString(m.Text):
+		entry, t := localEntryModify(m.Text)
+		old := tc.call.TriggerPaise
+		if !h.ctxs.setEntry(tc, entry) {
+			h.ctxs.add(tc, m, "entry modify (call held or closed: ignored)")
+			r.finish(it, decision{verdict: VerdictContext, reason: "entry modify " + rupees(entry) + ": call already bought or closed, levels kept", callMsgID: callID}, "")
+			return
+		}
+		r.localAct(tc, it, model.TGFollowUp{Action: model.TGModifyEntry, NewEntryPaise: entry, Targets: t},
+			fmt.Sprintf("entry modify %s→%s, targets %v", rupees(old), rupees(entry), t))
 		return
 	case link == linkReply && localTargets(m.Text, tc.call.TriggerPaise) != nil:
 		t := localTargets(m.Text, tc.call.TriggerPaise)
@@ -631,6 +823,8 @@ func escalate(res LLMResult, err error) string {
 		return "failed (" + err.Error() + ")"
 	case res.Kind == "new_call":
 		return "says new call"
+	case res.Action == string(model.TGModifyEntry):
+		return "entry modify needs the main model"
 	case res.Confidence == "low":
 		return "low confidence"
 	}
@@ -660,6 +854,10 @@ func (r *router) contextRead(tc *tradeCtx, link ctxLink, it *item, res LLMResult
 			if f.Targets = targetsAbove(f.Targets, tc.call.TriggerPaise); len(f.Targets) == 0 {
 				d = decision{verdict: VerdictContext, reason: "LLM targets not above entry: " + res.Reason}
 			}
+		case f.Action == model.TGModifyEntry && !h.ctxs.setEntry(tc, f.NewEntryPaise):
+			d = decision{verdict: VerdictContext, reason: "entry modify: call already bought or closed, levels kept: " + res.Reason}
+		case f.Action == model.TGModifyEntry:
+			f.Targets = targetsAbove(f.Targets, f.NewEntryPaise)
 		}
 		d.callMsgID = callID
 	}
@@ -773,8 +971,12 @@ func (r *router) readOn(s *llmScheduler, prio llmPrio, it *item, ctxText string,
 // readDone records the LLM reading on the entry and status.
 func (r *router) readDone(it *item, res LLMResult, err error) string {
 	h := r.h
-	if err == ErrLLMStale {
+	switch err {
+	case ErrLLMStale:
 		it.entry.LLM = "stale: " + err.Error()
+		return ""
+	case ErrLLMDaySaved:
+		it.entry.LLM = "skipped: day budget kept for trade reads"
 		return ""
 	}
 	if h.status != nil {

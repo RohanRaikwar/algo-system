@@ -57,7 +57,8 @@ export const STEP: Record<string, string> = {
     PARTIAL_EXIT: 'Target 1 hit',
     LATE_FILL: 'Late fill',
     REBASED: 'Levels moved',
-    TARGETS_SET: 'Targets from LLM',
+    TARGETS_SET: 'Targets set',
+    ENTRY_MODIFIED: 'Entry modified',
     EXIT: 'Sold',
     SL_RAISED: 'Stop raised',
     LEVELS_SET: 'Levels set',
@@ -144,9 +145,18 @@ const RULES: Record<string, Rule[]> = {
         [/^caller (\S+)$/, () => `Caller confirmed. Buying on the next price.`],
     ],
     TARGETS_SET: [
+        [/^targets \[([\d ]+)\] \(were \[([\d ]*)\]\)$/, m =>
+            `Targets set to ${m[1].split(' ').map(rupees).join(', ')}` +
+            (m[2] ? ` (were ${m[2].split(' ').map(rupees).join(', ')}).` : '.')],
         [/^targets from LLM \[([\d ]+)\] \(were \[([\d ]*)\]\)$/, m =>
             `The pattern read missed the caller's targets; the LLM read ${m[1].split(' ').map(rupees).join(', ')}` +
             (m[2] ? ` (was ${m[2].split(' ').map(rupees).join(', ')}).` : '.')],
+    ],
+    ENTRY_MODIFIED: [
+        [/^caller (\S+): entry (\d+)→(\d+), stop (\d+)→(\d+)(?:, (default )?targets \[([\d ]+)\]→\[([\d ]+)\].*)?$/, m =>
+            `The caller moved the entry ${rupees(m[2])} → ${rupees(m[3])}: stop loss ${rupees(m[4])} → ${rupees(m[5])}` +
+            (m[7] ? `, ${m[6] ? 'default ' : ''}targets ${m[7].split(' ').map(rupees).join(', ')} → ${m[8].split(' ').map(rupees).join(', ')}` : '') + '.'],
+        [/^targets of the message not used: (.*)$/, m => `The targets of the entry change were not used: ${m[1]}.`],
     ],
     REBASED: [
         [/^Active at premium (\d+), at or below stop (\d+): stop (\d+)→(\d+)(?:, default targets \[([\d ]+)\]→\[([\d ]+)\])? \(same distance from entry (\d+)\)$/, m =>

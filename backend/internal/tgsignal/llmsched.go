@@ -38,6 +38,14 @@ func (p llmPrio) String() string { return prioNames[p] }
 // ErrLLMStale is a read that did not start before its deadline.
 var ErrLLMStale = errors.New("LLM read not started before its deadline")
 
+// ErrLLMDaySaved is a noise read skipped because every provider has used
+// noiseDayPct % of its daily tokens: the rest is kept for trade reads.
+var ErrLLMDaySaved = errors.New("LLM read skipped: day budget kept for trade reads")
+
+// noiseDayPct: a noise read (dashboard only) does not use a provider that
+// has used this share of its daily token limit (TG_LLM_NOISE_DAY_PCT).
+const noiseDayPct = 80
+
 // llmJob is one read. done is called once, from a scheduler goroutine; it
 // must not block.
 type llmJob struct {
@@ -117,6 +125,41 @@ func (b *tokenBucket) take(n float64) {
 	}
 }
 
+// dayUse counts tokens used over the last 24 hours in hourly slots, like
+// the provider's rolling tokens-per-day limit.
+type dayUse struct {
+	slots [24]int
+	hours [24]int64 // the hour (unix/3600) each slot holds
+}
+
+func (d *dayUse) add(n int, now time.Time) {
+	h := now.Unix() / 3600
+	i := h % 24
+	if d.hours[i] != h {
+		d.hours[i], d.slots[i] = h, 0
+	}
+	d.slots[i] += n
+}
+
+func (d *dayUse) total(now time.Time) int {
+	h := now.Unix() / 3600
+	n := 0
+	for i := range d.slots {
+		if h-d.hours[i] < 24 {
+			n += d.slots[i]
+		}
+	}
+	return n
+}
+
+// raiseTo lifts the 24-hour total to at least n (the provider's own count,
+// from a tokens-per-day 429); the difference goes to the current hour.
+func (d *dayUse) raiseTo(n int, now time.Time) {
+	if t := d.total(now); n > t {
+		d.add(n-t, now)
+	}
+}
+
 // llmProvider is one API (primary or fallback) with its own budget.
 type llmProvider struct {
 	idx     int
@@ -126,6 +169,10 @@ type llmProvider struct {
 	tokens  tokenBucket
 	reqs    tokenBucket
 	blocked time.Time // after a 429: not before this
+	// Daily tokens: used in the last 24 h, and the limit (0 = unknown;
+	// TG_LLM_TPD, else learnt from a tokens-per-day 429).
+	day      dayUse
+	dayLimit int
 
 	// health: the last healthWindow reads, true = bad reply.
 	window    [healthWindow]bool
@@ -160,6 +207,11 @@ func (p *llmProvider) record(bad bool, now time.Time) bool {
 
 func (p *llmProvider) sick(now time.Time) bool { return now.Before(p.sickUntil) }
 
+// dayFull reports a provider that has used pct % of its known daily limit.
+func (p *llmProvider) dayFull(pct int, now time.Time) bool {
+	return p.dayLimit > 0 && p.day.total(now)*100 >= pct*p.dayLimit
+}
+
 // llmScheduler is the shared LLM queue.
 type llmScheduler struct {
 	mu        sync.Mutex
@@ -180,6 +232,9 @@ type llmScheduler struct {
 	// this is also sent to a second provider; the first valid reply wins.
 	// 0 = off.
 	hedgeAfter time.Duration
+	// noisePct: noise reads skip a provider past this share of its daily
+	// tokens (noiseDayPct; 0 = no gate).
+	noisePct int
 }
 
 type cacheEntry struct {
@@ -196,6 +251,9 @@ type llmLimits struct {
 	CacheTTL time.Duration
 	// HedgeAfter: see llmScheduler.hedgeAfter.
 	HedgeAfter time.Duration
+	// TPD is the provider's tokens-per-day limit, 0 = unknown (learnt
+	// from its first tokens-per-day 429).
+	TPD int
 }
 
 func newLLMScheduler(lim llmLimits) *llmScheduler {
@@ -205,7 +263,7 @@ func newLLMScheduler(lim llmLimits) *llmScheduler {
 	return &llmScheduler{
 		queued: make(map[uint64]*llmJob), cache: make(map[uint64]*list.Element), lru: list.New(),
 		workers: lim.Workers, cacheTTL: lim.CacheTTL, wake: make(chan struct{}, 1), now: time.Now, cost: estimate,
-		hedgeAfter: lim.HedgeAfter,
+		hedgeAfter: lim.HedgeAfter, noisePct: noiseDayPct,
 	}
 }
 
@@ -215,7 +273,7 @@ func (s *llmScheduler) addProvider(name string, r CallReader, lim llmLimits) {
 	defer s.mu.Unlock()
 	s.providers = append(s.providers, &llmProvider{
 		idx: len(s.providers), name: name, reader: r, cb: circuitbreaker.NewCircuitBreaker(3, 30*time.Second),
-		tokens: newBucket(lim.TPM), reqs: newBucket(lim.RPM),
+		tokens: newBucket(lim.TPM), reqs: newBucket(lim.RPM), dayLimit: lim.TPD,
 	})
 }
 
@@ -299,15 +357,17 @@ func (s *llmScheduler) poke() {
 func (s *llmScheduler) work() {
 	for {
 		s.mu.Lock()
-		j, p, wait, stale := s.next(s.now())
+		j, p, wait, stale, saved := s.next(s.now())
 		if j == nil && wait == 0 {
 			s.running--
 			s.mu.Unlock()
 			finishAll(stale, LLMResult{}, ErrLLMStale)
+			finishAll(saved, LLMResult{}, ErrLLMDaySaved)
 			return
 		}
 		s.mu.Unlock()
 		finishAll(stale, LLMResult{}, ErrLLMStale)
+		finishAll(saved, LLMResult{}, ErrLLMDaySaved)
 		if j == nil {
 			t := time.NewTimer(wait)
 			select {
@@ -324,9 +384,18 @@ func (s *llmScheduler) work() {
 // next takes the most urgent job a provider can run now. Priority is
 // strict: while the head job waits for budget, nothing below it runs.
 // It returns the wait when a job is queued but cannot run yet, and the
-// jobs past their deadline (removed). The caller holds s.mu.
-func (s *llmScheduler) next(now time.Time) (*llmJob, *llmProvider, time.Duration, []*llmJob) {
-	var stale []*llmJob
+// jobs past their deadline (removed), and the noise jobs no provider may
+// take because every one is past its daily share (removed, saved). The
+// caller holds s.mu.
+func (s *llmScheduler) next(now time.Time) (*llmJob, *llmProvider, time.Duration, []*llmJob, []*llmJob) {
+	var stale, saved []*llmJob
+	if q := s.queues[prioNoise]; len(q) > 0 && s.noiseBlocked(now) {
+		for _, j := range q {
+			delete(s.queued, j.key)
+		}
+		saved = q
+		s.queues[prioNoise] = nil
+	}
 	for p := range s.queues {
 		kept := s.queues[p][:0]
 		for _, j := range s.queues[p] {
@@ -360,7 +429,7 @@ func (s *llmScheduler) next(now time.Time) (*llmJob, *llmProvider, time.Duration
 				pr.reqs.take(1)
 				j.tried |= 1 << pr.idx
 				s.queues[p] = s.queues[p][1:]
-				return j, pr, 0, stale
+				return j, pr, 0, stale, saved
 			}
 			if wait < 0 || w < wait {
 				wait = w
@@ -369,9 +438,23 @@ func (s *llmScheduler) next(now time.Time) (*llmJob, *llmProvider, time.Duration
 		if wait <= 0 {
 			wait = time.Second // no provider
 		}
-		return nil, nil, max(wait, 5*time.Millisecond), stale
+		return nil, nil, max(wait, 5*time.Millisecond), stale, saved
 	}
-	return nil, nil, 0, stale
+	return nil, nil, 0, stale, saved
+}
+
+// noiseBlocked reports that every provider is past its daily share for
+// noise reads. The caller holds s.mu.
+func (s *llmScheduler) noiseBlocked(now time.Time) bool {
+	if s.noisePct <= 0 || len(s.providers) == 0 {
+		return false
+	}
+	for _, p := range s.providers {
+		if !p.dayFull(s.noisePct, now) {
+			return false
+		}
+	}
+	return true
 }
 
 // order is the providers j may use, best first: ones that have not read
@@ -390,6 +473,9 @@ func (s *llmScheduler) order(j *llmJob, now time.Time) []*llmProvider {
 		for _, p := range s.providers {
 			if (j.tried&(1<<p.idx) != 0) != tried || (healthy && p.sick(now)) {
 				continue
+			}
+			if j.prio == prioNoise && s.noisePct > 0 && p.dayFull(s.noisePct, now) {
+				continue // keep its last tokens of the day for trade reads
 			}
 			out = append(out, p)
 		}
@@ -576,11 +662,25 @@ func (s *llmScheduler) noteAttempt(a attempt) {
 	if a.err != nil {
 		p.fails++
 	}
+	if a.err == nil {
+		p.day.add(a.res.Usage.Total, now)
+	}
 	var re *rateError
 	if errors.As(a.err, &re) {
 		p.blocked = now.Add(re.wait)
 		if re.rate.ok && re.rate.reset > re.wait {
 			p.blocked = now.Add(re.rate.reset)
+		}
+		if re.dayLimit > 0 {
+			// A tokens-per-day 429: Groq's own count and wait. The key is
+			// not tried again before it said, so the others take the reads.
+			if p.dayLimit == 0 {
+				p.dayLimit = re.dayLimit
+			}
+			p.day.raiseTo(re.dayUsed, now)
+			if t := now.Add(re.dayWait); t.After(p.blocked) {
+				p.blocked = t
+			}
 		}
 	}
 	bad := isBadReply(a.err)
@@ -634,7 +734,8 @@ func (s *llmScheduler) stats() llmQueueStats {
 	defer s.mu.Unlock()
 	st := llmQueueStats{Queue: map[string]int{}, Running: s.running, Budget: -1, Provider: s.lastUsed, Providers: len(s.providers)}
 	for _, p := range s.providers {
-		h := model.TGLLMProviderStatus{Name: p.name, Reads: p.reads, Fails: p.fails, Bad: p.bad, HedgeWins: p.hedgeWins, Sick: p.sick(s.now())}
+		h := model.TGLLMProviderStatus{Name: p.name, Reads: p.reads, Fails: p.fails, Bad: p.bad, HedgeWins: p.hedgeWins, Sick: p.sick(s.now()),
+			DayTokens: p.day.total(s.now()), DayLimit: p.dayLimit}
 		if p.reads > 0 {
 			h.AvgMS = p.msTotal / int64(p.reads)
 		}

@@ -91,7 +91,7 @@ func New(cfg Config) (*Service, error) {
 				continue
 			}
 			name := hostOf(e.BaseURL) + " " + e.Env
-			svc.h.sched.addProvider(name, r, llmLimits{TPM: e.TPM, RPM: e.RPM})
+			svc.h.sched.addProvider(name, r, llmLimits{TPM: e.TPM, RPM: e.RPM, TPD: e.TPD})
 			log.Printf("[tgsignal] 🧠 LLM %s: %s at %s (%d tokens/min)", e.Env, e.Model, e.BaseURL, e.TPM)
 		}
 	}

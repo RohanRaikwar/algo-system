@@ -81,6 +81,10 @@ type TGLLMProviderStatus struct {
 	AvgMS     int64  `json:"avg_ms"`
 	HedgeWins int    `json:"hedge_wins,omitempty"`
 	Sick      bool   `json:"sick,omitempty"`
+	// DayTokens: tokens used in the last 24 h; DayLimit: the provider's
+	// tokens-per-day limit, 0 = unknown.
+	DayTokens int `json:"day_tokens,omitempty"`
+	DayLimit  int `json:"day_limit,omitempty"`
 }
 
 // TGMessageView is one message read, as the dashboard shows it.
