@@ -90,6 +90,7 @@ type DailyAnalyticsService struct {
 type ledgerReader interface {
 	Trades(from, to time.Time, strategy string) ([]pnlstore.Trade, error)
 	FirstExit() (time.Time, bool, error)
+	Entries() ([]pnlstore.Entry, error)
 }
 
 // NewDailyAnalyticsService creates a new service.

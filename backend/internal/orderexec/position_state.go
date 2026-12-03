@@ -93,9 +93,10 @@ func opposite(side model.PositionSide) model.PositionSide {
 
 // oppositeConflictLocked reports whether a BUY for sig must wait: an
 // opposite-side position (open, pending or in flight) exists for the same
-// strategy, or — when the BUY is real — any real one on the same
-// underlying (a real NIFTY CALL does not block a SENSEX PUT). Caller holds
-// oe.mu.
+// strategy, or — when the BUY is real — any real one of another SR
+// strategy on the same underlying (a real NIFTY CALL does not block a
+// SENSEX PUT). Telegram channels never block each other (crossGuarded).
+// Caller holds oe.mu.
 func (oe *OrderExecutor) oppositeConflictLocked(sig model.Signal, real bool) bool {
 	opp := string(opposite(sig.Side))
 	und := underlyingOfStrategy(sig.StrategyName)
@@ -104,13 +105,13 @@ func (oe *OrderExecutor) oppositeConflictLocked(sig model.Signal, real bool) boo
 			continue // paper legs are hedged baskets, not a directional side
 		}
 		if r.PositionSide == opp && (r.StrategyName == sig.StrategyName ||
-			(real && r.Real && underlyingOfStrategy(r.StrategyName) == und)) {
+			(real && r.Real && crossGuarded(sig.StrategyName, r.StrategyName) && underlyingOfStrategy(r.StrategyName) == und)) {
 			return true
 		}
 	}
 	for _, b := range oe.inflight {
 		if string(b.side) == opp && (b.strategy == sig.StrategyName ||
-			(real && b.real && underlyingOfStrategy(b.strategy) == und)) {
+			(real && b.real && crossGuarded(sig.StrategyName, b.strategy) && underlyingOfStrategy(b.strategy) == und)) {
 			return true
 		}
 	}

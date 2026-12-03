@@ -2,6 +2,7 @@ package portfolio
 
 import (
 	"encoding/json"
+	"strings"
 	"sync"
 	"time"
 )
@@ -98,6 +99,38 @@ func NewPnLTracker() *PnLTracker {
 	}
 }
 
+// Cost basis is kept per strategy and instrument ("strategy|exchange:token"):
+// Telegram channels and SR strategies trading the same index each book
+// their own entry price. Older snapshots keyed "exchange:token" are read
+// only to close a position opened before the change.
+
+// closes reports whether trade reduces a position: a SELL of a long, a
+// BUY covering a short.
+func closes(t Trade) bool { return (t.Action == "BUY") == t.Short }
+
+// keyFor is the cost-basis key of strategy's instrument. A closing trade
+// with nothing open under it falls back to the old shared key when that
+// still holds a position.
+func (p *PnLTracker) keyFor(strategy, exchange, token string, closing bool) string {
+	legacy := exchange + ":" + token
+	if strategy == "" {
+		return legacy
+	}
+	key := strategy + "|" + legacy
+	if closing && p.costBasis[key].Qty == 0 && p.costBasis[legacy].Qty != 0 {
+		return legacy
+	}
+	return key
+}
+
+// priceKey is the "exchange:token" part of a cost-basis key.
+func priceKey(key string) string {
+	if i := strings.LastIndexByte(key, '|'); i >= 0 {
+		return key[i+1:]
+	}
+	return key
+}
+
 // RecordTrade records a trade and updates realized P&L and daily stats.
 func (p *PnLTracker) RecordTrade(trade Trade) int64 {
 	p.mu.Lock()
@@ -106,7 +139,7 @@ func (p *PnLTracker) RecordTrade(trade Trade) int64 {
 	p.trades = trimTrades(append(p.trades, trade))
 	p.totalTrades++
 	p.dailyTradeCount++
-	key := trade.Exchange + ":" + trade.Token
+	key := p.keyFor(trade.StrategyName, trade.Exchange, trade.Token, closes(trade))
 	entry := p.costBasis[key]
 
 	var realizedPnL int64
@@ -233,7 +266,7 @@ func (p *PnLTracker) CorrectLastFill(strategyName, exchange, token, action strin
 		return 0, true
 	}
 
-	key := exchange + ":" + token
+	key := p.keyFor(strategyName, exchange, token, false)
 	var realizedDelta int64
 	if action == "BUY" {
 		if entry := p.costBasis[key]; entry.Qty > 0 {
@@ -277,7 +310,7 @@ func (p *PnLTracker) GetUnrealizedPnL(currentPrices map[string]int64) int64 {
 		if entry.Qty == 0 {
 			continue
 		}
-		if price, ok := currentPrices[key]; ok {
+		if price, ok := currentPrices[priceKey(key)]; ok {
 			unrealized += (price - entry.AvgPrice) * entry.Qty
 		}
 	}
@@ -347,7 +380,7 @@ func (p *PnLTracker) GetSummary(currentPrices map[string]int64) PnLSummary {
 			continue
 		}
 		openPositions++
-		if price, ok := currentPrices[key]; ok {
+		if price, ok := currentPrices[priceKey(key)]; ok {
 			unrealized += (price - entry.AvgPrice) * entry.Qty
 		}
 	}

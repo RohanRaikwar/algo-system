@@ -22,7 +22,9 @@ export function SignalRow({ signal, isNew, entryPrice, entryTime }: SignalRowPro
     const side = inferSide(signal);
     const marketState = normalizeMarketState(signal.market_state, signal.reason);
 
-    const pnl = signalPnL(signal, entryPrice);
+    // A BUY the executor never bought (or the EXIT closing it) is no trade.
+    const notFilled = signal.filled === false;
+    const pnl = notFilled ? null : signalPnL(signal, entryPrice);
     const mode = orderMode(signal);
 
     return (
@@ -37,6 +39,11 @@ export function SignalRow({ signal, isNew, entryPrice, entryTime }: SignalRowPro
                 <Badge tone={actionBadgeTone(signal.action)}>
                     {signal.action}
                 </Badge>
+                {notFilled && (
+                    <Badge tone="warn" className="mt-[3px] block w-fit" title="The executor did not buy this entry (refused or never filled): no trade, no P&L">
+                        Not filled
+                    </Badge>
+                )}
             </TableCell>
             <TableCell>
                 <Badge tone={sideBadgeTone(side)}>

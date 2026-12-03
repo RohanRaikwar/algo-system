@@ -73,3 +73,11 @@ func underlyingOfStrategy(name string) string {
 	}
 	return underlying.Primary().Key
 }
+
+// isTelegramStrategy reports a Telegram channel strategy (TG_*).
+func isTelegramStrategy(name string) bool { return strings.HasPrefix(name, "TG_") }
+
+// crossGuarded reports whether the real opposite-side guard applies
+// between two different strategies: SR only. A Telegram channel holds one
+// trade at a time, and channels never block each other, on any index.
+func crossGuarded(a, b string) bool { return !isTelegramStrategy(a) && !isTelegramStrategy(b) }

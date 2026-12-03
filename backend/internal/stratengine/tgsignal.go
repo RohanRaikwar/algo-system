@@ -775,8 +775,10 @@ func (r *tgContracts) get(key string) (tgContractRef, bool) {
 // without a fill (cancelled, expired, rejected, or a paper price above the
 // cap), so the strategy does not think it holds the trade.
 func (svc *Service) tgEntryDropped(sig model.Signal, reason string) {
-	if tg := svc.tgByName(sig.StrategyName); tg != nil {
-		tg.CancelEntry(sig.Side, reason)
+	// Telegram and SR strategies forget the trade: the executor refused
+	// or dropped the BUY, so nothing is held.
+	if c := svc.entryCancellerFor(sig.StrategyName); c != nil {
+		c.CancelEntry(sig.Side, reason)
 	}
 	// The BUY was journaled and shown: close it there too, or the
 	// dashboard keeps an open row nothing holds. Not on this (order)

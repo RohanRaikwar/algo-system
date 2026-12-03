@@ -199,6 +199,9 @@ type OrderExecutor struct {
 	positionInst map[string]fnoInstrument
 	entryOrders  map[string]OrderRecord // position key → entry order details (value type; mutations write the whole record back under mu)
 	inflight     map[string]inflightBuy // BUYs between the position gate and a stored entry
+	// blockedAlerted: position key → the entry order a BUY was last
+	// refused for ("already open"), so a stuck position alerts once.
+	blockedAlerted map[string]string
 
 	live      bool // true = real orders, false = dry-run log
 	sessionOK bool
@@ -618,6 +621,42 @@ func (oe *OrderExecutor) reportMetrics() {
 	oe.prom.OrderRLCount.Set(float64(oe.rl.Count()))
 }
 
+// refuseEntry tells the strategy a BUY was refused before anything was
+// bought, so it forgets the trade instead of following a position that
+// does not exist (its exit would then book nothing).
+func (oe *OrderExecutor) refuseEntry(sig model.Signal, why string) {
+	oe.notifyEntryDropped(sig, "entry refused: "+why)
+}
+
+// alertBlocked raises one alert per stuck entry when a BUY is refused
+// because the executor already holds (or is entering) its position.
+func (oe *OrderExecutor) alertBlocked(posKey string, entry OrderRecord, hasEntry bool, sig model.Signal) {
+	id := "inst"
+	if hasEntry {
+		// Paper ids are millisecond stamps; the entry time tells two apart.
+		id = entry.OrderID + "@" + entry.Timestamp.Format(time.RFC3339Nano)
+	}
+	oe.mu.Lock()
+	if oe.blockedAlerted == nil {
+		oe.blockedAlerted = make(map[string]string)
+	}
+	seen := oe.blockedAlerted[posKey] == id
+	oe.blockedAlerted[posKey] = id
+	oe.mu.Unlock()
+	if seen {
+		return
+	}
+	held := "an entry instrument with no entry"
+	if hasEntry {
+		held = fmt.Sprintf("%s order %s since %s", entry.Symbol, entry.OrderID, entry.Timestamp.Format("02 Jan 15:04"))
+		if entry.Pending {
+			held += " (pending)"
+		}
+	}
+	oe.alertf("BUY %s %s refused: executor already holds %s — %s. If that position is stale, exit it from the dashboard",
+		sig.StrategyName, sig.Side, posKey, held)
+}
+
 func (oe *OrderExecutor) positionKey(sig model.Signal) string {
 	if sig.Leg != "" {
 		return sig.StrategyName + "|" + string(sig.Side) + "|" + sig.Leg
@@ -808,6 +847,9 @@ func (oe *OrderExecutor) ExecuteSignal(sig model.Signal) {
 	fnoToken, fnoSymbol, err := oe.resolveInstrument(sig, direction)
 	if err != nil {
 		log.Printf("%s %v", prefix, err)
+		if !isExit {
+			oe.refuseEntry(sig, fmt.Sprintf("no contract: %v", err))
+		}
 		return
 	}
 
@@ -827,10 +869,16 @@ func (oe *OrderExecutor) ExecuteSignal(sig model.Signal) {
 		case hasEntry || instLocked:
 			oe.mu.Unlock()
 			log.Printf("%s 🚫 BLOCKED: %s BUY while %s is already open or pending", prefix, sig.Side, posKey)
+			// The strategy is not told: the executor holds a position for
+			// this key, and the strategy's exit is what closes it. A
+			// strategy that sends a BUY believes it is flat, so the two
+			// disagree; say so once per stuck entry.
+			oe.alertBlocked(posKey, entry, hasEntry, sig)
 			return
 		case oe.oppositeConflictLocked(sig, sendReal):
 			oe.mu.Unlock()
 			log.Printf("%s 🚫 BLOCKED: %s BUY for %s while an opposite-side position is active — wait for its exit", prefix, sig.Side, sig.StrategyName)
+			oe.refuseEntry(sig, "opposite-side position open")
 			return
 		}
 		oe.inflight[posKey] = inflightBuy{strategy: sig.StrategyName, side: sig.Side, real: sendReal}
@@ -849,6 +897,7 @@ func (oe *OrderExecutor) ExecuteSignal(sig model.Signal) {
 		if err := oe.rl.Allow(); err != nil {
 			log.Printf("%s 🚫 RATE LIMITED: %s %s %s — too many orders in window (count=%d)",
 				prefix, direction, sig.StrategyName, fnoSymbol, oe.rl.Count())
+			oe.refuseEntry(sig, "rate limited")
 			return
 		}
 		// Allow (not CurrentState) so an open breaker moves to half-open
@@ -856,11 +905,13 @@ func (oe *OrderExecutor) ExecuteSignal(sig model.Signal) {
 		if !oe.cb.Allow() {
 			log.Printf("%s 🔌 CIRCUIT OPEN: %s %s %s — broker unreachable, skipping order (failures=%d)",
 				prefix, direction, sig.StrategyName, fnoSymbol, oe.cb.Failures())
+			oe.refuseEntry(sig, "broker circuit open")
 			return
 		}
 		if pnl, blocked := oe.dayLossBlocked(sig.StrategyName); blocked {
 			oe.alertf("DAY LOSS LIMIT: %s daily P&L %d paise (strategy limit -%d, account limit -%d) — real BUY %s refused, exits still allowed",
 				sig.StrategyName, pnl, oe.cfg.MaxDayLossPaise, oe.cfg.MaxDayLossTotalPaise, fnoSymbol)
+			oe.refuseEntry(sig, "day loss limit")
 			return
 		}
 	}
@@ -881,6 +932,7 @@ func (oe *OrderExecutor) ExecuteSignal(sig model.Signal) {
 		q, err := oe.realEntryQty(fnoSymbol)
 		if err != nil {
 			oe.alertf("real BUY %s %s refused: %v", sig.StrategyName, fnoSymbol, err)
+			oe.refuseEntry(sig, err.Error())
 			return
 		}
 		qty = q
