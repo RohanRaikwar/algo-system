@@ -16,7 +16,7 @@ func TestMarkSignalFills(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t0 := time.Now().Add(-3 * time.Hour).UTC().Truncate(time.Second)
+	t0 := time.Date(2026, 12, 1, 10, 0, 0, 0, mustLoadIST()).UTC() // mid-session: never before the ledger's first day
 	at := func(m int) time.Time { return t0.Add(time.Duration(m) * time.Minute) }
 	ts := func(m int) string { return at(m).Format(time.RFC3339Nano) }
 	if err := s.AddTrade(pnlstore.Trade{Strategy: "TG_A", Token: "822401", Qty: 20, EntryPrice: 3815, ExitPrice: 3200,

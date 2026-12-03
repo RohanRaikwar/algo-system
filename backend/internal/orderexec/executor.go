@@ -248,7 +248,10 @@ type FillReport struct {
 }
 
 // SetFillListener registers fn to be called for every fill, real or paper.
-// fn runs on the order goroutine and must not block.
+// fn runs on the order goroutine, often while ExecuteSignal holds the
+// position's key lock: it must not block, and must not call an executor
+// method that takes that lock (LowerStopAfterFill, MoveStop, SetTarget…)
+// except from a new goroutine. Doing so hangs the strategy's order worker.
 func (oe *OrderExecutor) SetFillListener(fn func(FillReport)) {
 	oe.mu.Lock()
 	oe.onFill = fn

@@ -839,8 +839,11 @@ func (svc *Service) tgFilled(f orderexec.FillReport) {
 	}
 	if p.StopLowered && svc.orderExecutor != nil {
 		// Filled below the call's entry: the exchange stop follows the
-		// strategy's lower stop, once.
-		svc.orderExecutor.LowerStopAfterFill(strategy.Signal{StrategyName: f.Signal.StrategyName, Side: p.Arm.Call.Side()}, p.SL)
+		// strategy's lower stop, once. Off this goroutine: fill reports run
+		// under the executor's position lock, which LowerStopAfterFill
+		// takes too (calling it here hung the channel's order worker).
+		sig, sl := strategy.Signal{StrategyName: f.Signal.StrategyName, Side: p.Arm.Call.Side()}, p.SL
+		go svc.orderExecutor.LowerStopAfterFill(sig, sl)
 	}
 	if p.LateApplied || p.Rebased {
 		// The fill moved the levels: keep them across a restart.
