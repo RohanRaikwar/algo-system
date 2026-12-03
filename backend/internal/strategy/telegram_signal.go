@@ -85,6 +85,10 @@ type TelegramSignalConfig struct {
 	// DefaultTargetLots is the size of a trade whose call gave no target
 	// (default targets), paper like Lots; 0 = Lots.
 	DefaultTargetLots int64
+	// LotsByIndex is the trade size per underlying (STRAT_TG_LOTS_BY_INDEX,
+	// default NIFTY=1). It wins over Lots and DefaultTargetLots. A trade of
+	// one lot cannot be split, so it sells whole at the first target.
+	LotsByIndex map[string]int64
 }
 
 // TGArm is a call waiting for its trigger, with its contract resolved.
@@ -1002,6 +1006,9 @@ func (s *TelegramSignal) enter(a TGArm, price int64, now time.Time) *Signal {
 // lotsFor is the trade size of call c: DefaultTargetLots when the caller
 // gave no target, else Lots.
 func (s *TelegramSignal) lotsFor(c model.TGSignal) int64 {
+	if n := s.cfg.LotsByIndex[strings.ToUpper(c.Underlying)]; n > 0 {
+		return n
+	}
 	if c.TargetsDefault && s.cfg.DefaultTargetLots > 0 {
 		return s.cfg.DefaultTargetLots
 	}
@@ -1152,7 +1159,7 @@ func (s *TelegramSignal) rebaseLevels(a *TGArm, price int64) {
 // still to be sold there. Needs a later target for the rest.
 func (s *TelegramSignal) partialDue(p *TGPosition, price int64) bool {
 	n := s.cfg.T1ExitLots
-	return s.cfg.CallTargets && !s.cfg.ExitAllAtT1 && !p.T1Done && n > 0 && p.LotsLeft > n && len(p.Targets) > 1 && price >= s.sellAt(p, p.Targets[0])
+	return s.cfg.CallTargets && !s.exitAllAtT1(p) && !p.T1Done && n > 0 && p.LotsLeft > n && len(p.Targets) > 1 && price >= s.sellAt(p, p.Targets[0])
 }
 
 // partialExit sells T1ExitLots at the first target and keeps the rest
@@ -1181,10 +1188,16 @@ func (s *TelegramSignal) orderTarget(p *TGPosition) int64 {
 	if p.TargetHeld {
 		return 0
 	}
-	if s.cfg.CallTargets && !s.cfg.ExitAllAtT1 && len(p.Targets) > 1 {
+	if s.cfg.CallTargets && !s.exitAllAtT1(p) && len(p.Targets) > 1 {
 		return s.sellAt(p, p.Targets[len(p.Targets)-1])
 	}
 	return s.sellAt(p, p.Target)
+}
+
+// exitAllAtT1: p sells whole at its first target (ExitAllAtT1, or a
+// one-lot trade, which cannot be split).
+func (s *TelegramSignal) exitAllAtT1(p *TGPosition) bool {
+	return s.cfg.ExitAllAtT1 || p.Lots == 1
 }
 
 // sellAt is the price p sells at for target: TargetEarlyPaise below it,

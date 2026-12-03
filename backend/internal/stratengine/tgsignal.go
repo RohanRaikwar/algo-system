@@ -468,6 +468,7 @@ func (svc *Service) tgStrategyConfig(cfg Config) strategy.TelegramSignalConfig {
 		TargetEarlyPaise:  max(cfg.TGTargetEarlyPaise, 0),
 		TargetHold:        cfg.TGTargetHold,
 		DefaultTargetLots: max(cfg.TGDefaultTargetLots, 0),
+		LotsByIndex:       cfg.TGLotsByIndex,
 	}
 }
 

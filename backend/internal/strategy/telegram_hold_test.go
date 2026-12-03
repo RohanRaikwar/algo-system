@@ -69,8 +69,8 @@ func TestTGLLMTargetsEndHold(t *testing.T) {
 	if _, res, err := s.FollowUp(f); err != nil || res != TGTargetsSet {
 		t.Fatalf("set_targets: %s %v", res, err)
 	}
-	if _, target := s.ExitLevels(); target != 20200 { // a real position rides to the last
-		t.Fatalf("exchange target %d, want 20200", target)
+	if _, target := s.ExitLevels(); target != 19200 { // one lot: sold whole at T1
+		t.Fatalf("exchange target %d, want 19200", target)
 	}
 	// The old default level is passed: no exit. The new T1 exits the lot.
 	if sig := s.OnTick(tgTick("45001", 18300, time.Minute+time.Second)); sig != nil {
