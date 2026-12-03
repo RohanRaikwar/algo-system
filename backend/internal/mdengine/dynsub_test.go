@@ -61,3 +61,19 @@ func TestParseSubscribeCommand_BFO(t *testing.T) {
 		t.Fatalf("got %+v ok=%v", sub, ok)
 	}
 }
+
+// A subscribe command that arrives while no session drains the channel
+// (feed down, login retry) and finds it full is still subscribed when the
+// next session starts.
+func TestSubscribeCommandKeptWhenChannelFull(t *testing.T) {
+	s := &Service{dynamicSubCh: make(chan dynSub), leases: newOptionLeases(0)} // unbuffered, nobody reading
+	s.applySubscribeCommand(dynSub{Mode: 3, Tokens: []smartconnect.TokenListEntry{{ExchangeType: 2, Tokens: []string{"40712"}}}})
+	extra := s.sessionExtraSubs()
+	if len(extra[3]) != 1 || extra[3][0].Tokens[0] != "40712" {
+		t.Fatalf("dropped command not remembered: %+v", extra)
+	}
+	s.applySubscribeCommand(dynSub{Mode: 3, Unsub: true, Tokens: []smartconnect.TokenListEntry{{ExchangeType: 2, Tokens: []string{"40712"}}}})
+	if extra := s.sessionExtraSubs(); len(extra[3]) != 0 {
+		t.Fatalf("unsubscribed token still remembered: %+v", extra)
+	}
+}

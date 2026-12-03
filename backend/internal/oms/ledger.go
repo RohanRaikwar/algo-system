@@ -176,6 +176,15 @@ func (l *Ledger) Apply(ev Event) error {
 		if ev.BrokerOrderID == "" || ev.BrokerOrderID == o.BrokerOrderID {
 			return nil
 		}
+	} else if staleAck(o.State, ev.State) {
+		// The placement ack (OPEN/UNKNOWN) came after the order-status
+		// push already moved the order on (a fast fill): keep the later
+		// state, record only the broker id if it was missing.
+		if o.BrokerOrderID == "" && ev.BrokerOrderID != "" {
+			o.BrokerOrderID = ev.BrokerOrderID
+			l.byBroker[ev.BrokerOrderID] = o.ClientOrderID
+		}
+		return nil
 	} else if !CanTransition(o.State, ev.State) {
 		return fmt.Errorf("%w: %s %s → %s", ErrIllegalTransition, o.ClientOrderID, o.State, ev.State)
 	}
@@ -184,6 +193,19 @@ func (l *Ledger) Apply(ev Event) error {
 	}
 	l.fold(ev)
 	return nil
+}
+
+// staleAck reports a placement result (OPEN or UNKNOWN) arriving after
+// the order already moved past it.
+func staleAck(from, to State) bool {
+	if to != StateOpen && to != StateUnknown {
+		return false
+	}
+	switch from {
+	case StatePartial, StateFilled, StateRejected, StateCancelled:
+		return true
+	}
+	return false // ABSENT then an ack contradicts the evidence: an error
 }
 
 // Order returns the current view of an order by client order id.

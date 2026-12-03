@@ -193,14 +193,41 @@ type OrderExecutor struct {
 	mu  sync.RWMutex
 	ltp map[string]int64 // token → latest price (paise)
 	// watch: real positions whose exchange stop switches to a target
-	// LIMIT near the target (token → watch), guarded by mu. See levels.go.
-	watch        map[string]*levelWatch
+	// LIMIT near the target (position key → watch), guarded by mu. See
+	// levels.go.
+	watch        map[string]*levelWatch // by position key
 	positionInst map[string]fnoInstrument
 	entryOrders  map[string]OrderRecord // position key → entry order details (value type; mutations write the whole record back under mu)
 	inflight     map[string]inflightBuy // BUYs between the position gate and a stored entry
 
 	live      bool // true = real orders, false = dry-run log
 	sessionOK bool
+
+	// stopCh closes on Shutdown: background retries and order follows
+	// end, so no order is sent after the final snapshot is written.
+	stopCh   chan struct{}
+	stopOnce sync.Once
+}
+
+// Shutdown stops the executor's background work (exit retries, order
+// follows) before the process exits. Orders already at the broker stay
+// there; the next process restores and reconciles them.
+func (oe *OrderExecutor) Shutdown() {
+	oe.stopOnce.Do(func() {
+		if oe.stopCh != nil {
+			close(oe.stopCh)
+		}
+	})
+}
+
+// stopping reports whether Shutdown was called.
+func (oe *OrderExecutor) stopping() bool {
+	select {
+	case <-oe.stopCh:
+		return true
+	default:
+		return false
+	}
 }
 
 // FillReport is a completed fill: broker-confirmed for a real order,
@@ -267,12 +294,12 @@ type OrderRecord struct {
 	// (Telegram trades; 0 = the configured stop distance, no target).
 	// TargetMode: the stop order was changed into a LIMIT SELL at the
 	// target because the price came near it (levels.go).
-	StopPaise   int64  `json:",omitempty"`
-	TargetPaise int64  `json:",omitempty"`
-	TargetMode  bool   `json:",omitempty"`
+	StopPaise   int64 `json:",omitempty"`
+	TargetPaise int64 `json:",omitempty"`
+	TargetMode  bool  `json:",omitempty"`
 	// StopLowered: the stop was moved down once after an entry filled
 	// below the call's entry (LowerStopAfterFill); never again.
-	StopLowered bool `json:",omitempty"`
+	StopLowered bool   `json:",omitempty"`
 	Leg         string `json:",omitempty"` // multi-leg id (paper legs only); "" for single-leg positions
 	Short       bool   `json:",omitempty"` // leg was sold to open
 }
@@ -324,6 +351,7 @@ func NewOrderExecutor(cfg Config) *OrderExecutor {
 		cfg:            cfg,
 		ltp:            make(map[string]int64),
 		watch:          make(map[string]*levelWatch),
+		stopCh:         make(chan struct{}),
 		inflight:       make(map[string]inflightBuy),
 		positionInst:   make(map[string]fnoInstrument),
 		entryOrders:    make(map[string]OrderRecord),
@@ -415,14 +443,23 @@ func NewOrderExecutor(cfg Config) *OrderExecutor {
 func (oe *OrderExecutor) UpdateLTP(tick model.Tick) {
 	oe.mu.Lock()
 	oe.ltp[tick.Token] = tick.Price
-	w := oe.watch[tick.Token]
-	var toTarget, ok bool
-	if w != nil {
-		toTarget, ok = w.due(tick.Price, time.Now())
+	// Few real positions: a scan is cheaper than a second index.
+	type switchTo struct {
+		posKey   string
+		toTarget bool
+	}
+	var due []switchTo
+	for _, w := range oe.watch {
+		if w.token != tick.Token {
+			continue
+		}
+		if toTarget, ok := w.due(tick.Price, time.Now()); ok {
+			due = append(due, switchTo{w.posKey, toTarget})
+		}
 	}
 	oe.mu.Unlock()
-	if ok {
-		go oe.switchTarget(w.posKey, toTarget)
+	for _, d := range due {
+		go oe.switchTarget(d.posKey, d.toTarget)
 	}
 }
 
@@ -1325,9 +1362,20 @@ func (oe *OrderExecutor) settleUnknown(sig model.Signal, posKey, direction, fnoT
 	match := matchByTags(key, retryTag(key))
 
 	if direction == "BUY" {
+		// A resting entry keeps its resting state: once its order shows
+		// in the book it gets its id, its window expiry and an exit's
+		// cancel, like one whose placement was acknowledged.
+		prev, _ := oe.entry(posKey)
+		if prev.Resting {
+			match = oe.adoptUnknownResting(posKey, match)
+		}
 		// Provisional real entry: blocks a second BUY, defers exits, and
 		// lets the background settle adopt it with GTT protection.
 		oe.storeEntry(sig, OrderRecord{
+			Resting:       prev.Resting,
+			Variety:       prev.Variety,
+			RestUntil:     prev.RestUntil,
+			ExitRequested: prev.ExitRequested,
 			ClientOrderID: key,
 			Symbol:        fnoSymbol,
 			Token:         fnoToken,

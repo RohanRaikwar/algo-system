@@ -52,9 +52,12 @@ type Service struct {
 	tgPaused     map[int64]bool // chats paused on the dashboard: no new calls
 	// tgMu guards tgStrategies, tgChats and tgPaused: dashboard channel
 	// edits (tgChannelsLoop) change them while calls are routed.
-	tgMu        sync.RWMutex
-	tgRecv      tgReceipts  // call key → tgsignal receipt time (latency timeline)
-	tgContracts tgContracts // call key → armed option contract (live price on the dashboard)
+	tgMu sync.RWMutex
+	// tgArmsSaveMu orders saves of the waiting Telegram calls, so an
+	// older list never overwrites a newer one.
+	tgArmsSaveMu sync.Mutex
+	tgRecv       tgReceipts  // call key → tgsignal receipt time (latency timeline)
+	tgContracts  tgContracts // call key → armed option contract (live price on the dashboard)
 
 	redisReader   *redisstore.Reader
 	redisWriter   *redisstore.Writer

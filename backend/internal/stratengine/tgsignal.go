@@ -69,6 +69,8 @@ func (svc *Service) tgSignalLoop(ctx context.Context) {
 		}
 		if res == strategy.TGSLRaised {
 			svc.saveTGPosition(ctx, tg.Name())
+		} else {
+			svc.saveTGArms(ctx, tg.Name())
 		}
 	})
 }
@@ -391,6 +393,9 @@ func (svc *Service) tgOutcome(callKey, event, detail string, now time.Time) mode
 func (svc *Service) publishTGOutcomeAsync(name, callKey, event, detail string) {
 	go func() {
 		ctx := context.Background()
+		// Waiting calls (armed, Active, dropped, entered) must survive a
+		// restart too.
+		svc.saveTGArms(ctx, name)
 		// A raised stop (ladder or follow-up) must survive a restart and
 		// show on the dashboard.
 		if event == strategy.TGSLRaised || event == strategy.TGTargetsSet || event == strategy.TGRebased || event == strategy.TGLateFill || event == strategy.TGTargetHoldEnd {
@@ -587,6 +592,71 @@ func (svc *Service) saveTGPosition(ctx context.Context, name string) {
 	}
 }
 
+// saveTGArms stores the named Telegram strategy's calls still waiting to
+// enter, or clears them, so a restart keeps a call waiting for Active.
+func (svc *Service) saveTGArms(ctx context.Context, name string) {
+	tg := svc.tgByName(name)
+	if tg == nil || svc.redisWriter == nil {
+		return
+	}
+	svc.tgArmsSaveMu.Lock()
+	defer svc.tgArmsSaveMu.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	client := svc.redisWriter.Client()
+	key := model.TGArmsKeyFor(name)
+	arms := tg.Arms()
+	var err error
+	if len(arms) == 0 {
+		err = client.Del(ctx, key).Err()
+	} else {
+		var b []byte
+		if b, err = json.Marshal(arms); err == nil {
+			err = client.Set(ctx, key, b, 12*time.Hour).Err()
+		}
+	}
+	if err != nil {
+		log.Printf("[stratengine] tgsignal save waiting calls of %s: %v", name, err)
+	}
+}
+
+// restoreTGArmsOf reinstates the strategy's saved waiting calls (those
+// still inside their arm window) and subscribes their contracts again.
+func (svc *Service) restoreTGArmsOf(ctx context.Context, tg *strategy.TelegramSignal, now time.Time) {
+	if svc.redisWriter == nil {
+		return
+	}
+	rctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	raw, err := svc.redisWriter.Client().Get(rctx, model.TGArmsKeyFor(tg.Name())).Result()
+	cancel()
+	if err != nil {
+		return
+	}
+	var arms []strategy.TGArm
+	if err := json.Unmarshal([]byte(raw), &arms); err != nil {
+		log.Printf("[stratengine] tgsignal bad saved waiting calls: %v", err)
+		return
+	}
+	svc.applyRestoredTGArms(ctx, tg, arms, now)
+}
+
+func (svc *Service) applyRestoredTGArms(ctx context.Context, tg *strategy.TelegramSignal, arms []strategy.TGArm, now time.Time) {
+	kept := tg.RestoreArms(arms, now)
+	for _, a := range kept {
+		svc.tgContracts.put(a.Call.Key(), tgContractRef{Exchange: a.FNOExchange, Token: a.FNOToken}, now)
+		if svc.subscribeHook != nil {
+			svc.subscribeHook([]string{a.FNOToken})
+		} else if svc.redisWriter != nil {
+			svc.publishSubscriptionMode(ctx, tgExchType(a.FNOExchange), svc.fnoSubscribeMode(), a.FNOToken)
+		}
+		log.Printf("[stratengine] %s restored waiting call %s %s (armed %s, active=%v)",
+			tg.Name(), a.Call.Key(), a.FNOSymbol, a.ArmedAt.Format("15:04:05"), a.Active)
+	}
+	if len(kept) != len(arms) {
+		svc.saveTGArms(ctx, tg.Name())
+	}
+}
+
 // restoreTGPosition reinstates each Telegram strategy's saved trade when
 // the executor still holds it, so its stop keeps working after a restart.
 func (svc *Service) restoreTGPosition(ctx context.Context) {
@@ -604,6 +674,7 @@ func (svc *Service) restoreTGPositionOf(ctx context.Context, tg *strategy.Telegr
 	defer cancel()
 	raw, err := svc.redisWriter.Client().Get(ctx, model.TGPositionKeyFor(name)).Result()
 	if err != nil {
+		svc.restoreTGArmsOf(ctx, tg, time.Now()) // no trade: calls may be waiting
 		return
 	}
 	var p strategy.TGPosition
@@ -615,6 +686,7 @@ func (svc *Service) restoreTGPositionOf(ctx context.Context, tg *strategy.Telegr
 	if !ok || svc.unqualifyToken(rec.Token) != p.Arm.FNOToken {
 		log.Printf("[stratengine] %s saved position %s no longer held — dropped", name, p.Arm.FNOSymbol)
 		svc.saveTGPosition(ctx, name)
+		svc.restoreTGArmsOf(ctx, tg, time.Now())
 		return
 	}
 	tg.Restore(p)

@@ -195,3 +195,25 @@ func (m *memStore) Events(since time.Time) ([]Event, error) {
 	}
 	return out, nil
 }
+
+// The order-status push can fill an order before the placement ack is
+// journaled: the late OPEN is not an error and does not undo FILLED, and
+// the broker id it carries is kept.
+func TestLedger_AckAfterPushFillIsNoop(t *testing.T) {
+	l := newTestLedger(t, &memStore{})
+	_ = l.Submit(Event{ClientOrderID: "x"})
+	if err := l.Apply(Event{ClientOrderID: "x", State: StateFilled, FilledQty: 75}); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Apply(Event{ClientOrderID: "x", BrokerOrderID: "B1", State: StateOpen}); err != nil {
+		t.Fatalf("late ack: %v", err)
+	}
+	if o, _ := l.Order("x"); o.State != StateFilled || o.BrokerOrderID != "B1" {
+		t.Fatalf("order %+v", o)
+	}
+	_ = l.Submit(Event{ClientOrderID: "y"})
+	_ = l.Apply(Event{ClientOrderID: "y", State: StateAbsent})
+	if err := l.Apply(Event{ClientOrderID: "y", State: StateOpen}); !errors.Is(err, ErrIllegalTransition) {
+		t.Fatalf("ack after ABSENT: %v, want ErrIllegalTransition", err)
+	}
+}

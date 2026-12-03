@@ -134,6 +134,10 @@ const (
 	// so a stratengine restart keeps the call's stop. Key only. A channel
 	// strategy (TG_VIKASH, …) uses TGPositionKeyFor.
 	TGPositionKey = "tgsignal:position"
+	// TGArmsKey holds TELEGRAM_SIGNAL's calls still waiting to enter
+	// ([]strategy.TGArm), so a restart keeps a call waiting for Active.
+	// A channel strategy uses TGArmsKeyFor.
+	TGArmsKey = "tgsignal:arms"
 	// TGChannelsKey holds the followed Telegram channels ([]TGChannel,
 	// JSON), edited from the dashboard; TGChannelsChannel announces a
 	// change (gateway → tgsignal, stratengine), payload the same list.
@@ -169,6 +173,14 @@ const (
 // TGPositionKeyFor is the saved-trade key of a Telegram strategy:
 // TGPositionKey for TELEGRAM_SIGNAL, "tgsignal:position:<NAME>" for a
 // channel strategy.
+// TGArmsKeyFor is the saved waiting-calls key of a Telegram strategy.
+func TGArmsKeyFor(name string) string {
+	if name == "" || name == "TELEGRAM_SIGNAL" {
+		return TGArmsKey
+	}
+	return TGArmsKey + ":" + name
+}
+
 func TGPositionKeyFor(name string) string {
 	if name == "" || name == "TELEGRAM_SIGNAL" {
 		return TGPositionKey

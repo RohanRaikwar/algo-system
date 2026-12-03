@@ -31,6 +31,7 @@ var switchMinGap = 2 * time.Second
 // Fields are guarded by oe.mu.
 type levelWatch struct {
 	posKey     string
+	token      string
 	target     int64
 	targetMode bool
 	busy       bool
@@ -56,11 +57,14 @@ func (w *levelWatch) due(price int64, now time.Time) (toTarget, ok bool) {
 }
 
 // stopLevels is the trigger and limit of a stop order for rec: the
-// strategy's stop when it is below the entry, else the configured
-// distance below the entry.
+// strategy's stop when it is below the entry or below the last price (a
+// stop trailed to breakeven or above it), else the configured distance
+// below the entry. Falling back for a trailed stop would lower the
+// exchange stop, which must never happen.
 func (oe *OrderExecutor) stopLevels(rec OrderRecord) (trigger, limit int64) {
 	tick := oe.tickPaise()
-	if rec.StopPaise > 0 && rec.StopPaise < rec.Price {
+	ltp := oe.GetLTP(rec.Token)
+	if rec.StopPaise > 0 && (rec.StopPaise < rec.Price || (ltp > 0 && rec.StopPaise < ltp)) {
 		trigger = ceilTick(rec.StopPaise, tick)
 		limit = floorTick(trigger-paperStopBand, tick)
 		if limit <= 0 {
@@ -106,15 +110,15 @@ func (oe *OrderExecutor) watchLevels(posKey string, rec OrderRecord) {
 	oe.mu.Lock()
 	defer oe.mu.Unlock()
 	if !rec.Real || rec.SLOrderID == "" || rec.TargetPaise <= 0 || rec.Token == "" {
-		if w := oe.watch[rec.Token]; w != nil && w.posKey == posKey {
-			delete(oe.watch, rec.Token)
-		}
+		delete(oe.watch, posKey)
 		return
 	}
-	w := oe.watch[rec.Token]
-	if w == nil || w.posKey != posKey {
-		w = &levelWatch{posKey: posKey}
-		oe.watch[rec.Token] = w
+	// Keyed by position: two positions on one contract each keep their
+	// own target switch.
+	w := oe.watch[posKey]
+	if w == nil || w.token != rec.Token {
+		w = &levelWatch{posKey: posKey, token: rec.Token}
+		oe.watch[posKey] = w
 	}
 	w.target, w.targetMode = rec.TargetPaise, rec.TargetMode
 }
@@ -123,11 +127,7 @@ func (oe *OrderExecutor) watchLevels(posKey string, rec OrderRecord) {
 func (oe *OrderExecutor) unwatchLevels(posKey string) {
 	oe.mu.Lock()
 	defer oe.mu.Unlock()
-	for tok, w := range oe.watch {
-		if w.posKey == posKey {
-			delete(oe.watch, tok)
-		}
-	}
+	delete(oe.watch, posKey)
 }
 
 // switchTarget changes posKey's resting order into the target LIMIT

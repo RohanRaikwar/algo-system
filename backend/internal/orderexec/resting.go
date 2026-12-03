@@ -3,6 +3,7 @@ package orderexec
 import (
 	"fmt"
 	"log"
+	"sync"
 	"time"
 
 	"trading-systemv1/internal/model"
@@ -229,4 +230,44 @@ func paperLevelFill(sig model.Signal, ltp, market int64) int64 {
 		return at
 	}
 	return market
+}
+
+// adoptUnknownResting wraps match for a resting entry whose placement
+// outcome was unknown: the first time its order shows in the book, the
+// entry records the order id, and the order is cancelled at once (an exit
+// came meanwhile, or the window ended) or at the end of its window.
+// Without this the order could rest past its window untracked.
+func (oe *OrderExecutor) adoptUnknownResting(posKey string, match func(map[string]any) (map[string]any, bool)) func(map[string]any) (map[string]any, bool) {
+	var once sync.Once
+	return func(book map[string]any) (map[string]any, bool) {
+		row, ok := match(book)
+		if !ok {
+			return row, ok
+		}
+		oid := toStr(row["orderid"])
+		if oid == "" || parseFillRow(row).terminal() {
+			return row, ok
+		}
+		once.Do(func() {
+			go func() {
+				kl := oe.keyLock(posKey)
+				kl.Lock()
+				defer kl.Unlock()
+				rec, found := oe.entry(posKey)
+				if !found || !rec.Pending || !rec.Resting || rec.OrderID != "" {
+					return
+				}
+				oe.updateEntry(posKey, func(r *OrderRecord) { r.OrderID = oid })
+				switch {
+				case rec.ExitRequested:
+					oe.cancelResting(posKey, "exit asked while the entry was unknown")
+				case !rec.RestUntil.IsZero() && !time.Now().Before(rec.RestUntil):
+					oe.cancelResting(posKey, "entry window ended")
+				default:
+					oe.expireRestingAt(posKey, oid, rec.RestUntil)
+				}
+			}()
+		})
+		return row, ok
+	}
 }

@@ -179,6 +179,7 @@ func (svc *Service) dispatchOrder(ctx context.Context, sig strategy.Signal) {
 		// dropped with an alert.
 		if sig.Action == strategy.ActionBuy {
 			svc.operatorAlert("order queue full for " + sig.StrategyName + " — entry dropped; executor may be stuck")
+			svc.cancelStrategyEntry(ctx, sig, "order queue full", time.Now())
 			return
 		}
 		svc.operatorAlert("order queue full for " + sig.StrategyName + " — exit waiting; executor may be stuck")
@@ -324,6 +325,9 @@ func (svc *Service) wireAlerts() {
 	}
 	svc.tfEngine.OnEntryDropped = func(sig strategy.Signal) {
 		svc.operatorAlert("DROPPED ENTRY " + sig.StrategyName + " " + string(sig.Side) + " — signal channel full; trade missed")
+		if c := svc.entryCancellerFor(sig.StrategyName); c != nil {
+			c.CancelEntry(sig.Side, "signal channel full")
+		}
 	}
 }
 

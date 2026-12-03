@@ -344,3 +344,65 @@ func TestTGMainStrategyWaitsForConfirmation(t *testing.T) {
 		t.Fatalf("confirmation %+v %v", sig, err)
 	}
 }
+
+// An entry the kill switch (or reconcile halt) blocks must not leave the
+// strategy holding a position: the channel would refuse every later call.
+func TestKillSwitchRefusalForgetsTGPosition(t *testing.T) {
+	now := time.Date(2026, 10, 27, 10, 0, 0, 0, markethours.IST)
+	svc, _ := tgService(&offlineFake{known: map[int64]bool{24500: true}})
+	svc.refusedPublishHook = func(string) {}
+	if _, err := svc.armTGSignal(context.Background(), tgCall(now), now); err != nil {
+		t.Fatalf("arm: %v", err)
+	}
+	tg := svc.tgByName(strategy.TelegramSignalName)
+	sig := tg.OnTick(model.Tick{Exchange: "NFO", Token: "CE24500", Price: 12050, EventTS: now.Add(time.Minute)})
+	if sig == nil || tg.Position() == nil {
+		t.Fatalf("entry %+v", sig)
+	}
+	svc.reconcileHalt.Store(true)
+	if svc.admitSignal(context.Background(), sig, now.Add(time.Minute)) {
+		t.Fatal("entry admitted under the kill switch")
+	}
+	if tg.Position() != nil {
+		t.Fatal("refused entry left a position in the strategy")
+	}
+}
+
+// A call waiting to enter survives a restart: saved as JSON, restored
+// into a fresh service, its contract subscribed again, and it still buys.
+// A call past its arm window is not restored.
+func TestRestoreTGArmsAfterRestart(t *testing.T) {
+	now := time.Date(2026, 10, 27, 10, 0, 0, 0, markethours.IST)
+	svc, _ := tgService(&offlineFake{known: map[int64]bool{24500: true}})
+	if _, err := svc.armTGSignal(context.Background(), tgCall(now), now); err != nil {
+		t.Fatalf("arm: %v", err)
+	}
+	b, err := json.Marshal(svc.tgByName(strategy.TelegramSignalName).Arms())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved []strategy.TGArm
+	if err := json.Unmarshal(b, &saved); err != nil {
+		t.Fatal(err)
+	}
+
+	svc2, subs := tgService(&offlineFake{known: map[int64]bool{24500: true}})
+	tg := svc2.tgByName(strategy.TelegramSignalName)
+	svc2.applyRestoredTGArms(context.Background(), tg, saved, now.Add(time.Minute))
+	if a := tg.Arms(); len(a) != 1 || a[0].FNOToken != "CE24500" {
+		t.Fatalf("restored arms %+v", a)
+	}
+	if len(*subs) != 1 || (*subs)[0] != "CE24500" {
+		t.Fatalf("subscribed %v", *subs)
+	}
+	if sig := tg.OnTick(model.Tick{Exchange: "NFO", Token: "CE24500", Price: 12050, EventTS: now.Add(2 * time.Minute)}); sig == nil || sig.Action != strategy.ActionBuy {
+		t.Fatalf("restored call did not enter: %+v", sig)
+	}
+
+	svc3, _ := tgService(&offlineFake{known: map[int64]bool{24500: true}})
+	tg3 := svc3.tgByName(strategy.TelegramSignalName)
+	svc3.applyRestoredTGArms(context.Background(), tg3, saved, now.Add(2*time.Hour))
+	if a := tg3.Arms(); len(a) != 0 {
+		t.Fatalf("expired call restored: %+v", a)
+	}
+}
