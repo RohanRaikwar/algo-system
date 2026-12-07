@@ -89,9 +89,6 @@ type Config struct {
 	// (TG_VISION_MODEL; off when empty). Base URL and key default to the
 	// main LLM's.
 	VisionBaseURL, VisionAPIKey, VisionModel string
-	// VisionChats seeds TGChannel.Vision with TG_CHAT_IDS (TG_VISION_CHATS,
-	// used only when Redis has no channel list).
-	VisionChats []int64
 	// VisionMaxPerDay caps vision-model reads per chat a day; local OCR
 	// reads first and is not capped (TG_VISION_MAX_PER_DAY, default 40).
 	VisionMaxPerDay int
@@ -122,12 +119,6 @@ func LoadConfig() Config {
 	for _, s := range strings.Split(config.GetEnv("TG_CHAT_IDS", ""), ",") {
 		if id, ok := normalizeChatID(s); ok {
 			ids = append(ids, id)
-		}
-	}
-	var visionChats []int64
-	for _, s := range strings.Split(config.GetEnv("TG_VISION_CHATS", ""), ",") {
-		if id, ok := normalizeChatID(s); ok {
-			visionChats = append(visionChats, id)
 		}
 	}
 	maxAge, err := time.ParseDuration(config.GetEnv("TG_MAX_AGE", "60s"))
@@ -179,7 +170,6 @@ func LoadConfig() Config {
 		VisionBaseURL:   config.GetEnv("TG_VISION_BASE_URL", config.GetEnv("TG_LLM_BASE_URL", "https://api.groq.com/openai/v1")),
 		VisionAPIKey:    config.GetEnv("TG_VISION_API_KEY", config.GetEnv("TG_LLM_API_KEY", "")),
 		VisionModel:     config.GetEnv("TG_VISION_MODEL", ""),
-		VisionChats:     visionChats,
 		VisionMaxPerDay: config.GetEnvInt("TG_VISION_MAX_PER_DAY", 40),
 		DefaultSLPct:    int64(config.GetEnvInt("TG_DEFAULT_SL_PCT", 0)),
 		PollInterval:    envDuration("TG_POLL_INTERVAL", time.Second),

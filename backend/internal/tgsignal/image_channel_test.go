@@ -2,8 +2,6 @@ package tgsignal
 
 import (
 	"context"
-	"errors"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -11,7 +9,7 @@ import (
 	"trading-systemv1/internal/model"
 )
 
-const visionChat = 42
+const imageChat = 42
 
 // fakeImages counts each tier's calls; ocrText and visionRes answer.
 type fakeImages struct {
@@ -38,14 +36,11 @@ func (f *fakeImages) tools(maxPerDay int) *imageTools {
 	}
 }
 
-func newImagePipeline(t *testing.T, f *fakeImages, vision bool) (*handler, *safeSink, *Journal) {
+func newImagePipeline(t *testing.T, f *fakeImages) (*handler, *safeSink, *Journal) {
 	h, s, j := newPipeline(t, &scriptReader{res: joinReader}, true)
 	h.frags = newFragments(2 * time.Minute)
 	h.defs = prodDefaults
 	h.img = f.tools(2)
-	if vision {
-		h.chats.setVision([]int64{visionChat})
-	}
 	return h, s, j
 }
 
@@ -55,93 +50,141 @@ func photo(id int, photoID int64, caption string) inMsg {
 	return m
 }
 
-const ocrCall = "NIFTY 26000 CE\nBUY ABOVE 200\nSL 188\nTARGET 220"
+func photoAt(id int, photoID int64, caption string, sent time.Time) inMsg {
+	m := at(id, caption, sent)
+	m.Photo = &photoRef{ID: photoID}
+	return m
+}
 
-// A call card in a vision chat is read by OCR alone and trades like a
-// text call; the vision model is not called.
-func TestImageOCRCallNoModel(t *testing.T) {
-	f := &fakeImages{ocrText: func([]byte) string { return ocrCall }}
-	h, s, _ := newImagePipeline(t, f, true)
-	h.r.dispatch(photo(1, 1, ""), tNow)
+// A broker screen: the contract, the current price, a BUY button.
+const ocrScreen = "NIFTY 08 DEC 26000 CE\n205.50 +12.40 (6.4%)\nBUY SELL\n@) Add to watchlist"
+
+// Call text, then the screenshot: one call on the text post, the contract
+// from the image, the entry from the text; no model read.
+func TestImageTextThenScreenshot(t *testing.T) {
+	f := &fakeImages{ocrText: func([]byte) string { return ocrScreen }}
+	h, s, _ := newImagePipeline(t, f)
+	h.r.dispatch(at(1, "Buy Above ₹200++", tNow), tNow)
+	h.r.waitIdle()
+	h.r.dispatch(photoAt(2, 2, "", tNow.Add(20*time.Second)), tNow.Add(20*time.Second))
 	h.r.waitIdle()
 	c, _ := s.counts()
 	if c != 1 || f.visions.Load() != 0 {
 		t.Fatalf("calls %d, vision reads %d", c, f.visions.Load())
 	}
-	if got := s.calls[0]; got.MsgID != 1 || got.Strike != 26000 || got.TriggerPaise != 20000 || got.SLPaise != 18800 {
+	if got := s.calls[0]; got.MsgID != 1 || got.Underlying != "NIFTY" || got.Strike != 26000 || got.OptionType != "CE" || got.TriggerPaise != 20000 {
 		t.Fatalf("call %+v", got)
 	}
-	h.r.dispatch(reply(2, 1, "Active"), tNow)
+	h.r.dispatch(reply(3, 1, "Active"), tNow.Add(30*time.Second))
 	h.r.waitIdle()
 	if a := s.actions(); len(a) != 1 || a[0] != string(model.TGActivate) {
 		t.Fatalf("follow-ups %v", a)
 	}
 }
 
-// Text-only chats never download images.
-func TestImageTextChatNotDownloaded(t *testing.T) {
-	f := &fakeImages{ocrText: func([]byte) string { return ocrCall }}
-	h, s, j := newImagePipeline(t, f, false)
+// Screenshot, then the call text: the photo is not downloaded until the
+// text comes, then read and joined.
+func TestImageScreenshotThenText(t *testing.T) {
+	f := &fakeImages{ocrText: func([]byte) string { return ocrScreen }}
+	h, s, j := newImagePipeline(t, f)
+	h.r.dispatch(photo(1, 1, ""), tNow)
+	h.r.waitIdle()
+	if f.fetches.Load() != 0 {
+		t.Fatalf("photo downloaded with no call text")
+	}
+	if v, _ := verdictOf(t, j, 1); v != VerdictMedia {
+		t.Fatalf("verdict %s", v)
+	}
+	later := tNow.Add(30 * time.Second)
+	h.r.dispatch(at(2, "Buy Above ₹200++", later), later)
+	h.r.waitIdle()
+	if c, _ := s.counts(); c != 1 || f.fetches.Load() != 1 {
+		t.Fatalf("calls %d, fetches %d", c, f.fetches.Load())
+	}
+	if got := s.calls[0]; got.MsgID != 2 || got.Strike != 26000 || got.TriggerPaise != 20000 {
+		t.Fatalf("call %+v", got)
+	}
+}
+
+// A screenshot alone is never downloaded, even a full call card.
+func TestImageAloneNotRead(t *testing.T) {
+	f := &fakeImages{ocrText: func([]byte) string { return "NIFTY 26000 CE\nBUY ABOVE 200\nSL 188\nTARGET 220" }}
+	h, s, j := newImagePipeline(t, f)
 	h.r.dispatch(photo(1, 1, ""), tNow)
 	h.r.waitIdle()
 	if c, _ := s.counts(); c != 0 || f.fetches.Load() != 0 {
 		t.Fatalf("calls %d, fetches %d", c, f.fetches.Load())
 	}
-	if v, _ := verdictOf(t, j, 1); v != VerdictMedia {
-		t.Fatalf("verdict %s", v)
+	if v, reason := verdictOf(t, j, 1); v != VerdictMedia {
+		t.Fatalf("verdict %s %s", v, reason)
 	}
 }
 
-// A caption that reports a result skips the download.
-func TestImageResultCaptionSkipped(t *testing.T) {
-	f := &fakeImages{ocrText: func([]byte) string { return ocrCall }}
-	h, s, _ := newImagePipeline(t, f, true)
-	h.r.dispatch(photo(1, 1, "Target done ✅ achieved, join now"), tNow)
+// Past the window the text and the screenshot are not paired.
+func TestImageOutsideWindowNotRead(t *testing.T) {
+	f := &fakeImages{ocrText: func([]byte) string { return ocrScreen }}
+	h, s, _ := newImagePipeline(t, f)
+	h.r.dispatch(at(1, "Buy Above ₹200++", tNow), tNow)
+	h.r.waitIdle()
+	late := tNow.Add(3 * time.Minute)
+	h.r.dispatch(photoAt(2, 2, "", late), late)
 	h.r.waitIdle()
 	if c, _ := s.counts(); c != 0 || f.fetches.Load() != 0 {
 		t.Fatalf("calls %d, fetches %d", c, f.fetches.Load())
 	}
 }
 
-// P&L cards and charts: no call, no model call.
-func TestImageResultsAndChartsNoCall(t *testing.T) {
-	texts := map[byte]string{
-		1: "NIFTY 26000 CE\nBUY ABOVE 200\nTARGET HIT 240 ✅\nProfit booked +12,400",
-		2: "NIFTY 15m chart\nSupport 25850 Resistance 26100",
-		3: "Premium F&O Club membership\nJoin now",
+// A caption that reports a result skips the download.
+func TestImageResultCaptionSkipped(t *testing.T) {
+	f := &fakeImages{ocrText: func([]byte) string { return ocrScreen }}
+	h, s, _ := newImagePipeline(t, f)
+	h.r.dispatch(at(1, "Buy Above ₹200++", tNow), tNow)
+	h.r.dispatch(photo(2, 2, "Target done ✅ achieved, join now"), tNow)
+	h.r.waitIdle()
+	if c, _ := s.counts(); c != 0 || f.fetches.Load() != 0 {
+		t.Fatalf("calls %d, fetches %d", c, f.fetches.Load())
 	}
-	f := &fakeImages{ocrText: func(img []byte) string { return texts[img[0]] }}
-	h, s, _ := newImagePipeline(t, f, true)
-	for i := 1; i <= 3; i++ {
-		h.r.dispatch(photo(i, int64(i), ""), tNow)
-	}
+}
+
+// A paired image that is a P&L card or has no contract: no call; a
+// result never reaches the model.
+func TestImagePairedResultNoCall(t *testing.T) {
+	f := &fakeImages{ocrText: func([]byte) string { return "NIFTY 26000 CE\nTARGET HIT 240 ✅\nProfit booked +12,400" }}
+	h, s, _ := newImagePipeline(t, f)
+	h.r.dispatch(at(1, "Buy Above ₹200++", tNow), tNow)
+	h.r.dispatch(photo(2, 2, ""), tNow)
 	h.r.waitIdle()
 	if c, _ := s.counts(); c != 0 || f.visions.Load() != 0 {
 		t.Fatalf("calls %d, vision reads %d", c, f.visions.Load())
 	}
 }
 
-// A call card OCR garbles goes to the model, once; a live sure read
-// trades, anything else does not.
-func TestImageVisionFallback(t *testing.T) {
+// OCR finds no contract on a paired screenshot: the model is asked for
+// the contract, once, and it joins the text.
+func TestImageVisionContract(t *testing.T) {
 	f := &fakeImages{
-		ocrText:   func([]byte) string { return "NIFTY 26O00 CE BUY ABOV 2O0" },
-		visionRes: visionRead{Kind: "new_call", Live: true, Confidence: "high", IsCall: true, Underlying: "NIFTY", Strike: 26000, OptionType: "CE", Entry: "200", SL: "188"},
+		ocrText:   func([]byte) string { return "N1FTY 26O00 C€\n205.5" },
+		visionRes: visionRead{Kind: "other", Underlying: "NIFTY", Strike: 26000, OptionType: "CE"},
 	}
-	h, s, _ := newImagePipeline(t, f, true)
-	h.r.dispatch(photo(1, 1, ""), tNow)
+	h, s, _ := newImagePipeline(t, f)
+	h.r.dispatch(at(1, "Buy Above ₹200++", tNow), tNow)
+	h.r.dispatch(photo(2, 2, ""), tNow)
 	h.r.waitIdle()
 	if c, _ := s.counts(); c != 1 || f.visions.Load() != 1 {
 		t.Fatalf("calls %d, vision reads %d", c, f.visions.Load())
 	}
-
-	// Not live (a report): no call.
-	f2 := &fakeImages{
-		ocrText:   func([]byte) string { return "NIFTY 26O00 CE BUY ABOV 2O0" },
-		visionRes: visionRead{Kind: "result", Live: false, Confidence: "high", IsCall: true, Underlying: "NIFTY", Strike: 26000, OptionType: "CE", Entry: "200"},
+	if got := s.calls[0]; got.MsgID != 1 || got.Strike != 26000 || got.TriggerPaise != 20000 {
+		t.Fatalf("call %+v", got)
 	}
-	h2, s2, _ := newImagePipeline(t, f2, true)
-	h2.r.dispatch(photo(1, 1, ""), tNow)
+
+	// The model says it is a result: no call.
+	f2 := &fakeImages{
+		ocrText:   func([]byte) string { return "garbled" },
+		visionRes: visionRead{Kind: "result", Underlying: "NIFTY", Strike: 26000, OptionType: "CE"},
+	}
+	h2, s2, _ := newImagePipeline(t, f2)
+	h2.r.dispatch(at(1, "Buy Above ₹200++", tNow), tNow)
+	h2.r.dispatch(photo(2, 2, ""), tNow)
 	h2.r.waitIdle()
 	if c, _ := s2.counts(); c != 0 {
 		t.Fatalf("result read traded: %+v", s2.calls)
@@ -150,12 +193,10 @@ func TestImageVisionFallback(t *testing.T) {
 
 // The daily cap stops model reads; OCR still runs.
 func TestImageVisionCap(t *testing.T) {
-	f := &fakeImages{
-		ocrText:   func([]byte) string { return "NIFTY CE BUY ABOV" },
-		visionRes: visionRead{Kind: "chart"},
-	}
-	h, _, _ := newImagePipeline(t, f, true) // cap 2
-	for i := 1; i <= 4; i++ {
+	f := &fakeImages{ocrText: func([]byte) string { return "garbled" }, visionRes: visionRead{Kind: "chart"}}
+	h, _, _ := newImagePipeline(t, f) // cap 2
+	h.r.dispatch(at(1, "Buy Above ₹200++", tNow), tNow)
+	for i := 2; i <= 5; i++ {
 		h.r.dispatch(photo(i, int64(i), ""), tNow)
 	}
 	h.r.waitIdle()
@@ -164,41 +205,25 @@ func TestImageVisionCap(t *testing.T) {
 	}
 }
 
-// The same screenshot twice is read once; the same call on a new image
-// is a recap, not a second call.
-func TestImageRepostAndRecap(t *testing.T) {
-	f := &fakeImages{ocrText: func([]byte) string { return ocrCall }}
-	h, s, _ := newImagePipeline(t, f, true)
-	h.r.dispatch(photo(1, 1, ""), tNow)
-	h.r.dispatch(photo(2, 1, ""), tNow) // same bytes
-	h.r.dispatch(photo(3, 3, ""), tNow) // new bytes, same call
+// The same screenshot twice is read once.
+func TestImageRepostReadOnce(t *testing.T) {
+	f := &fakeImages{ocrText: func([]byte) string { return "chart" }}
+	h, _, _ := newImagePipeline(t, f)
+	h.r.dispatch(at(1, "Buy Above ₹200++", tNow), tNow)
+	h.r.dispatch(photo(2, 7, ""), tNow)
+	h.r.dispatch(photo(3, 7, ""), tNow) // same bytes
 	h.r.waitIdle()
-	if c, _ := s.counts(); c != 1 || f.ocrs.Load() != 2 {
-		t.Fatalf("calls %d, OCR reads %d", c, f.ocrs.Load())
+	if f.ocrs.Load() != 1 {
+		t.Fatalf("OCR reads %d", f.ocrs.Load())
 	}
 }
 
-// A contract-only screenshot joins a text BUY post.
-func TestImageContractJoinsText(t *testing.T) {
-	f := &fakeImages{ocrText: func([]byte) string { return "NIFTY 26000 CE" }}
-	h, s, _ := newImagePipeline(t, f, true)
-	h.r.dispatch(photo(1, 1, ""), tNow)
-	h.r.waitIdle()
-	h.r.dispatch(at(2, "Buy Above ₹200++", tNow), tNow)
-	h.r.waitIdle()
-	if c, _ := s.counts(); c != 1 || f.visions.Load() != 0 {
-		t.Fatalf("calls %d, vision reads %d", c, f.visions.Load())
-	}
-	if got := s.calls[0]; got.MsgID != 2 || got.Strike != 26000 {
-		t.Fatalf("call %+v", got)
-	}
-}
-
-// A burst of photos past the queue is noted "queue full", never dropped
-// silently; the rest are all read.
+// A burst of paired photos past the queue is noted "queue full", never
+// dropped silently; the rest are all read.
 func TestImageQueueFullNoted(t *testing.T) {
 	f := &fakeImages{ocrText: func([]byte) string { return "chart" }}
-	h, _, _ := newImagePipeline(t, f, true)
+	h, _, _ := newImagePipeline(t, f)
+	h.img.vision = nil
 	gate := make(chan struct{})
 	var fetching atomic.Int32
 	fetch := h.img.fetch
@@ -208,16 +233,18 @@ func TestImageQueueFullNoted(t *testing.T) {
 		return fetch(ctx, ref)
 	}
 	h.img.queueCap = 4
+	h.r.dispatch(at(1, "Buy Above ₹200++", tNow), tNow)
+	h.r.waitIdle()
 	// Both workers busy, then 4 queued, then 3 over.
-	h.r.dispatch(photo(1, 1, ""), tNow)
 	h.r.dispatch(photo(2, 2, ""), tNow)
+	h.r.dispatch(photo(3, 3, ""), tNow)
 	for deadline := time.Now().Add(2 * time.Second); fetching.Load() < imageWorkers; {
 		if time.Now().After(deadline) {
 			t.Fatal("workers did not start")
 		}
 		time.Sleep(time.Millisecond)
 	}
-	for i := 3; i <= 9; i++ {
+	for i := 4; i <= 10; i++ {
 		h.r.dispatch(photo(i, int64(i), ""), tNow)
 	}
 	if st := h.img.stats(tNow); st.Queue != 4 || st.DroppedToday != 3 {
@@ -227,50 +254,5 @@ func TestImageQueueFullNoted(t *testing.T) {
 	h.r.waitIdle()
 	if st := h.img.stats(tNow); f.ocrs.Load() != 6 || st.OCRToday != 6 || st.Queue != 0 {
 		t.Fatalf("OCR reads %d, stats %+v", f.ocrs.Load(), st)
-	}
-}
-
-// The day's image calls outlive a restart: the same call on an image
-// after a restart is a recap, not a new call.
-func TestImageRecapAfterRestart(t *testing.T) {
-	var mu sync.Mutex
-	saved := map[string]int{}
-	store := func(_ context.Context, day, key string, msgID int) (int, bool, error) {
-		mu.Lock()
-		defer mu.Unlock()
-		if prev, ok := saved[day+key]; ok {
-			return prev, false, nil
-		}
-		saved[day+key] = msgID
-		return 0, true, nil
-	}
-	f := &fakeImages{ocrText: func([]byte) string { return ocrCall }}
-	h, s, _ := newImagePipeline(t, f, true)
-	h.img.store = store
-	h.r.dispatch(photo(1, 1, ""), tNow)
-	h.r.waitIdle()
-	if c, _ := s.counts(); c != 1 {
-		t.Fatalf("calls %d", c)
-	}
-	h2, s2, _ := newImagePipeline(t, f, true) // restarted: empty memory
-	h2.img.store = store
-	h2.r.dispatch(photo(5, 5, ""), tNow)
-	h2.r.waitIdle()
-	if c, _ := s2.counts(); c != 0 {
-		t.Fatalf("recap after restart traded: calls %d", c)
-	}
-}
-
-// A store fault keeps the call (memory answer).
-func TestImageStoreErrorKeepsCall(t *testing.T) {
-	f := &fakeImages{ocrText: func([]byte) string { return ocrCall }}
-	h, s, _ := newImagePipeline(t, f, true)
-	h.img.store = func(context.Context, string, string, int) (int, bool, error) {
-		return 0, false, errors.New("redis down")
-	}
-	h.r.dispatch(photo(1, 1, ""), tNow)
-	h.r.waitIdle()
-	if c, _ := s.counts(); c != 1 {
-		t.Fatalf("calls %d", c)
 	}
 }

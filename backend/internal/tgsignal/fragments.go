@@ -27,15 +27,67 @@ type fragment struct {
 	image    bool
 }
 
-// fragments holds each chat's recent fragments.
+// fragments holds each chat's recent fragments, and its photos waiting
+// for a call text (not downloaded until one comes).
 type fragments struct {
 	window time.Duration
 	mu     sync.Mutex
 	chats  map[int64][]fragment
+	photos map[int64][]parkedPhoto
+}
+
+// parkedPhoto is a photo posted with no call text yet.
+type parkedPhoto struct {
+	m  inMsg
+	at time.Time
 }
 
 func newFragments(window time.Duration) *fragments {
-	return &fragments{window: window, chats: make(map[int64][]fragment)}
+	return &fragments{window: window, chats: make(map[int64][]fragment), photos: make(map[int64][]parkedPhoto)}
+}
+
+// callText reports whether f is the text half of a screenshot call: it
+// says BUY with a price and names no contract.
+func (f fragment) callText() bool { return !f.image && f.buy && !f.contract }
+
+// buyWaiting reports whether chat has a call text in the window that a
+// screenshot can complete.
+func (fs *fragments) buyWaiting(chat int64, now time.Time) bool {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	for _, f := range fs.live(chat, now) {
+		if f.callText() {
+			return true
+		}
+	}
+	return false
+}
+
+// park keeps a photo for the window, in case a call text follows.
+func (fs *fragments) park(m inMsg, now time.Time) {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	keep := fs.photos[m.ChatID][:0]
+	for _, p := range fs.photos[m.ChatID] {
+		if now.Sub(p.at) <= fs.window {
+			keep = append(keep, p)
+		}
+	}
+	fs.photos[m.ChatID] = append(keep, parkedPhoto{m: m, at: now})
+}
+
+// takePhoto removes and returns chat's newest photo still in the window.
+func (fs *fragments) takePhoto(chat int64, now time.Time) (inMsg, bool) {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	list := fs.photos[chat]
+	delete(fs.photos, chat)
+	for i := len(list) - 1; i >= 0; i-- {
+		if now.Sub(list[i].at) <= fs.window {
+			return list[i].m, true
+		}
+	}
+	return inMsg{}, false
 }
 
 var (
@@ -74,6 +126,7 @@ func (fs *fragments) add(f fragment) (assembled, bool) {
 	a, ok := join(list)
 	if ok {
 		delete(fs.chats, f.m.ChatID)
+		delete(fs.photos, f.m.ChatID)
 	}
 	return a, ok
 }
@@ -82,6 +135,7 @@ func (fs *fragments) add(f fragment) (assembled, bool) {
 func (fs *fragments) clear(chat int64) {
 	fs.mu.Lock()
 	delete(fs.chats, chat)
+	delete(fs.photos, chat)
 	fs.mu.Unlock()
 }
 

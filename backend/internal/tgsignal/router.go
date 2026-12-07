@@ -97,13 +97,9 @@ func (r *router) dispatch(m inMsg, now time.Time) {
 	photo := m.Photo != nil && !m.Edited && now.Sub(m.Sent) <= h.maxAge
 	if m.Text == "" {
 		if photo && h.firstSeen(seenKey(m), now) {
-			// Recorded, never dropped silently.
-			entry := Entry{ChatID: m.ChatID, MsgID: m.MsgID, SentAt: m.Sent, Text: "(image)", ReceivedAt: now, Verdict: VerdictMedia, Reason: "image (text-only channel, not read)"}
-			if h.chats.isVision(m.ChatID) {
-				entry.Reason = "image (read in the background)"
-			}
+			// Recorded, never dropped silently, with what the image read does with it.
+			entry := Entry{ChatID: m.ChatID, MsgID: m.MsgID, SentAt: m.Sent, Text: "(image)", ReceivedAt: now, Verdict: VerdictMedia, Reason: r.readImage(m, now)}
 			r.offUpdate(func() { h.record(entry) })
-			r.readImage(m, now)
 		}
 		return
 	}
@@ -172,6 +168,12 @@ func (r *router) fragment(it *item) bool {
 	}
 	a, ok := h.frags.add(f)
 	if !ok {
+		if f.callText() && h.img != nil {
+			// A call text after its screenshot: read the screenshot now.
+			if pm, ok := h.frags.takePhoto(it.m.ChatID, it.now); ok {
+				r.queueImage(pm, it.now)
+			}
+		}
 		return false
 	}
 	if a.base.MsgID == it.m.MsgID {

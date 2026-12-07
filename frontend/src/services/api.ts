@@ -450,8 +450,6 @@ export interface TelegramChannel {
     wait_active: boolean;
     /** Keep following, take no new calls. */
     paused?: boolean;
-    /** Calls come as screenshots: read the images (OCR first, model fallback). */
-    vision?: boolean;
 }
 
 /** A channel or group the Telegram account has joined. */

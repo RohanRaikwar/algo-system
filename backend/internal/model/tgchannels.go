@@ -19,10 +19,6 @@ type TGChannel struct {
 	// Paused: keep following (open trades still get their follow-ups) but
 	// take no new calls.
 	Paused bool `json:"paused,omitempty"`
-	// Vision: the channel posts its calls as screenshots; tgsignal reads
-	// its images (local OCR first, the vision model only as a capped
-	// fallback). Other channels never download images.
-	Vision bool `json:"vision,omitempty"`
 }
 
 // TGDialog is a channel or group the Telegram account has joined.

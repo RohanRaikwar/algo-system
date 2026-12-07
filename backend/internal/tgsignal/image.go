@@ -3,7 +3,6 @@ package tgsignal
 import (
 	"context"
 	"crypto/sha256"
-	"errors"
 	"fmt"
 	"log"
 	"regexp"
@@ -15,20 +14,24 @@ import (
 	"trading-systemv1/internal/model"
 )
 
-// Call screenshots. Only chats marked Vision (TGChannel.Vision) have their
-// images read, cheapest tier first, so most images cost no tokens:
+// Call screenshots. Callers post a call as a text that says BUY with a
+// price ("Buy Above ₹200++") and a screenshot that shows the option
+// (strike, CE/PE, current price), in either order or as the caption of the
+// screenshot. A screenshot is read only as the contract half of such a
+// call text; one with no call text in the fragment window is never
+// downloaded. The read is cheapest first:
 //
 //	caption says result/promo ─▶ skipped, not downloaded
+//	no call text in the window ─▶ parked (not downloaded); read if one follows
 //	same bytes seen today     ─▶ skipped (a repost)
-//	local OCR (tesseract)     ─▶ result/promo text: noted, never a call
-//	                             a complete call: routed as a call
-//	                             contract or levels only: a fragment
-//	                             call-shaped, unparsed: vision tier
-//	vision model              ─▶ only for that, capped per chat a day
+//	local OCR (tesseract)     ─▶ result/promo text: noted, no part
+//	                             a contract: its line joins the call text
+//	vision model              ─▶ only when OCR finds no contract, capped
+//	                             per chat a day
 //
-// A call read from an image goes through the text pipeline (regex, LLM
-// check, the channel's wait-for-Active). A result screenshot never closes
-// a trade.
+// The joined call is the text post's call and goes through the text
+// pipeline (regex, LLM check, the channel's wait-for-Active). An image is
+// never a call by itself, and a result screenshot never closes a trade.
 
 // imageTools are the image tiers; nil fields are off.
 type imageTools struct {
@@ -36,10 +39,7 @@ type imageTools struct {
 	ocr       imageOCR
 	vision    func(ctx context.Context, img []byte) (visionRead, error)
 	maxPerDay int // vision reads per chat a day (0 = no cap)
-	// store keeps today's image calls across restarts (Redis); nil = memory
-	// only. fresh=false returns the earlier call's message id.
-	store    func(ctx context.Context, day, key string, msgID int) (prev int, fresh bool, err error)
-	queueCap int // images waiting for a worker (0 = imageQueueCap)
+	queueCap  int // images waiting for a worker (0 = imageQueueCap)
 
 	start sync.Once
 	queue chan imageJob
@@ -47,7 +47,6 @@ type imageTools struct {
 	mu      sync.Mutex
 	day     string
 	seen    map[[32]byte]bool // image bytes read today
-	calls   map[string]int    // "chat|contract|entry" → call msg id, today
 	reads   map[int64]int     // vision reads per chat today
 	ocrs    int               // OCR runs today
 	dropped int               // images not read today: queue full
@@ -71,7 +70,7 @@ type imageJob struct {
 // newDay resets the daily sets. The caller holds mu.
 func (t *imageTools) newDay(now time.Time) {
 	if d := now.Format("2006-01-02"); d != t.day {
-		t.day, t.seen, t.calls, t.reads = d, map[[32]byte]bool{}, map[string]int{}, map[int64]int{}
+		t.day, t.seen, t.reads = d, map[[32]byte]bool{}, map[int64]int{}
 		t.ocrs, t.dropped = 0, 0
 	}
 }
@@ -101,41 +100,6 @@ func (t *imageTools) takeVision(chat int64, now time.Time) bool {
 	return true
 }
 
-// claimCall marks an image call's contract and entry; it returns the
-// earlier call's message id when the same call was read today.
-// A store error keeps the memory answer: a Redis fault never loses a call.
-func (t *imageTools) claimCall(chat int64, key string, msgID int, now time.Time) (int, bool) {
-	k := fmt.Sprintf("%d|%s", chat, key)
-	t.mu.Lock()
-	t.newDay(now)
-	day := t.day
-	if prev, ok := t.calls[k]; ok {
-		t.mu.Unlock()
-		return prev, false
-	}
-	t.calls[k] = msgID
-	t.mu.Unlock()
-	if t.store == nil {
-		return 0, true
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	prev, fresh, err := t.store(ctx, day, k, msgID)
-	if err != nil {
-		log.Printf("[tgsignal] 🖼 image call store: %v (memory only)", err)
-		return 0, true
-	}
-	if !fresh {
-		t.mu.Lock()
-		if t.day == day {
-			t.calls[k] = prev
-		}
-		t.mu.Unlock()
-		return prev, false
-	}
-	return 0, true
-}
-
 // imageStats is the image read's state for the dashboard.
 func (t *imageTools) stats(now time.Time) model.TGImageStatus {
 	t.mu.Lock()
@@ -162,16 +126,34 @@ func (r *router) imageNote(m inMsg, line string) {
 	r.h.noteOutcome(m.ChatID, m.MsgID, "IMAGE: "+line)
 }
 
-// readImage reads m's photo off the message path (vision chats only).
-func (r *router) readImage(m inMsg, now time.Time) {
-	t := r.h.img
-	if t == nil || t.fetch == nil || m.Photo == nil || !r.h.chats.isVision(m.ChatID) {
-		return
+// readImage reads m's photo when it goes with a call text (its caption,
+// or one in the chat's fragment window); otherwise it parks the photo for
+// the window, not downloaded. It returns the reason recorded for the photo.
+func (r *router) readImage(m inMsg, now time.Time) string {
+	t, fs := r.h.img, r.h.frags
+	if t == nil || t.fetch == nil || m.Photo == nil || fs == nil {
+		return "image (not read)"
 	}
 	if reImageResult.MatchString(m.Text) {
 		r.imageNote(m, "skipped, caption is a result or promo")
-		return
+		return "image (result or promo caption, not read)"
 	}
+	if f, _ := fragmentOf(m, m.Text, false, now); f.callText() {
+		fs.takePhoto(m.ChatID, now) // the caption pairs with this image, not an earlier one
+		r.queueImage(m, now)
+		return "image (caption is the call text, read for the contract)"
+	}
+	if fs.buyWaiting(m.ChatID, now) {
+		r.queueImage(m, now)
+		return "image (with a call text, read for the contract)"
+	}
+	fs.park(m, now)
+	return fmt.Sprintf("image (kept %s, read only if a call text follows)", fs.window)
+}
+
+// queueImage hands m's photo to the image workers.
+func (r *router) queueImage(m inMsg, now time.Time) {
+	t := r.h.img
 	t.start.Do(func() {
 		n := t.queueCap
 		if n <= 0 {
@@ -246,40 +228,23 @@ func (r *router) readImageText(m inMsg, img []byte, now time.Time) {
 		log.Printf("[tgsignal] 🖼 image %d:%d OCR %dms: %.160q", m.ChatID, m.MsgID, time.Since(start).Milliseconds(), text)
 	}
 	if text != "" {
-		up := normalizeUnderlying(text)
-		switch _, err := Parse(text); {
-		case reImageResult.MatchString(text):
-			r.imageNote(m, "result or promo, no call: "+short(text))
-			return
-		case err == nil || errors.Is(err, ErrNoSL):
-			r.imageCall(m, text, "OCR", now)
-			return
-		case !reBuy.MatchString(up) && !reContract.MatchString(up):
-			r.imageNote(m, "no call (chart or other): "+short(text))
+		if reImageResult.MatchString(text) {
+			r.imageNote(m, "result or promo, no part of a call: "+short(text))
 			return
 		}
-		captionBuy := reBuy.MatchString(normalizeUnderlying(m.Text)) && reHasPrice.MatchString(m.Text)
-		if f, ok := fragmentOf(m, contractLine(text), true, now); ok && r.h.frags != nil && (!f.buy || (captionBuy && f.contract)) {
-			// Contract or levels only (a broker screen's BUY button
-			// does not count when the caption gives the entry): a text
-			// BUY post, or the caption, completes it. A card that says
-			// BUY but did not parse goes to the model.
-			r.imageNote(m, "part of a call: "+short(f.text))
-			if a, ok := r.h.frags.add(f); ok {
-				r.routeJoined(a, time.Now())
-			}
+		if r.contractPart(m, contractLine(text), "OCR", now) {
 			return
 		}
 	}
 	r.visionTier(m, img, now)
 }
 
-// visionTier asks the model about a call-shaped screenshot OCR could not
-// read (or any image when OCR is off), within the daily cap.
+// visionTier asks the model for the contract of a paired screenshot OCR
+// found none in (or any paired image when OCR is off), within the daily cap.
 func (r *router) visionTier(m inMsg, img []byte, now time.Time) {
 	t := r.h.img
 	if t.vision == nil {
-		r.imageNote(m, "call-shaped but unread (no vision model)")
+		r.imageNote(m, "no contract read (no vision model)")
 		return
 	}
 	if !t.takeVision(m.ChatID, now) {
@@ -294,48 +259,29 @@ func (r *router) visionTier(m inMsg, img []byte, now time.Time) {
 		r.imageNote(m, "vision: "+err.Error())
 		return
 	}
-	text := res.text()
-	log.Printf("[tgsignal] 🖼 image %d:%d vision %dms: kind=%s live=%v conf=%s %q", m.ChatID, m.MsgID,
-		time.Since(start).Milliseconds(), res.Kind, res.Live, res.Confidence, text)
-	switch {
-	case !res.tradable():
-		r.imageNote(m, fmt.Sprintf("vision: %s (live=%v, %s), no call", res.Kind, res.Live, res.Confidence))
-	case text == "":
-		r.imageNote(m, "vision: no tradable contract")
-	case strings.Contains(text, "BUY ABOVE"):
-		r.imageCall(m, text, "vision", now)
-	default:
-		if f, ok := fragmentOf(m, text, true, now); ok && r.h.frags != nil {
-			r.imageNote(m, "part of a call (vision): "+short(text))
-			if a, ok := r.h.frags.add(f); ok {
-				r.routeJoined(a, time.Now())
-			}
-		}
+	log.Printf("[tgsignal] 🖼 image %d:%d vision %dms: kind=%s conf=%s %q", m.ChatID, m.MsgID,
+		time.Since(start).Milliseconds(), res.Kind, res.Confidence, res.contract())
+	switch k := strings.ToLower(strings.TrimSpace(res.Kind)); {
+	case k == "result" || k == "promo":
+		r.imageNote(m, "vision: "+k+", no part of a call")
+	case !r.contractPart(m, res.contract(), "vision", now):
+		r.imageNote(m, "vision: no contract")
 	}
 }
 
-// imageCall routes a call read from m's image through the text pipeline,
-// unless the same contract and entry was already a call today (a recap).
-func (r *router) imageCall(m inMsg, text, how string, now time.Time) {
-	sig, _ := Parse(text)
-	key := fmt.Sprintf("%s%d%s@%d", sig.Underlying, sig.Strike, sig.OptionType, sig.TriggerPaise)
-	if prev, ok := r.h.img.claimCall(m.ChatID, key, m.MsgID, now); !ok {
-		r.imageNote(m, fmt.Sprintf("repeats call %d, no new call", prev))
-		return
+// contractPart adds text as the image's contract fragment when it names
+// a contract; the join with the call text makes the call.
+func (r *router) contractPart(m inMsg, text, how string, now time.Time) bool {
+	f, ok := fragmentOf(m, text, true, now)
+	if !ok || !f.contract {
+		return false
 	}
-	r.imageNote(m, "call read by "+how+": "+short(text))
-	if r.h.frags != nil {
-		r.h.frags.clear(m.ChatID)
+	f.buy = false // a broker screen's BUY button is no call text
+	r.imageNote(m, "contract read by "+how+": "+short(text))
+	if a, ok := r.h.frags.add(f); ok {
+		r.routeJoined(a, time.Now())
 	}
-	caption := strings.TrimSpace(m.Text)
-	m.Text = "(image) " + text
-	if caption != "" {
-		m.Text += "\n" + caption
-	}
-	entry := Entry{ChatID: m.ChatID, MsgID: m.MsgID, ReplyTo: m.ReplyTo, SentAt: m.Sent, Text: m.Text, ReceivedAt: now}
-	it := r.newItem(m, now, entry)
-	r.add(1)
-	r.route(it)
+	return true
 }
 
 // contractLine keeps only the line naming the contract (with the index

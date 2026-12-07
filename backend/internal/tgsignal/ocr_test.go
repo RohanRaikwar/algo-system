@@ -6,8 +6,8 @@ import (
 	"testing"
 )
 
-// Real OCR on two generated cards: the call card becomes a call with no
-// model read, the P&L card is a result. Skipped where tesseract is not
+// Real OCR on two generated cards: alone neither is read; with a call
+// text the call card gives the contract, the P&L card is a result. Skipped where tesseract is not
 // installed (it is in the runtime image).
 func TestTesseractRealCards(t *testing.T) {
 	ocr := tesseractOCR()
@@ -24,20 +24,32 @@ func TestTesseractRealCards(t *testing.T) {
 		imgs[id] = b
 	}
 	f := &fakeImages{}
-	h, s, _ := newImagePipeline(t, f, true)
+	h, s, _ := newImagePipeline(t, f)
 	h.img.fetch = func(_ context.Context, ref *photoRef) ([]byte, error) { return imgs[ref.ID], nil }
 	h.img.ocr = ocr
+	// Alone, neither card is downloaded.
 	h.r.dispatch(photo(1, 1, ""), tNow)
-	h.r.dispatch(photo(2, 2, ""), tNow)
+	h.r.waitIdle()
+	if c, _ := s.counts(); c != 0 {
+		t.Fatalf("image alone traded: %+v", s.calls)
+	}
+	// With a call text, the call card's contract joins it.
+	h.r.dispatch(at(5, "BUY ABOVE 200", tNow), tNow)
 	h.r.waitIdle()
 	c, _ := s.counts()
 	if c != 1 || f.visions.Load() != 0 {
-		t.Fatalf("calls %d (want 1, the call card), vision reads %d", c, f.visions.Load())
+		t.Fatalf("calls %d (want 1), vision reads %d", c, f.visions.Load())
 	}
 	got := s.calls[0]
-	if got.MsgID != 1 || got.Underlying != "NIFTY" || got.Strike != 26000 || got.OptionType != "CE" ||
-		got.TriggerPaise != 20000 || got.SLPaise != 18800 || len(got.Targets) == 0 || got.Targets[0] != 21100 {
+	if got.MsgID != 5 || got.Underlying != "NIFTY" || got.Strike != 26000 || got.OptionType != "CE" || got.TriggerPaise != 20000 {
 		t.Fatalf("call %+v", got)
+	}
+	// The P&L card next to a call text is no part of it.
+	h.r.dispatch(at(6, "BUY ABOVE 150", tNow), tNow)
+	h.r.dispatch(photo(7, 2, ""), tNow)
+	h.r.waitIdle()
+	if c, _ := s.counts(); c != 1 {
+		t.Fatalf("P&L card traded: %+v", s.calls)
 	}
 }
 
@@ -58,7 +70,7 @@ func TestTesseractBrokerScreenWithCaption(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := &fakeImages{}
-	h, s, _ := newImagePipeline(t, f, true)
+	h, s, _ := newImagePipeline(t, f)
 	h.img.fetch = func(_ context.Context, ref *photoRef) ([]byte, error) {
 		if ref.ID == 2 {
 			return chart, nil

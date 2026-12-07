@@ -88,7 +88,6 @@ func New(cfg Config) (*Service, error) {
 		},
 		ocr:       tesseractOCR(),
 		maxPerDay: cfg.VisionMaxPerDay,
-		store:     svc.storeImageCall,
 	}
 	svc.status.img = svc.h.img
 	if cfg.VisionModel != "" {
@@ -446,23 +445,4 @@ func (svc *Service) addStage(ctx context.Context, callKey string, st model.TGSta
 	if _, err := pipe.Exec(ctx); err != nil {
 		log.Printf("[tgsignal] timeline: %v", err)
 	}
-}
-
-// storeImageCall records an image call for the day in Redis; fresh=false
-// gives the message id of the same call read earlier (before a restart).
-func (svc *Service) storeImageCall(ctx context.Context, day, key string, msgID int) (int, bool, error) {
-	k := model.TGImageCallsKeyPrefix + day
-	set, err := svc.rdb.HSetNX(ctx, k, key, msgID).Result()
-	if err != nil {
-		return 0, true, err
-	}
-	if set {
-		svc.rdb.Expire(ctx, k, 26*time.Hour)
-		return 0, true, nil
-	}
-	prev, err := svc.rdb.HGet(ctx, k, key).Int()
-	if err != nil {
-		return 0, true, err
-	}
-	return prev, false, nil
 }

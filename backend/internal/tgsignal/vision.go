@@ -138,11 +138,18 @@ func positivePrice(s string) string {
 	return m
 }
 
-// tradable reports a read the code lets trade: a live new call the model
-// is sure of. Results, charts and promos never trade.
-func (r visionRead) tradable() bool {
-	return strings.EqualFold(strings.TrimSpace(r.Kind), "new_call") && r.Live &&
-		strings.EqualFold(strings.TrimSpace(r.Confidence), "high")
+// contract writes the option the image names ("NIFTY 26000 CE"), "" when
+// it names none the code trades.
+func (r visionRead) contract() string {
+	u := normalizeUnderlying(r.Underlying)
+	opt := strings.ToUpper(strings.TrimSpace(r.OptionType))
+	if o, ok := optionTypeSynonyms[opt]; ok {
+		opt = o
+	}
+	if !supported[u] || r.Strike <= 0 || (opt != "CE" && opt != "PE") {
+		return ""
+	}
+	return fmt.Sprintf("%s %d %s", u, r.Strike, opt)
 }
 
 const visionPrompt = `This image was posted in an Indian options trading Telegram channel.
@@ -151,8 +158,9 @@ kind ("new_call" for a buy call to act on; "result" for a target/SL hit, P&L car
 "chart" for analysis without a buy instruction; "promo" for ads or membership; else "other"),
 live (true only when the image tells to buy now, false for a report of a past trade),
 confidence ("high", "medium" or "low"),
-is_call (true only when the image names an index option to buy), underlying (NIFTY, BANKNIFTY or SENSEX, else ""),
-strike (number, 0 if none), option_type ("CE" or "PE", else ""), entry (price as text, "" if none),
+is_call (true only when the image names an index option to buy),
+underlying, strike, option_type: the index option the image shows, on a broker screen, option chain or chart too
+(underlying NIFTY, BANKNIFTY or SENSEX, else ""; strike a number, 0 if none; option_type "CE" or "PE", else ""), entry (price as text, "" if none),
 sl (stop loss price as text, "" if none), targets (array of price texts, [] if none).
 Read only what the image shows. Never guess a strike or price.`
 

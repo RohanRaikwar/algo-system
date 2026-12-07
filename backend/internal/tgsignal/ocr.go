@@ -3,7 +3,6 @@ package tgsignal
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -65,7 +64,8 @@ func DownloadPhoto(ctx context.Context, api *tg.Client, media tg.MessageMediaCla
 }
 
 // ExplainImage runs local OCR on img and says what the image read would
-// do with it (tools). "" OCR text when tesseract is missing.
+// do with it when the image goes with a call text (tools). "" OCR text
+// when tesseract is missing.
 func ExplainImage(ctx context.Context, img []byte) (text, verdict string) {
 	ocr := tesseractOCR()
 	if ocr == nil {
@@ -76,19 +76,14 @@ func ExplainImage(ctx context.Context, img []byte) (text, verdict string) {
 		return "", "OCR: " + err.Error()
 	}
 	text = tidyLines(raw)
-	up := normalizeUnderlying(text)
-	sig, perr := Parse(text)
 	switch {
 	case text == "":
-		return text, "no text"
+		return text, "no text: with a call text, the vision model is asked for the contract"
 	case reImageResult.MatchString(text):
-		return text, "result or promo: never a call"
-	case perr == nil || errors.Is(perr, ErrNoSL):
-		return text, fmt.Sprintf("CALL by OCR: %s %d%s above %d SL %d targets %v", sig.Underlying, sig.Strike, sig.OptionType, sig.TriggerPaise, sig.SLPaise, sig.Targets)
-	case !reBuy.MatchString(up) && !reContract.MatchString(up):
-		return text, "no call (chart or other)"
-	case !reBuy.MatchString(up):
-		return text, "part of a call (fragment): " + perr.Error()
+		return text, "result or promo: never part of a call"
 	}
-	return text, "call-shaped, OCR could not parse (" + perr.Error() + "): goes to the vision model"
+	if f, ok := fragmentOf(inMsg{}, contractLine(text), true, time.Now()); ok && f.contract {
+		return text, "contract for a call text: " + f.text
+	}
+	return text, "no contract: with a call text, the vision model is asked for it"
 }
