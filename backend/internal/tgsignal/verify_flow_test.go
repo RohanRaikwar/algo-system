@@ -1,6 +1,7 @@
 package tgsignal
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -93,5 +94,31 @@ func TestFlowContextReplyNoJournalRead(t *testing.T) {
 	}
 	if len(s.actions()) != 1 {
 		t.Fatalf("follow-ups %v", s.actions())
+	}
+}
+
+// Dec 7: every provider answered a regex call's check with an enum the
+// schema does not know (action "buy"). The call is kept, not cancelled,
+// and an "Active" that came during the check is sent once it ends.
+func TestFlowBadReplyEverywhereKeepsCall(t *testing.T) {
+	gate := make(chan struct{})
+	r := &scriptReader{res: func(text, ctxText string) (LLMResult, error) {
+		if text == realCall {
+			<-gate
+			return LLMResult{}, fmt.Errorf("%w: action %q", errBadJSON, "buy")
+		}
+		return agreeing(text, ctxText)
+	}}
+	h, s, j := newPipeline(t, r, true)
+	h.r.dispatch(msg(1, realCall), tNow)
+	waitFor(t, "arm", func() bool { c, _ := s.counts(); return c == 1 })
+	h.r.dispatch(reply(2, 1, "Active"), tNow)
+	close(gate)
+	h.r.waitIdle()
+	if got := s.actions(); len(got) != 1 || got[0] != string(model.TGActivate) {
+		t.Fatalf("follow-ups %v, want only the held activate", got)
+	}
+	if v, reason := verdictOf(t, j, 1); v != VerdictSent || !strings.Contains(reason, "LLM unavailable") {
+		t.Fatalf("verdict %s %q", v, reason)
 	}
 }

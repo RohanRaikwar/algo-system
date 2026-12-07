@@ -22,6 +22,9 @@ type inMsg struct {
 	Sent    time.Time // send time, or edit time for an edit
 	Posted  time.Time // original send time (edits only)
 	Edited  bool
+	// Photo is the message's photo, nil if none (read for the fragment
+	// join when TG_VISION_MODEL is set).
+	Photo *photoRef
 	// Received is when tgsignal got the message; set on a confirmation
 	// held for the LLM check, so its follow-up keeps the arrival time.
 	Received time.Time
@@ -56,6 +59,10 @@ type handler struct {
 	// sched reads them.
 	ctxSched *llmScheduler
 	r        *router
+	// frags joins calls split over several posts; nil = off.
+	frags *fragments
+	// readPhoto reads a call image; nil = images are not read.
+	readPhoto imageReader
 	// note adds an outcome line to a message on the dashboard; nil = none.
 	note func(msgKey, line string)
 	// stage adds the same note as a timeline step; nil = none.
@@ -70,6 +77,9 @@ func newHandler(cfg Config, reader CallReader, journal *Journal, publishCall fun
 	h := &handler{
 		chats: newChatSet(cfg.ChatIDs), maxAge: cfg.MaxAge, defs: cfg.Defaults(), targetMaxR: cfg.LLMTargetMaxR, reader: reader, journal: journal,
 		publishCall: publishCall, publishFollowUp: publishFollowUp, seen: make(map[string]time.Time), ctxs: newContexts(),
+	}
+	if cfg.FragmentWindow > 0 {
+		h.frags = newFragments(cfg.FragmentWindow)
 	}
 	if reader != nil {
 		lim := llmLimits{TPM: cfg.LLMTPM, RPM: cfg.LLMRPM, TPD: cfg.LLMTPD, Workers: cfg.LLMWorkers, CacheTTL: cfg.LLMCacheTTL, HedgeAfter: cfg.LLMHedgeAfter}
@@ -315,6 +325,10 @@ func decide(rx model.TGSignal, rxErr error, llm LLMResult, llmErr error) decisio
 			return decision{verdict: VerdictDisagree, reason: "regex read a call, LLM a follow-up: " + llm.Reason}
 		}
 		f := llm.FollowUp()
+		if f.Action == "" || f.Action == "none" {
+			// A follow-up that asks for nothing is context, not a refusal.
+			return decision{verdict: VerdictContext, reason: "follow-up with no action: " + llm.Reason}
+		}
 		if err := f.Validate(); err != nil {
 			return decision{verdict: VerdictRefused, reason: "follow-up: " + err.Error()}
 		}

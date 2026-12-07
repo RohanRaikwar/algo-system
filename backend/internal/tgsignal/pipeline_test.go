@@ -214,7 +214,8 @@ func TestPipelineFastExitOnlyWhenHeld(t *testing.T) {
 	}
 }
 
-// Both providers down: a regex call is cancelled.
+// Both providers down: a regex call is kept (an outage is no
+// disagreement), and a confirmation still activates it.
 func TestPipelineFailoverAndBothDown(t *testing.T) {
 	busy := &scriptReader{res: func(string, string) (LLMResult, error) {
 		return LLMResult{}, &rateError{wait: time.Millisecond, err: errors.New("HTTP 429")}
@@ -230,8 +231,12 @@ func TestPipelineFailoverAndBothDown(t *testing.T) {
 	h2, s2, _ := newPipeline(t, busy, true)
 	h2.sched.addProvider("fallback", busy, llmLimits{})
 	h2.onMessage(context.Background(), msg(1, realCall), tNow)
-	if got := s2.actions(); len(got) != 1 || got[0] != string(model.TGCancel) {
-		t.Fatalf("both down: %v", got)
+	if got := s2.actions(); len(got) != 0 {
+		t.Fatalf("both down: %v, want the call kept", got)
+	}
+	h2.onMessage(context.Background(), reply(2, 1, "Active"), tNow)
+	if got := s2.actions(); len(got) != 1 || got[0] != string(model.TGActivate) {
+		t.Fatalf("both down, Active: %v", got)
 	}
 }
 
