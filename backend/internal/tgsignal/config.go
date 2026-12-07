@@ -82,6 +82,16 @@ type Config struct {
 	// wins (TG_LLM_HEDGE_AFTER, default 800ms, 0 = off; needs 2+
 	// providers).
 	LLMHedgeAfter time.Duration
+	// FragmentWindow joins a call split over several posts sent within
+	// it (TG_FRAGMENT_WINDOW, default 2m, 0 = off).
+	FragmentWindow time.Duration
+	// Vision reads call images (contract, levels) for the fragment join
+	// (TG_VISION_MODEL; off when empty). Base URL and key default to the
+	// main LLM's.
+	VisionBaseURL, VisionAPIKey, VisionModel string
+	// VisionMaxPerDay caps vision-model reads per chat a day; local OCR
+	// reads first and is not capped (TG_VISION_MAX_PER_DAY, default 40).
+	VisionMaxPerDay int
 	// defaultsErr is a bad TG_DEFAULT_*_POINTS value, reported by Validate.
 	defaultsErr error
 	// PollInterval is how often each followed channel's difference is
@@ -153,14 +163,19 @@ func LoadConfig() Config {
 			TPM:     config.GetEnvInt("TG_LLM_CTX_TPM", 0),
 			RPM:     config.GetEnvInt("TG_LLM_CTX_RPM", 0),
 		},
-		LLMCtxReason:  config.GetEnv("TG_LLM_CTX_REASONING", ""),
-		LLMTargetMaxR: int64(config.GetEnvInt("TG_LLM_TARGET_MAX_R", 6)),
-		LLMHedgeAfter: envDuration("TG_LLM_HEDGE_AFTER", 800*time.Millisecond),
-		DefaultSLPct:  int64(config.GetEnvInt("TG_DEFAULT_SL_PCT", 0)),
-		PollInterval:  envDuration("TG_POLL_INTERVAL", time.Second),
-		PollIdle:      envDuration("TG_POLL_IDLE", 30*time.Second),
-		PollCold:      envDuration("TG_POLL_COLD", 2*time.Second),
-		PollRPS:       envFloat("TG_POLL_RPS", 8),
+		LLMCtxReason:    config.GetEnv("TG_LLM_CTX_REASONING", ""),
+		LLMTargetMaxR:   int64(config.GetEnvInt("TG_LLM_TARGET_MAX_R", 6)),
+		LLMHedgeAfter:   envDuration("TG_LLM_HEDGE_AFTER", 800*time.Millisecond),
+		FragmentWindow:  envDuration("TG_FRAGMENT_WINDOW", 2*time.Minute),
+		VisionBaseURL:   config.GetEnv("TG_VISION_BASE_URL", config.GetEnv("TG_LLM_BASE_URL", "https://api.groq.com/openai/v1")),
+		VisionAPIKey:    config.GetEnv("TG_VISION_API_KEY", config.GetEnv("TG_LLM_API_KEY", "")),
+		VisionModel:     config.GetEnv("TG_VISION_MODEL", ""),
+		VisionMaxPerDay: config.GetEnvInt("TG_VISION_MAX_PER_DAY", 40),
+		DefaultSLPct:    int64(config.GetEnvInt("TG_DEFAULT_SL_PCT", 0)),
+		PollInterval:    envDuration("TG_POLL_INTERVAL", time.Second),
+		PollIdle:        envDuration("TG_POLL_IDLE", 30*time.Second),
+		PollCold:        envDuration("TG_POLL_COLD", 2*time.Second),
+		PollRPS:         envFloat("TG_POLL_RPS", 8),
 
 		DefaultSLPoints:     slPoints,
 		DefaultTargetPoints: tgtPoints,

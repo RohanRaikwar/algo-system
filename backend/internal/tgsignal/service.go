@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"trading-systemv1/internal/clockcheck"
 
@@ -37,6 +38,8 @@ type Service struct {
 	seenBy deliveries
 	// chatsChanged restarts the channel poll after a dashboard edit.
 	chatsChanged chan struct{}
+	// api is the logged-in Telegram client (photo downloads); nil before.
+	api atomic.Pointer[tg.Client]
 }
 
 // New builds the service. The session file must exist (tglogin).
@@ -75,6 +78,24 @@ func New(cfg Config) (*Service, error) {
 	svc.h.note = func(key, line string) { svc.addOutcome(context.Background(), key, line) }
 	svc.h.stage = func(key string, st model.TGStage) { svc.addStage(context.Background(), key, st) }
 	svc.status.sched = svc.h.sched
+	svc.h.img = &imageTools{
+		fetch: func(ctx context.Context, ref *photoRef) ([]byte, error) {
+			api := svc.api.Load()
+			if api == nil {
+				return nil, fmt.Errorf("telegram not connected")
+			}
+			return downloadPhoto(ctx, api, ref)
+		},
+		ocr:       tesseractOCR(),
+		maxPerDay: cfg.VisionMaxPerDay,
+	}
+	svc.status.img = svc.h.img
+	if cfg.VisionModel != "" {
+		v := newVisionReader(cfg.VisionBaseURL, cfg.VisionAPIKey, cfg.VisionModel)
+		svc.h.img.vision = v.Read
+	}
+	log.Printf("[tgsignal] 🖼 images of vision chats: OCR %v, vision model %q (max %d/chat/day)",
+		svc.h.img.ocr != nil, cfg.VisionModel, cfg.VisionMaxPerDay)
 	if cfg.LLM {
 		for _, e := range cfg.LLMExtra {
 			e = e.withDefaults(cfg)
@@ -212,6 +233,7 @@ func (svc *Service) Run(ctx context.Context) error {
 		}
 		svc.status.telegramUp(name, time.Now())
 		svc.publishStatus()
+		svc.api.Store(client.API())
 		pollCtx, stopPoll := context.WithCancel(ctx)
 		defer stopPoll()
 		go svc.pollerLoop(pollCtx, client.API())
@@ -254,6 +276,9 @@ func (svc *Service) deliver(m tg.MessageClass, edited bool, src string) {
 
 func toInMsg(msg *tg.Message, edited bool) (inMsg, bool) {
 	in := inMsg{MsgID: msg.ID, Text: msg.Message, Sent: time.Unix(int64(msg.Date), 0), Edited: edited}
+	if media, ok := msg.GetMedia(); ok {
+		in.Photo = photoOf(media)
+	}
 	switch p := msg.PeerID.(type) {
 	case *tg.PeerChannel:
 		in.ChatID = p.ChannelID

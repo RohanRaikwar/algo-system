@@ -16,6 +16,20 @@ type TGStatus struct {
 	// read by code (regex or a local format) or only by the LLM. A low
 	// code share means the caller writes in a way the regex misses.
 	Reads map[string]TGReadCount `json:"reads,omitempty"`
+	// Images is the image read of "Calls as images" channels.
+	Images *TGImageStatus `json:"images,omitempty"`
+}
+
+// TGImageStatus counts today's image reads: local OCR runs, images not
+// read because the queue was full, images waiting now, and vision-model
+// reads per chat (id as a string; capped by TG_VISION_MAX_PER_DAY).
+type TGImageStatus struct {
+	OCR          bool           `json:"ocr"`
+	Vision       bool           `json:"vision"`
+	OCRToday     int            `json:"ocr_today"`
+	DroppedToday int            `json:"dropped_today"`
+	Queue        int            `json:"queue"`
+	VisionToday  map[string]int `json:"vision_today,omitempty"`
 }
 
 // TGReadCount is one chat's published readings today.

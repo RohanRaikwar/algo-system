@@ -36,6 +36,9 @@ type item struct {
 	// prevRead: for an edit of a message in a call's context, how the
 	// original was read ("" if new).
 	prevRead string
+	// fragIDs: a call joined from split posts, every post's id (they link
+	// to the call's trade context).
+	fragIDs []int
 }
 
 // chat-path routes, decided when the message arrives.
@@ -88,8 +91,20 @@ func (r *router) waitIdle() {
 // dispatch takes one Telegram message. It never blocks on the LLM.
 func (r *router) dispatch(m inMsg, now time.Time) {
 	h := r.h
-	if !h.chats.has(m.ChatID) || m.Text == "" {
+	if !h.chats.has(m.ChatID) {
 		return
+	}
+	photo := m.Photo != nil && !m.Edited && now.Sub(m.Sent) <= h.maxAge
+	if m.Text == "" {
+		if photo && h.firstSeen(seenKey(m), now) {
+			// Recorded, never dropped silently, with what the image read does with it.
+			entry := Entry{ChatID: m.ChatID, MsgID: m.MsgID, SentAt: m.Sent, Text: "(image)", ReceivedAt: now, Verdict: VerdictMedia, Reason: r.readImage(m, now)}
+			r.offUpdate(func() { h.record(entry) })
+		}
+		return
+	}
+	if photo {
+		r.readImage(m, now) // a captioned image: the caption runs as text too
 	}
 	if h.status != nil {
 		h.status.message(now)
@@ -108,14 +123,88 @@ func (r *router) dispatch(m inMsg, now time.Time) {
 	if !h.firstSeen(seenKey(m), now) {
 		return
 	}
+	it := r.newItem(m, now, entry)
+	r.add(1)
+	if r.fragment(it) {
+		return
+	}
+	r.route(it)
+}
+
+// newItem parses m once (isCall would parse again).
+func (r *router) newItem(m inMsg, now time.Time, entry Entry) *item {
+	h := r.h
 	it := &item{m: m, now: now, start: time.Now(), entry: entry}
-	raw, rawErr := Parse(m.Text) // once: isCall would parse again
+	raw, rawErr := Parse(m.Text)
 	it.call = rawErr == nil || errors.Is(rawErr, ErrNoSL)
 	it.rx, it.rxErr = withDefaultSL(raw, rawErr, h.defs)
 	if it.rxErr == nil {
 		it.rx = withDefaultTargets(it.rx, h.defs)
 	}
 	it.entry.Regex = regexView(it.rx, it.rxErr)
+	return it
+}
+
+// fragment offers it to the fragment buffer. A complete call clears its
+// chat's fragments. A part that completes a call joined with earlier
+// parts either becomes that call (it is the post that says BUY) or, when
+// another post says BUY, routes that post as the call and is recorded as
+// its context: fragment then reports true and it needs nothing more.
+func (r *router) fragment(it *item) bool {
+	h := r.h
+	if h.frags == nil || it.m.Edited {
+		return false
+	}
+	if it.call {
+		h.frags.clear(it.m.ChatID)
+		return false
+	}
+	if _, link := h.ctxs.link(it.m, it.now); link == linkReply {
+		return false // a reply in a call's trade context
+	}
+	f, ok := fragmentOf(it.m, it.m.Text, false, it.now)
+	if !ok {
+		return false
+	}
+	a, ok := h.frags.add(f)
+	if !ok {
+		if f.callText() && h.img != nil {
+			// A call text after its screenshot: read the screenshot now.
+			if pm, ok := h.frags.takePhoto(it.m.ChatID, it.now); ok {
+				r.queueImage(pm, it.now)
+			}
+		}
+		return false
+	}
+	if a.base.MsgID == it.m.MsgID {
+		r.becomeJoined(it, a)
+		return false
+	}
+	r.routeJoined(a, it.now)
+	r.finish(it, decision{verdict: VerdictContext, reason: fmt.Sprintf("part of call %d, joined from %d posts", a.base.MsgID, a.parts)}, "")
+	return true
+}
+
+// becomeJoined turns it into the call joined from a.
+func (r *router) becomeJoined(it *item, a assembled) {
+	m := it.m
+	m.Text = a.text
+	joined := r.newItem(m, it.now, it.entry)
+	joined.entry.Text = a.text
+	joined.start = it.start
+	joined.fragIDs = a.ids
+	*it = *joined
+	log.Printf("[tgsignal] 🧩 call %d:%d joined from %d posts %v", m.ChatID, m.MsgID, a.parts, a.ids)
+}
+
+// routeJoined routes a's BUY post again, as the joined call.
+func (r *router) routeJoined(a assembled, now time.Time) {
+	m := a.base
+	m.Text = a.text
+	entry := Entry{ChatID: m.ChatID, MsgID: m.MsgID, ReplyTo: m.ReplyTo, SentAt: m.Sent, Text: a.text, ReceivedAt: now}
+	it := r.newItem(m, now, entry)
+	it.fragIDs = a.ids
+	log.Printf("[tgsignal] 🧩 call %d:%d joined from %d posts %v", m.ChatID, m.MsgID, a.parts, a.ids)
 	r.add(1)
 	r.route(it)
 }
@@ -556,10 +645,16 @@ func (r *router) verified(tc *tradeCtx, ver int, it *item, res LLMResult, err er
 		r.finish(it, d, english)
 		return
 	}
-	why := d.reason
 	if err != nil {
-		d.verdict, why = VerdictError, "LLM: "+err.Error()
-	} else if d.verdict == VerdictSent || d.verdict == VerdictFollowUp || d.verdict == VerdictNoise {
+		// The LLM could not read it (every provider down, bad replies,
+		// timeout): that is no disagreement. The regex read is complete
+		// (pathCall needs rxErr == nil), and the call still buys only on
+		// the caller's confirmation, so it is kept rather than lost.
+		r.keptLLMDown(tc, ver, it, err, english)
+		return
+	}
+	why := d.reason
+	if d.verdict == VerdictSent || d.verdict == VerdictFollowUp || d.verdict == VerdictNoise {
 		d.verdict = VerdictDisagree
 	}
 	d.call, d.followUp = nil, nil
@@ -580,6 +675,24 @@ func (r *router) verified(tc *tradeCtx, ver int, it *item, res LLMResult, err er
 		}
 	default:
 		d.reason = "armed on regex, not cancelled (held, closed or edited since): " + why
+	}
+	r.finish(it, d, english)
+}
+
+// keptLLMDown keeps a call armed on the regex when its LLM check failed:
+// held confirmations are released as for a verified call.
+func (r *router) keptLLMDown(tc *tradeCtx, ver int, it *item, err error, english string) {
+	h := r.h
+	why := "LLM: " + err.Error()
+	d := decision{verdict: VerdictSent, reason: "armed on regex, LLM unavailable (" + why + "), kept"}
+	queued, ok := h.ctxs.verify(tc, ver)
+	if !ok {
+		d.reason = "armed on regex, LLM unavailable (" + why + "), not kept (held, closed or edited since)"
+	}
+	log.Printf("[tgsignal] ⚠️ call %d:%d kept on the regex: %s", it.m.ChatID, it.m.MsgID, why)
+	h.noteOutcome(it.m.ChatID, it.m.MsgID, "LLM_DOWN_KEPT: "+why)
+	for _, q := range queued {
+		r.sendActivate(tc, q, "held confirmation, call kept on the regex (LLM down)")
 	}
 	r.finish(it, d, english)
 }
@@ -1036,6 +1149,11 @@ func (r *router) publishCall(it *item, c model.TGSignal, verified bool) (*tradeC
 		return nil, 0, err
 	}
 	tc, ver := h.ctxs.open(c, verified, it.now)
+	for _, id := range it.fragIDs {
+		if id != m.MsgID {
+			h.ctxs.add(tc, inMsg{ChatID: m.ChatID, MsgID: id, Sent: m.Sent}, "part of the call")
+		}
+	}
 	lo, hi := model.TGRecvLagRange(recvLagMS(m.Sent, it.now))
 	log.Printf("[tgsignal] 📨 call %s (%s%s): BUY %s %d%s above %d SL %d (their targets %v) — sent→recv %d–%dms (clock-corrected), read %dms",
 		c.Key(), c.Source, editTag(m.Edited), c.Underlying, c.Strike, c.OptionType, c.TriggerPaise, c.SLPaise, c.Targets,

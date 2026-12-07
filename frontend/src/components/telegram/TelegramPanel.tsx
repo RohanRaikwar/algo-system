@@ -133,6 +133,9 @@ export function TelegramPanel() {
                                 return `${g.title} ${Math.round((100 * r.code) / Math.max(r.code + r.llm, 1))}% (${r.code}/${r.code + r.llm})`;
                             }).join(' · ') || '—'} />}
                         {!!tg?.poll_rps && <Field label="Poll" value={`${tg.poll_rps.toFixed(1)} req/s · call ${((tg.poll_hot_ms ?? 0) / 1000).toFixed(1)}s · other ${((tg.poll_cold_ms ?? 0) / 1000).toFixed(1)}s`} />}
+                        {st?.images && (st.images.ocr_today > 0 || st.images.dropped_today > 0 || st.images.queue > 0) && <Field label="Images today"
+                            value={`OCR ${st.images.ocr_today} · model ${Object.values(st.images.vision_today ?? {}).reduce((a, b) => a + b, 0)}${st.images.queue ? ` · waiting ${st.images.queue}` : ''}${st.images.dropped_today ? ` · not read (queue full) ${st.images.dropped_today}` : ''}`}
+                            tone={st.images.dropped_today ? 'text-sg-warn' : undefined} />}
                         {has(tg?.last_flood_at) && <Field label="Last FLOOD_WAIT" value={`${tg?.last_flood_sec ?? 0}s · ${ago(tg?.last_flood_at)}`} tone="text-sg-warn" />}
                     </div>
                 </Card>

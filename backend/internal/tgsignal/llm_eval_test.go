@@ -14,6 +14,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -94,4 +95,49 @@ func TestLLMEvalFastContext(t *testing.T) {
 		fmt.Printf("%-40.40q %5dms  %s %s about=%v conf=%s err=%v (%s)\n", m.text, time.Since(start).Milliseconds(), res.Kind, res.Action, res.AboutCall, res.Confidence, err, res.Reason)
 		time.Sleep(2 * time.Second)
 	}
+}
+
+// TestLLMEvalProvider reads the eval messages and Dec 7's misses with any
+// OpenAI-compatible provider (a second model for TG_LLM_<n>_*) and prints
+// each verdict with its API time.
+//
+//	EVAL_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai \
+//	EVAL_MODEL=gemini-3.5-flash-lite EVAL_API_KEY=… \
+//	go test -tags llmeval ./internal/tgsignal/ -run TestLLMEvalProvider -v
+func TestLLMEvalProvider(t *testing.T) {
+	base, key, model := os.Getenv("EVAL_BASE_URL"), os.Getenv("EVAL_API_KEY"), os.Getenv("EVAL_MODEL")
+	if base == "" || key == "" || model == "" {
+		t.Skip("EVAL_BASE_URL, EVAL_API_KEY, EVAL_MODEL not set")
+	}
+	r := NewOpenAIReader(base, key, model, "")
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	if err := r.CheckModel(ctx); err != nil {
+		cancel()
+		t.Fatalf("CheckModel: %v", err)
+	}
+	cancel()
+	call := "F&O | ⚡ INTRADAY\n\n🟢 BUY NIFTY PE 22800\n\n💰 Entry: Near Above 172.00\n🎯 Target:1st: ₹184.00 ,2nd:194\n🛑 Stop Loss: ₹166.00"
+	defs := Defaults{SLPoints: map[string]int64{"NIFTY": 10, "SENSEX": 30, "BANKNIFTY": 30}}
+	var ms []int64
+	for _, c := range []struct{ text, reply string }{
+		{"📊 SENSEX 84600 CE (10 DEC)\n\n📈 BUY ABOVE :  380\n\n🎯 TARGET : PREMIUM \n\n☠️ SL :  PREMIUM", ""},
+		{"NIFTY 26000 CE\nBuy Above ₹200++\nSL - 188\n\nTGT - 211-220++", ""},
+		{"Buy Above ₹200++", ""},
+		{"LTM 4500 ce\n\nBuy 185\n\nTgt paid Sl paid", ""},
+		{"Look look\n\nOne more new entry in 25900 pe\n\nBuy 180\n\nTrade running 200\n\nAgain big profit\n\nJoin fast", ""},
+		{"NIFTY 25900 PE 📊\n\nBUY. Range 175-80\n\nSL. 160\n\nTARGET 195+🎯", ""},
+		{call, ""},
+		{"Sl ctc kar lena", call},
+		{"jaldi niklo bhai", call},
+		{"Active 🔥", evalCtx},
+		{"Good morning traders, market opens in 10 minutes", ""},
+	} {
+		start := time.Now()
+		line := Explain(context.Background(), r, c.text, c.reply, c.reply != "", defs)
+		d := time.Since(start).Milliseconds()
+		ms = append(ms, d)
+		fmt.Printf("MSG: %.50q\n  %5dms => %s\n", c.text, d, line)
+	}
+	slices.Sort(ms)
+	fmt.Printf("p50 %dms, max %dms over %d reads\n", ms[len(ms)/2], ms[len(ms)-1], len(ms))
 }

@@ -56,11 +56,12 @@ type llmJob struct {
 	done     func(LLMResult, error)
 	queuedAt time.Time
 
-	key     uint64
-	cost    int
-	tries   int
-	tried   uint64                   // providers that read it, by index bit
-	waiters []func(LLMResult, error) // identical prompts read once
+	key      uint64
+	cost     int
+	tries    int
+	tried    uint64                   // providers that read it, by index bit
+	badModel map[string]bool          // models that gave a bad reply to it
+	waiters  []func(LLMResult, error) // identical prompts read once
 }
 
 // Attempts per job across providers, and the reading cache size.
@@ -164,6 +165,7 @@ func (d *dayUse) raiseTo(n int, now time.Time) {
 type llmProvider struct {
 	idx     int
 	name    string
+	model   string // "" if the reader does not say
 	reader  CallReader
 	cb      *circuitbreaker.CircuitBreaker
 	tokens  tokenBucket
@@ -271,8 +273,12 @@ func newLLMScheduler(lim llmLimits) *llmScheduler {
 func (s *llmScheduler) addProvider(name string, r CallReader, lim llmLimits) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	model := ""
+	if m, ok := r.(interface{ ModelName() string }); ok {
+		model = m.ModelName()
+	}
 	s.providers = append(s.providers, &llmProvider{
-		idx: len(s.providers), name: name, reader: r, cb: circuitbreaker.NewCircuitBreaker(3, 30*time.Second),
+		idx: len(s.providers), name: name, model: model, reader: r, cb: circuitbreaker.NewCircuitBreaker(3, 30*time.Second),
 		tokens: newBucket(lim.TPM), reqs: newBucket(lim.RPM), dayLimit: lim.TPD,
 	})
 }
@@ -458,8 +464,10 @@ func (s *llmScheduler) noiseBlocked(now time.Time) bool {
 }
 
 // order is the providers j may use, best first: ones that have not read
-// it before ones that have, healthy before sick. A sick provider is left
-// out while a healthy one exists. The caller holds s.mu.
+// it before ones that have, and among those not tried, another model
+// before one whose model already gave j a bad reply (three keys of one
+// model tend to make the same mistake); healthy before sick. A sick
+// provider is left out while a healthy one exists. The caller holds s.mu.
 func (s *llmScheduler) order(j *llmJob, now time.Time) []*llmProvider {
 	healthy := false
 	for _, p := range s.providers {
@@ -469,9 +477,9 @@ func (s *llmScheduler) order(j *llmJob, now time.Time) []*llmProvider {
 		}
 	}
 	out := make([]*llmProvider, 0, len(s.providers))
-	for _, tried := range []bool{false, true} {
+	for _, rank := range []int{0, 1, 2} {
 		for _, p := range s.providers {
-			if (j.tried&(1<<p.idx) != 0) != tried || (healthy && p.sick(now)) {
+			if s.rank(j, p) != rank || (healthy && p.sick(now)) {
 				continue
 			}
 			if j.prio == prioNoise && s.noisePct > 0 && p.dayFull(s.noisePct, now) {
@@ -481,6 +489,18 @@ func (s *llmScheduler) order(j *llmJob, now time.Time) []*llmProvider {
 		}
 	}
 	return out
+}
+
+// rank orders providers for j: 0 untried with a fresh model, 1 untried
+// with a model that already failed j, 2 tried.
+func (s *llmScheduler) rank(j *llmJob, p *llmProvider) int {
+	switch {
+	case j.tried&(1<<p.idx) != 0:
+		return 2
+	case p.model != "" && j.badModel[p.model]:
+		return 1
+	}
+	return 0
 }
 
 // attempt is one provider's read of a job.
@@ -524,19 +544,26 @@ func (s *llmScheduler) hedgeProvider(j *llmJob, first *llmProvider) *llmProvider
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
-	for _, p := range s.order(j, now) {
-		if p == first || p.sick(now) || now.Before(p.blocked) || !p.cb.Allow() {
-			continue
+	// Another model first: a key of the slow provider's model tends to be
+	// slow, or wrong, the same way. Same model only when no other can.
+	for _, otherModel := range []bool{true, false} {
+		for _, p := range s.order(j, now) {
+			if p == first || p.sick(now) || now.Before(p.blocked) || !p.cb.Allow() {
+				continue
+			}
+			if otherModel && first.model != "" && p.model == first.model {
+				continue
+			}
+			p.tokens.refill(now)
+			p.reqs.refill(now)
+			if p.tokens.wait(float64(j.cost)) > 0 || p.reqs.wait(1) > 0 {
+				continue
+			}
+			p.tokens.take(float64(j.cost))
+			p.reqs.take(1)
+			j.tried |= 1 << p.idx
+			return p
 		}
-		p.tokens.refill(now)
-		p.reqs.refill(now)
-		if p.tokens.wait(float64(j.cost)) > 0 || p.reqs.wait(1) > 0 {
-			continue
-		}
-		p.tokens.take(float64(j.cost))
-		p.reqs.take(1)
-		j.tried |= 1 << p.idx
-		return p
 	}
 	return nil
 }
@@ -622,6 +649,12 @@ func (s *llmScheduler) run(j *llmJob, p *llmProvider) {
 		}
 		s.store(j.key, res, now)
 	case errors.As(err, &re), isBadReply(err) && s.untried(j):
+		if isBadReply(err) && a.p.model != "" {
+			if j.badModel == nil {
+				j.badModel = make(map[string]bool)
+			}
+			j.badModel[a.p.model] = true
+		}
 		j.tries++
 		if j.tries < llmMaxTries*len(s.providers) {
 			log.Printf("[tgsignal] LLM %s failed (%v), %s read requeued", a.p.name, err, j.prio)

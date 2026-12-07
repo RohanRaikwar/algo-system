@@ -149,14 +149,14 @@ func TestHandlerSkipsTicksAndLLMDown(t *testing.T) {
 	if v, _ := verdictOf(t, j, 1); v != VerdictSkipped {
 		t.Fatalf("tick verdict %s", v)
 	}
-	// LLM down: the regex call arms, then is cancelled — a call buys only
-	// when both readers agree.
+	// LLM down: the regex call arms and is kept (no cancel): an LLM
+	// failure is no disagreement, and the call still waits for Active.
 	h.onMessage(context.Background(), msg(2, realCall), tNow)
-	if len(s.calls) != 1 || s.calls[0].Source != "REGEX_FIRST" || len(s.follows) != 1 || s.follows[0].Action != model.TGCancel {
+	if len(s.calls) != 1 || s.calls[0].Source != "REGEX_FIRST" || len(s.follows) != 0 {
 		t.Fatalf("llm down: %+v %+v", s.calls, s.follows)
 	}
-	if v, _ := verdictOf(t, j, 2); v != VerdictError {
-		t.Fatalf("llm down verdict %s", v)
+	if v, reason := verdictOf(t, j, 2); v != VerdictSent || !strings.Contains(reason, "kept") {
+		t.Fatalf("llm down verdict %s %q", v, reason)
 	}
 }
 

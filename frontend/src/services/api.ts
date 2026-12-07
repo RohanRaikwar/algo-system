@@ -386,6 +386,8 @@ export interface TelegramStatus {
     verdicts: Record<string, number>;
     /** Today's published readings per chat id: read by code (regex) or only by the LLM. */
     reads?: Record<string, { code: number; llm: number }>;
+    /** Image read of "Calls as images" channels, today. */
+    images?: { ocr: boolean; vision: boolean; ocr_today: number; dropped_today: number; queue: number; vision_today?: Record<string, number> };
 }
 
 /** One step of a call after it was read. ts and detail are missing on older rows. */

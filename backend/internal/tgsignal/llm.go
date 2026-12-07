@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -291,7 +292,15 @@ type OpenAIReader struct {
 	// prompt and schema (the fast model). Other messages get the full one.
 	ctxOnly bool
 	client  *http.Client
+	// noStrict: the API refused the strict json_schema format once
+	// (some OpenAI-compatible APIs do not take it); later reads ask for
+	// plain JSON with the keys named in the prompt at once.
+	noStrict atomic.Bool
 }
+
+// ModelName is the model this reader asks (the scheduler retries a bad
+// reply on another model first).
+func (r *OpenAIReader) ModelName() string { return r.model }
 
 // Usage is one request's token count.
 type Usage struct {
@@ -357,7 +366,8 @@ func (r *OpenAIReader) CheckModel(ctx context.Context) error {
 	}
 	var ids []string
 	for _, m := range list.Data {
-		if m.ID == r.model {
+		// Gemini's OpenAI API lists "models/gemini-…".
+		if m.ID == r.model || strings.TrimPrefix(m.ID, "models/") == r.model {
 			return nil
 		}
 		ids = append(ids, m.ID)
@@ -401,6 +411,11 @@ func (r *OpenAIReader) Read(ctx context.Context, text, contextText string) (LLMR
 	if r.reasoning != "" {
 		req["reasoning_effort"] = r.reasoning
 	}
+	if r.noStrict.Load() {
+		req["response_format"] = map[string]any{"type": "json_object"}
+		msgs := req["messages"].([]map[string]string)
+		msgs[0] = map[string]string{"role": "system", "content": msgs[0]["content"] + "\n\n" + jsonKeysHint(schema)}
+	}
 	body, err := json.Marshal(req)
 	if err != nil {
 		return LLMResult{}, err
@@ -443,6 +458,7 @@ func (r *OpenAIReader) Read(ctx context.Context, text, contextText string) (LLMR
 func (r *OpenAIReader) postValid(ctx context.Context, body []byte, fast bool) (LLMResult, error) {
 	res, err := r.post(ctx, body)
 	if err == nil {
+		res.normalize()
 		err = res.valid(fast)
 	}
 	return res, err
@@ -460,6 +476,50 @@ var (
 	validConfidence  = map[string]bool{"": true, "high": true, "medium": true, "low": true}
 	validOptionTypes = map[string]bool{"": true, "CE": true, "PE": true}
 )
+
+// Synonyms models write for the enum values. Only unambiguous ones: a
+// follow-up "buy" could be an activation or a new call, so it stays bad.
+var (
+	kindSynonyms = map[string]string{
+		"call": "new_call", "new": "new_call", "newcall": "new_call", "new call": "new_call", "buy": "new_call", "trade": "new_call",
+		"followup": "follow_up", "follow-up": "follow_up", "follow up": "follow_up", "update": "follow_up",
+		"none": "noise", "other": "noise", "spam": "noise", "promo": "noise", "promotion": "noise",
+	}
+	actionSynonyms = map[string]string{
+		"active": "activate", "activated": "activate", "activation": "activate",
+		"close": "exit", "book": "exit", "book_profit": "exit", "exit_all": "exit", "square_off": "exit",
+		"sl": "sl_hit", "stoploss_hit": "sl_hit", "stop_loss_hit": "sl_hit", "stop_hit": "sl_hit",
+		"target": "target_hit", "tgt_hit": "target_hit", "targets_hit": "target_hit", "target_achieved": "target_hit",
+		"trail_sl": "move_sl", "trail": "move_sl", "modify_sl": "move_sl", "update_sl": "move_sl",
+		"targets": "set_targets", "update_targets": "set_targets",
+		"cancelled": "cancel", "canceled": "cancel",
+		"no_action": "none", "nothing": "none", "null": "none",
+	}
+	optionTypeSynonyms = map[string]string{"CALL": "CE", "PUT": "PE", "C": "CE", "P": "PE"}
+)
+
+// normalize maps the enum spellings models use onto the schema's values
+// before valid checks them: lenient reading, strict deciding. A new call's
+// action is never read by decide, so any value there is dropped.
+func (r *LLMResult) normalize() {
+	norm := func(v string) string { return strings.ToLower(strings.TrimSpace(v)) }
+	r.Kind = norm(r.Kind)
+	if k, ok := kindSynonyms[r.Kind]; ok {
+		r.Kind = k
+	}
+	r.Action = strings.ReplaceAll(norm(r.Action), " ", "_")
+	if a, ok := actionSynonyms[r.Action]; ok {
+		r.Action = a
+	}
+	if r.Kind == "new_call" && !validActions[r.Action] {
+		r.Action = ""
+	}
+	r.Confidence = norm(r.Confidence)
+	r.OptionType = strings.ToUpper(strings.TrimSpace(r.OptionType))
+	if o, ok := optionTypeSynonyms[r.OptionType]; ok {
+		r.OptionType = o
+	}
+}
 
 // valid checks a reading's enum fields (errBadJSON if one is off).
 func (r LLMResult) valid(fast bool) error {
@@ -510,6 +570,14 @@ func isBadReply(err error) bool {
 	return errors.Is(err, errBadGeneration) || errors.Is(err, errTruncated) || errors.Is(err, errBadJSON)
 }
 
+// strictRefused reports a 400 that refuses the json_schema response
+// format itself (not a reply that failed it).
+func strictRefused(body []byte) bool {
+	b := bytes.ToLower(body)
+	return bytes.Contains(b, []byte("response_format")) || bytes.Contains(b, []byte("json_schema")) ||
+		bytes.Contains(b, []byte("response_schema"))
+}
+
 // post sends one request.
 func (r *OpenAIReader) post(ctx context.Context, body []byte) (LLMResult, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, r.baseURL+"/chat/completions", bytes.NewReader(body))
@@ -530,6 +598,12 @@ func (r *OpenAIReader) post(ctx context.Context, body []byte) (LLMResult, error)
 		if resp.StatusCode == http.StatusBadRequest &&
 			(bytes.Contains(b, []byte("json_validate_failed")) || bytes.Contains(b, []byte("does not match the expected schema"))) {
 			return LLMResult{}, fmt.Errorf("%w: %v", errBadGeneration, err)
+		}
+		if resp.StatusCode == http.StatusBadRequest && strictRefused(b) {
+			// The API does not take the strict schema: the read is
+			// retried in plain JSON mode, and later reads skip it.
+			r.noStrict.Store(true)
+			return LLMResult{}, fmt.Errorf("%w: strict schema refused: %v", errBadGeneration, err)
 		}
 		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
 			re := &rateError{wait: retryAfter(resp.Header.Get("Retry-After")), rate: rate, err: err}
@@ -556,7 +630,12 @@ func (r *OpenAIReader) post(ctx context.Context, body []byte) (LLMResult, error)
 		return LLMResult{}, fmt.Errorf("%w: no choices", errBadJSON)
 	}
 	var res LLMResult
-	if err := json.Unmarshal([]byte(out.Choices[0].Message.Content), &res); err != nil {
+	content := out.Choices[0].Message.Content
+	if json.Unmarshal([]byte(content), &res) != nil {
+		res = LLMResult{}
+		content = extractJSON(content) // a code fence or prose around it
+	}
+	if err := json.Unmarshal([]byte(content), &res); err != nil {
 		if out.Choices[0].FinishReason == "length" {
 			return LLMResult{}, fmt.Errorf("%w: %v", errTruncated, err)
 		}
