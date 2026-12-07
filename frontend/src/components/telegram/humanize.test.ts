@@ -1,5 +1,5 @@
 import { describe as group, expect, it } from 'vitest';
-import { contract, describe, duration, hint, rupees, stepName } from './humanize';
+import { armedLevels, contract, describe, duration, hint, rupees, stepName } from './humanize';
 
 group('helpers', () => {
     it('formats money, contracts and durations', () => {
@@ -48,6 +48,13 @@ group('describe', () => {
 });
 
 group('wait for Active', () => {
+    it('reads a range call (entry low to range top)', () => {
+        expect(describe('ARMED', 'NIFTY08DEC2625900PE above 17500 to 18000 SL 16000 (AGREE), waits 90m for Active')).toBe(
+            'Waiting for the caller to confirm (Active) on NIFTY 25900 PE (8 Dec): entry ₹175.00–₹180.00, stop loss ₹160.00. Waits up to 90 min, then drops. Read by: ' + describe('ARMED', 'X above 1 SL 1 (AGREE), waits 1m for Active').split('Read by: ')[1]);
+        expect(armedLevels('X above 17500 to 18000 SL 16000 (AGREE), waits 90m')).toEqual({ entry: 17500, entryHigh: 18000, stop: 16000 });
+        expect(armedLevels('X above 17500 SL 16000 (AGREE), waits 90m')).toEqual({ entry: 17500, stop: 16000 });
+    });
+
     it('reads the waiting call, the stop touch, Active and the expiry', () => {
         expect(describe('ARMED', 'NIFTY01DEC2625800PE above 10500 SL 10300 (REGEX_FIRST), waits 90m for Active')).toBe(
             'Waiting for the caller to confirm (Active) on NIFTY 25800 PE (1 Dec): entry ₹105.00, stop loss ₹103.00. Waits up to 90 min, then drops. Read by: fast pattern read, LLM checks after.');

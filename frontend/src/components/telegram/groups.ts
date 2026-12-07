@@ -35,7 +35,8 @@ export interface Trade {
     token?: string;
     exchange?: string;
     /** Entry and stop from the latest ARMED event, paise. */
-    levels?: { entry: number; stop: number };
+    /** entryHigh: top of a range call ("Range 175-80"). */
+    levels?: { entry: number; entryHigh?: number; stop: number };
 }
 
 export interface Group {
@@ -197,6 +198,27 @@ export function buildTrades(messages: TelegramMessage[], chatId: number, now = D
  * The followed groups (chats list order), plus any chat seen in the
  * messages but no longer followed. Newest activity first.
  */
+/** One IST day of a group's trades ("" = no date). */
+export interface TradeDay {
+    day: string;
+    trades: Trade[];
+}
+
+/** Splits trades (newest first) into IST days, newest day first; trades
+ *  with no readable date come last. Order inside a day is kept. */
+export function groupByDay(trades: Trade[]): TradeDay[] {
+    const byDay = new Map<string, Trade[]>();
+    for (const t of trades) {
+        const day = istDay(t.versions[0]?.sent_at ?? '');
+        const list = byDay.get(day);
+        if (list) list.push(t);
+        else byDay.set(day, [t]);
+    }
+    return [...byDay.entries()]
+        .map(([day, list]) => ({ day, trades: list }))
+        .sort((a, b) => (a.day === '' ? 1 : b.day === '' ? -1 : b.day.localeCompare(a.day)));
+}
+
 export function buildGroups(
     messages: TelegramMessage[],
     chats: number[],

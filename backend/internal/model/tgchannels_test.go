@@ -34,3 +34,15 @@ func TestValidateTGChannels(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateTGChannelsBuyOnPriceAndCap(t *testing.T) {
+	got, err := ValidateTGChannels([]TGChannel{{ChatID: 1229490141, Title: "Nifty call", WaitActive: true, BuyOnPrice: true, EntryCapPaise: 1000}})
+	if err != nil || got[0].WaitActive || !got[0].BuyOnPrice || got[0].EntryCapPaise != 1000 {
+		t.Fatalf("%+v %v", got, err)
+	}
+	for _, capP := range []int64{-1, MaxTGChannelEntryCapPaise + 1} {
+		if _, err := ValidateTGChannels([]TGChannel{{ChatID: 7, EntryCapPaise: capP}}); err == nil {
+			t.Errorf("cap %d accepted", capP)
+		}
+	}
+}

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -313,7 +314,11 @@ func (svc *Service) armTGSignal(ctx context.Context, call model.TGSignal, now ti
 	if err != nil {
 		return res, err
 	}
-	detail := fmt.Sprintf("%s above %d SL %d (%s), waits %dm", info.Symbol, call.TriggerPaise, call.SLPaise, call.Source, svc.cfg.TGArmMin)
+	entry := strconv.FormatInt(call.TriggerPaise, 10)
+	if call.EntryHighPaise > call.TriggerPaise {
+		entry += " to " + strconv.FormatInt(call.EntryHighPaise, 10) // a range call
+	}
+	detail := fmt.Sprintf("%s above %s SL %d (%s), waits %dm", info.Symbol, entry, call.SLPaise, call.Source, svc.cfg.TGArmMin)
 	if tg.WaitsActive() {
 		detail += " for Active"
 	}

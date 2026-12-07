@@ -22,6 +22,25 @@ import (
 // the list; reads (every message) take no lock.
 type chatSet struct {
 	p atomic.Pointer[map[int64]bool]
+	// price: chats that buy on price, no caller confirmation
+	// (TGChannel.BuyOnPrice).
+	price atomic.Pointer[map[int64]bool]
+}
+
+// buysOnPrice reports a chat the dashboard marks buy-on-price.
+func (c *chatSet) buysOnPrice(id int64) bool {
+	if m := c.price.Load(); m != nil {
+		return (*m)[id]
+	}
+	return false
+}
+
+func (c *chatSet) setPrice(ids []int64) {
+	m := make(map[int64]bool, len(ids))
+	for _, id := range ids {
+		m[id] = true
+	}
+	c.price.Store(&m)
 }
 
 func newChatSet(ids []int64) *chatSet {
@@ -123,9 +142,14 @@ func (svc *Service) applyChannels(raw string) {
 		return
 	}
 	ids := make([]int64, len(list))
+	var price []int64
 	for i, c := range list {
 		ids[i] = c.ChatID
+		if c.BuyOnPrice {
+			price = append(price, c.ChatID)
+		}
 	}
+	svc.h.chats.setPrice(price)
 	slices.Sort(ids)
 	if slices.Equal(ids, svc.h.chats.ids()) {
 		return

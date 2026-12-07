@@ -42,20 +42,27 @@ func (svc *Service) applyTGChannels(ctx context.Context, list []model.TGChannel,
 	chats := make(map[int64]*strategy.TelegramSignal, len(list))
 	paused := make(map[int64]bool)
 	for _, c := range list {
-		if svc.cfg.TGConfirmAll {
-			c.WaitActive = true // every call needs the caller's confirmation
-		}
+		// Every call needs the caller's confirmation with CONFIRM_ALL,
+		// except on a channel the dashboard marks buy-on-price.
+		c.WaitActive = !c.BuyOnPrice && (svc.cfg.TGConfirmAll || c.WaitActive)
 		s := svc.tgByNameLocked(c.Strategy)
 		if s == nil {
 			sc := svc.tgStrategyConfig(svc.cfg)
 			sc.WaitActive = c.WaitActive
+			sc.ChannelCapPaise = c.EntryCapPaise
 			s = strategy.NewTelegramSignal(c.Strategy, svc.cfg.Qty, sc)
 			svc.tgStrategies = append(svc.tgStrategies, s)
 			svc.wireTGStrategy(s)
 			created = append(created, s)
-		} else if s.WaitsActive() != c.WaitActive {
-			s.SetWaitActive(c.WaitActive)
-			log.Printf("[stratengine] Telegram %s: wait for Active → %v", s.Name(), c.WaitActive)
+		} else {
+			if s.WaitsActive() != c.WaitActive {
+				s.SetWaitActive(c.WaitActive)
+				log.Printf("[stratengine] Telegram %s: wait for Active → %v (buy on price %v)", s.Name(), c.WaitActive, c.BuyOnPrice)
+			}
+			if s.EntryCap() != c.EntryCapPaise {
+				s.SetEntryCap(c.EntryCapPaise)
+				log.Printf("[stratengine] Telegram %s: channel entry cap → %d paise (0 = index default)", s.Name(), c.EntryCapPaise)
+			}
 		}
 		chats[c.ChatID] = s
 		if c.Paused {

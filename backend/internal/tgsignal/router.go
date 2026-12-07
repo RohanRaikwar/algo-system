@@ -369,13 +369,18 @@ func (r *router) editUnreadAs(tc *tradeCtx, it *item, english, why string) {
 }
 
 // sameCall reports an edit that changes none of the call's levels: the
-// contract, entry, a stop read from the message, and the caller's
+// contract, entry (and its range top), a stop read from the message, and the caller's
 // targets (default levels on either side are not compared).
 func sameCall(old, edit model.TGSignal) bool {
 	if edit.Underlying != "" && (normalizeUnderlying(edit.Underlying) != old.Underlying || edit.Strike != old.Strike || edit.OptionType != old.OptionType) {
 		return false
 	}
 	if edit.TriggerPaise != old.TriggerPaise {
+		return false
+	}
+	// A range top only the regex reads: an edit without one (the LLM's
+	// reading) does not change it.
+	if edit.EntryHighPaise != 0 && edit.EntryHighPaise != old.EntryHighPaise {
 		return false
 	}
 	if !edit.SLDefault && !old.SLDefault && edit.SLPaise != old.SLPaise {
@@ -560,6 +565,10 @@ func (r *router) inChat(it *item, path chatPath, replyCall bool) {
 		r.finish(it, r.publish(it, decideRegex(it.rx, it.rxErr)), "")
 		r.release(it.m)
 	case pathCall:
+		if h.chats.buysOnPrice(it.m.ChatID) && h.sched != nil {
+			r.verifyFirst(it)
+			return
+		}
 		r.armFirst(it)
 	case pathLLM:
 		prio := prioNoise
@@ -611,6 +620,36 @@ func (r *router) armFirst(it *item) {
 	r.release(it.m)
 	r.read(prioVerify, it, h.replyText(it.m), func(res LLMResult, err error) {
 		tc.w.box.push(func() { r.verified(tc, ver, it, res, err) })
+	})
+}
+
+// verifyFirst handles a regex call on a buy-on-price channel. Nothing
+// waits for the caller there (the first tick at the entry buys), so the
+// call is published only after the LLM check, with the LLM's stop and
+// targets when the regex had defaults. An LLM failure publishes the
+// regex call (an outage is no disagreement); a disagreement drops it.
+func (r *router) verifyFirst(it *item) {
+	h := r.h
+	r.read(prioVerify, it, h.replyText(it.m), func(res LLMResult, err error) {
+		r.chatBox(it.m.ChatID).push(func() {
+			english := r.readDone(it, res, err)
+			lr := llmWithDefaultSL(res, h.defs)
+			d := decide(it.rx, it.rxErr, lr, err)
+			switch {
+			case errors.Is(err, ErrLLMStale):
+				d = decision{verdict: VerdictStale, reason: err.Error()}
+			case err == nil && d.call != nil && d.call.Source == "AGREE":
+				if lc := lr.Call(); d.call.SLDefault && !lc.SLDefault && lc.SLPaise > d.call.SLPaise && lc.SLPaise < d.call.TriggerPaise {
+					d.call.SLPaise, d.call.SLDefault = lc.SLPaise, false
+				}
+				if t := betterTargets(*d.call, res.Call().Targets, h.targetMaxR); t != nil {
+					d.call.Targets, d.call.TargetsDefault = t, false
+				}
+			}
+			d.reason = "buy on price, LLM checked first: " + d.reason
+			r.finish(it, r.publish(it, d), english)
+			r.release(it.m)
+		})
 	})
 }
 

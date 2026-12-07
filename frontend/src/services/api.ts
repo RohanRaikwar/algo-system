@@ -448,6 +448,10 @@ export interface TelegramChannel {
     strategy: string;
     /** Buy only on the caller's "Active", not when the price crosses entry. */
     wait_active: boolean;
+    /** Buy when the price reaches the entry, no caller confirmation (wins over STRAT_TG_CONFIRM_ALL). */
+    buy_on_price?: boolean;
+    /** The channel's entry cap in paise above the call's entry; 0/absent = the per-index default. */
+    entry_cap_paise?: number;
     /** Keep following, take no new calls. */
     paused?: boolean;
 }

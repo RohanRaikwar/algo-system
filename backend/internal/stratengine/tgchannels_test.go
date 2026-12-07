@@ -84,3 +84,29 @@ func TestApplyTGChannelsConfirmAll(t *testing.T) {
 		t.Fatal("toggle switched confirmation off")
 	}
 }
+
+// With STRAT_TG_CONFIRM_ALL every channel waits for the caller, except a
+// channel marked buy-on-price; a channel's own entry cap reaches its
+// strategy.
+func TestApplyTGChannelsBuyOnPrice(t *testing.T) {
+	svc, _ := tgService(&offlineFake{known: map[int64]bool{24500: true}})
+	svc.tfEngine = strategy.NewTFEngine(8)
+	svc.cfg.TGConfirmAll = true
+	ctx := context.Background()
+	svc.applyTGChannels(ctx, []model.TGChannel{
+		{ChatID: 1, Strategy: "TG_A"},
+		{ChatID: 2, Strategy: "TG_B", BuyOnPrice: true, EntryCapPaise: 1000},
+	}, false)
+	if !svc.tgForChat(1).WaitsActive() {
+		t.Fatal("TG_A: CONFIRM_ALL not applied")
+	}
+	b := svc.tgForChat(2)
+	if b.WaitsActive() || b.EntryCap() != 1000 {
+		t.Fatalf("TG_B: wait %v cap %d", b.WaitsActive(), b.EntryCap())
+	}
+	// Switched back on the dashboard: waits again, index cap.
+	svc.applyTGChannels(ctx, []model.TGChannel{{ChatID: 2, Strategy: "TG_B"}}, false)
+	if !b.WaitsActive() || b.EntryCap() != 0 {
+		t.Fatalf("TG_B back: wait %v cap %d", b.WaitsActive(), b.EntryCap())
+	}
+}

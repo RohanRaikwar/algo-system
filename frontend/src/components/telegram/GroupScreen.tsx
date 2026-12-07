@@ -7,8 +7,8 @@ import { Empty } from '@/components/ui/empty';
 import { Switch } from '@/components/ui/switch';
 import { ChatThread, EventList, MessageBubble, TONE_BADGE } from './chat';
 import { GroupAvatar } from './GroupList';
-import { arrivedAt, tradeTimeline, type Group, type Trade } from './groups';
-import { time } from './shared';
+import { arrivedAt, groupByDay, tradeTimeline, type Group, type Trade } from './groups';
+import { dayLabel, time } from './shared';
 import { rupees } from './humanize';
 import { useOptionLTPStore } from '../../store/useOptionLTPStore';
 import { timelineParts, versionStages } from './timeline';
@@ -50,7 +50,7 @@ function LivePrice({ t }: { t: Trade }) {
                     {!ltp && t.token && <span className="text-sg-faint">no tick yet (not subscribed now)</span>}
                 </>
             )}
-            {entry !== undefined && <span className="text-sg-muted">entry {rupees(entry)}</span>}
+            {entry !== undefined && <span className="text-sg-muted">entry {rupees(entry)}{t.levels?.entryHigh ? `–${rupees(t.levels.entryHigh)}` : ''}</span>}
             {stop !== undefined && <span className="text-sg-muted">stop {rupees(stop)}</span>}
         </div>
     );
@@ -138,6 +138,7 @@ export function GroupScreen({ group, trades, messages, phone, onBack }: Props) {
 
     const shown = trades.filter(t => filter === 'all' || (filter === 'open' ? t.status.open : !t.status.open));
     const openCount = trades.filter(t => t.status.open).length;
+    const days = useMemo(() => groupByDay(shown), [shown]);
 
     // Messages that are not a call and not linked to one.
     const loose = useMemo(() => {
@@ -190,10 +191,22 @@ export function GroupScreen({ group, trades, messages, phone, onBack }: Props) {
                     <p>{trades.length === 0 ? 'No calls from this group in the last 100 messages.' : 'No trades match this filter.'}</p>
                 </Empty>
             ) : (
-                <div className="flex flex-col gap-[8px]">
-                    {shown.map((t, i) => (
-                        <TradeCard key={`${t.chatId}:${t.msgId}`} t={t} phone={phone} defaultOpen={i === 0 && t.status.open} />
-                    ))}
+                <div className="flex flex-col gap-[14px]">
+                    {days.map(d => {
+                        const open = d.trades.filter(t => t.status.open).length;
+                        return (
+                            <Section
+                                key={d.day || 'unknown'}
+                                title={`${d.day ? dayLabel(d.day) : 'Unknown date'} · ${d.trades.length} ${d.trades.length === 1 ? 'trade' : 'trades'}${open ? ` · ${open} open` : ''}`}
+                            >
+                                <div className="flex flex-col gap-[8px]">
+                                    {d.trades.map(t => (
+                                        <TradeCard key={`${t.chatId}:${t.msgId}`} t={t} phone={phone} defaultOpen={t === shown[0] && t.status.open} />
+                                    ))}
+                                </div>
+                            </Section>
+                        );
+                    })}
                 </div>
             )}
 

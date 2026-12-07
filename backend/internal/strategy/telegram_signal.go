@@ -89,6 +89,9 @@ type TelegramSignalConfig struct {
 	// default NIFTY=1). It wins over Lots and DefaultTargetLots. A trade of
 	// one lot cannot be split, so it sells whole at the first target.
 	LotsByIndex map[string]int64
+	// ChannelCapPaise is the channel's entry cap from the dashboard
+	// (TGChannel.EntryCapPaise), over EntryCapByIndex; 0 = not set.
+	ChannelCapPaise int64
 }
 
 // TGArm is a call waiting for its trigger, with its contract resolved.
@@ -223,6 +226,21 @@ func (s *TelegramSignal) SetWaitActive(v bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.cfg.WaitActive = v
+}
+
+// SetEntryCap sets the channel's entry cap (premium paise above the
+// call's entry) over the per-index caps; 0 = the per-index cap.
+func (s *TelegramSignal) SetEntryCap(p int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cfg.ChannelCapPaise = p
+}
+
+// EntryCap is the channel's own entry cap (SetEntryCap); 0 = not set.
+func (s *TelegramSignal) EntryCap() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cfg.ChannelCapPaise
 }
 
 // firstTickDetail names the premium and the feed's lag (exchange time to
@@ -975,12 +993,22 @@ func (s *TelegramSignal) expire(now time.Time) {
 }
 
 // capFor is the entry cap (premium paise above the call's entry) for c's
-// underlying; 0 = no cap (software trigger and chased order).
+// underlying (or the channel's own cap, SetEntryCap); 0 = no cap
+// (software trigger and chased order). A range
+// call ("Range 175-80") caps at the range top instead, tighter or wider
+// than the index cap; with no cap configured it stays uncapped.
 func (s *TelegramSignal) capFor(c model.TGSignal) int64 {
-	if v, ok := s.cfg.EntryCapByIndex[strings.ToUpper(c.Underlying)]; ok {
-		return v
+	v, ok := s.cfg.EntryCapByIndex[strings.ToUpper(c.Underlying)]
+	if !ok {
+		v = s.cfg.EntryCapPaise
 	}
-	return s.cfg.EntryCapPaise
+	if s.cfg.ChannelCapPaise > 0 {
+		v = s.cfg.ChannelCapPaise // the dashboard's cap for this channel
+	}
+	if v > 0 && c.EntryHighPaise > c.TriggerPaise {
+		return c.EntryHighPaise - c.TriggerPaise
+	}
+	return v
 }
 
 func (s *TelegramSignal) enter(a TGArm, price int64, now time.Time) *Signal {
@@ -1135,6 +1163,9 @@ func (s *TelegramSignal) modifyEntry(held bool, armIdx int, f model.TGFollowUp) 
 	shift := f.NewEntryPaise - c.TriggerPaise
 	oldEntry, oldSL := c.TriggerPaise, c.SLPaise
 	c.TriggerPaise = f.NewEntryPaise
+	if c.EntryHighPaise > 0 {
+		c.EntryHighPaise += shift // the range keeps its width
+	}
 	c.SLPaise = max(c.SLPaise+shift, 5)
 	if shift > 0 {
 		a.AboveSL = a.Last > c.SLPaise
