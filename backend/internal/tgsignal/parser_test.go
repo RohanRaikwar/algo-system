@@ -100,3 +100,87 @@ func TestParse_BankNifty(t *testing.T) {
 		t.Fatalf("LLM underlying = %q", got)
 	}
 }
+
+// Range calls (channel 1484139581, Dec 7): "Range 175-80" is a buy between
+// ₹175 and ₹180; the entry is the low end and the top caps the LIMIT.
+func TestParseRange(t *testing.T) {
+	cases := []struct {
+		name           string
+		text           string
+		strike         int64
+		opt            string
+		trig, high, sl int64
+		targets        []int64
+	}{
+		{"shorthand 175-80", "NIFTY 25900 PE 📊\n\nBUY. Range 175-80\n\nSL. 160\n\nTARGET 195+🎯",
+			25900, "PE", 17500, 18000, 16000, []int64{19500}},
+		{"shorthand 175-78", "NIFTY 25700 CE 📊\n\nBUY. Range 175-78\n\nSL. 160\n\nTARGET 190+🎯",
+			25700, "CE", 17500, 17800, 16000, []int64{19000}},
+		{"shorthand 130-35", "NIFTY 25750 CE 📊\n\nBUY. Range 130-35\n\nSL. 115\n\nTARGET 145+🎯",
+			25750, "CE", 13000, 13500, 11500, []int64{14500}},
+		{"abc typo", "NIFTY 25850 PE 📊\n\nBUY. Abc 180\n\nSL. 165\n\nTARGET 195+🎯",
+			25850, "PE", 18000, 0, 16500, []int64{19500}},
+		{"abv", "BUY NIFTY 25850 PE ABV 180 SL 165 TGT 195",
+			25850, "PE", 18000, 0, 16500, []int64{19500}},
+		{"entry full range", "BUY NIFTY 25900 PE\nEntry 175-180\nSL 160\nTarget 195",
+			25900, "PE", 17500, 18000, 16000, []int64{19500}},
+		{"range to", "BUY NIFTY 25900 PE\nRange 175 to 180\nSL 160\nTarget 195",
+			25900, "PE", 17500, 18000, 16000, []int64{19500}},
+		{"between", "BUY NIFTY 25900 PE BETWEEN 98-102 SL 85 TGT 120",
+			25900, "PE", 9800, 10200, 8500, []int64{12000}},
+		{"range too wide ignored", "BUY NIFTY 25900 PE\nRange 175-260\nSL 160\nTarget 300",
+			25900, "PE", 17500, 0, 16000, []int64{30000}},
+		{"no range above", "BUY NIFTY 24500 CE\nABOVE 120\nTARGET 140 / 160\nSL 100",
+			24500, "CE", 12000, 0, 10000, []int64{14000, 16000}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			s, err := Parse(c.text)
+			if err != nil {
+				t.Fatalf("Parse: %v", err)
+			}
+			if s.Strike != c.strike || s.OptionType != c.opt || s.TriggerPaise != c.trig ||
+				s.EntryHighPaise != c.high || s.SLPaise != c.sl || !slices.Equal(s.Targets, c.targets) {
+				t.Fatalf("got %+v", s)
+			}
+		})
+	}
+}
+
+func TestRangeHigh(t *testing.T) {
+	cases := []struct {
+		low  int64
+		hi   string
+		want int64
+	}{
+		{17500, "80", 18000}, {17500, "78", 17800}, {13000, "35", 13500},
+		{17500, "180", 18000}, {9800, "102", 10200}, {9500, "9", 9900},
+		{17500, "175", 0}, {17500, "260", 0}, {17550, "80.5", 18050},
+	}
+	for _, c := range cases {
+		if got := rangeHigh(c.low, c.hi); got != c.want {
+			t.Errorf("rangeHigh(%d, %q) = %d, want %d", c.low, c.hi, got, c.want)
+		}
+	}
+}
+
+// An edit that reads a different range top changes the call; an edit
+// read without one (the LLM's reading) does not.
+func TestSameCallRange(t *testing.T) {
+	old, err := Parse("NIFTY 25900 PE\nBUY. Range 175-80\nSL. 160\nTARGET 195")
+	if err != nil {
+		t.Fatal(err)
+	}
+	edit := old
+	if !sameCall(old, edit) {
+		t.Fatal("same range read as a change")
+	}
+	edit.EntryHighPaise = 0
+	if !sameCall(old, edit) {
+		t.Fatal("edit without a range top read as a change")
+	}
+	edit.EntryHighPaise = 17800
+	if sameCall(old, edit) {
+		t.Fatal("new range top read as the same call")
+	}
+}

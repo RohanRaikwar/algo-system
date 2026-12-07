@@ -16,6 +16,12 @@ type TGChannel struct {
 	// WaitActive: buy only on the caller's confirmation ("Active"), not
 	// when the price crosses the entry.
 	WaitActive bool `json:"wait_active"`
+	// BuyOnPrice: buy when the price reaches the entry, with no caller
+	// confirmation, even with STRAT_TG_CONFIRM_ALL. Clears WaitActive.
+	BuyOnPrice bool `json:"buy_on_price,omitempty"`
+	// EntryCapPaise: the channel's entry cap (premium paise above the
+	// call's entry); 0 = the per-index default.
+	EntryCapPaise int64 `json:"entry_cap_paise,omitempty"`
 	// Paused: keep following (open trades still get their follow-ups) but
 	// take no new calls.
 	Paused bool `json:"paused,omitempty"`
@@ -28,6 +34,9 @@ type TGDialog struct {
 	// Channel: a broadcast channel or supergroup (polled); false = basic group.
 	Channel bool `json:"channel"`
 }
+
+// MaxTGChannelEntryCapPaise is the largest per-channel entry cap (₹50).
+const MaxTGChannelEntryCapPaise = 5000
 
 // TGChannelPrefix starts every channel strategy name.
 const TGChannelPrefix = "TG_"
@@ -85,6 +94,12 @@ func ValidateTGChannels(list []TGChannel) ([]TGChannel, error) {
 			return nil, fmt.Errorf("strategy %s used by chats %d and %d", c.Strategy, other, c.ChatID)
 		}
 		seenName[c.Strategy] = c.ChatID
+		if c.BuyOnPrice {
+			c.WaitActive = false
+		}
+		if c.EntryCapPaise < 0 || c.EntryCapPaise > MaxTGChannelEntryCapPaise {
+			return nil, fmt.Errorf("chat %d: entry cap %d paise, use 0 to %d", c.ChatID, c.EntryCapPaise, MaxTGChannelEntryCapPaise)
+		}
 		out = append(out, c)
 	}
 	return out, nil

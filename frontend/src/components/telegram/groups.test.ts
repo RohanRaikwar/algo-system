@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { TelegramMessage } from '../../services/api';
-import { buildGroups, buildTrades, linkedCall, llmStatus, tradeStatus, tradeTimeline } from './groups';
+import { buildGroups, buildTrades, groupByDay, linkedCall, llmStatus, tradeStatus, tradeTimeline } from './groups';
 import type { TradeEvent } from './timeline';
 
 const at = (hms: string) => `2026-11-30T${hms}Z`;
@@ -142,5 +142,20 @@ describe('wait for Active status', () => {
             ],
         })], 42)[0];
         expect(t.levels).toEqual({ entry: 25000, stop: 21700 });
+    });
+});
+
+describe('groupByDay', () => {
+    it('splits trades by IST day, newest day first, undated last', () => {
+        const trade = (msgId: number, sent: string) => ({ msgId, versions: [m({ msg_id: msgId, sent_at: sent })] }) as unknown as Parameters<typeof groupByDay>[0][number];
+        const days = groupByDay([
+            trade(5, '2026-11-30T23:30:00Z'), // 05:00 IST, Dec 1
+            trade(4, '2026-11-30T04:00:00Z'),
+            trade(3, '2026-11-30T03:00:00Z'),
+            trade(2, 'bad'),
+            trade(1, '2026-11-29T05:00:00Z'),
+        ]);
+        expect(days.map(d => d.day)).toEqual(['2026-12-01', '2026-11-30', '2026-11-29', '']);
+        expect(days[1].trades.map(t => t.msgId)).toEqual([4, 3]);
     });
 });

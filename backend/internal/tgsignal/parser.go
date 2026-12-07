@@ -28,9 +28,13 @@ var (
 	reBankNifty = regexp.MustCompile(`\bBANK\s*NIFTY\b|\bNIFTY\s*BANK\b`)
 	// "24500 CE" or "PE 22750".
 	reContract = regexp.MustCompile(`\b(\d{4,6})\s*(CE|PE|CALL|PUT)\b|\b(CE|PE|CALL|PUT)\s*(\d{4,6})\b`)
-	reTrigger  = regexp.MustCompile(`\b(?:ENTRY|ABOVE|NEAR|AROUND|BUY\s+AT)\b|@`)
-	reSL       = regexp.MustCompile(`\b(?:SL|STOP\s*LOSS|STOPLOSS)\b`)
-	reTarget   = regexp.MustCompile(`\b(?:TARGETS?|TGTS?|TG)\b`)
+	// ABV/ABC: "above" typos ("BUY. Abc 180"). RANGE/BETWEEN: "Range 175-80".
+	reTrigger = regexp.MustCompile(`\b(?:ENTRY|ABOVE|ABV|ABC|NEAR|AROUND|RANGE|BETWEEN|BUY\s+AT)\b|@`)
+	// "175-80", "175-180", "175 to 180": an entry range right after the
+	// trigger word.
+	reRange  = regexp.MustCompile(`^[^\d\n]*(\d+(?:\.\d+)?)\s*(?:-|–|TO)\s*(\d+(?:\.\d+)?)`)
+	reSL     = regexp.MustCompile(`\b(?:SL|STOP\s*LOSS|STOPLOSS)\b`)
+	reTarget = regexp.MustCompile(`\b(?:TARGETS?|TGTS?|TG)\b`)
 	// "Target 1 ⛔️ 60": a numbered target line, one price each.
 	reTargetN = regexp.MustCompile(`\b(?:TARGETS?|TGTS?|TG)\s*\d\b[^\d\n]*(\d+(?:\.\d+)?)`)
 	// "ENTRY PRICE ➖ 50" with targets is a call even without the word BUY.
@@ -88,6 +92,11 @@ func Parse(text string) (model.TGSignal, error) {
 	rest := up[strings.Index(up, c[0])+len(c[0]):]
 	if n := numbersAfter(rest, reTrigger); len(n) > 0 {
 		sig.TriggerPaise = n[0]
+		if loc := reTrigger.FindStringIndex(rest); loc != nil {
+			if m := reRange.FindStringSubmatch(rest[loc[1]:]); m != nil && toPaise(m[1]) == n[0] {
+				sig.EntryHighPaise = rangeHigh(n[0], m[2])
+			}
+		}
 	}
 	if m := reSLPoints.FindStringSubmatch(rest); m != nil {
 		if sig.TriggerPaise > 0 {
@@ -145,6 +154,29 @@ func numbersAfter(text string, key *regexp.Regexp) []int64 {
 		out = append(out, toPaise(n))
 	}
 	return out
+}
+
+// rangeHigh is the top of an entry range starting at low (paise): "180"
+// or the shorthand "80" (low 175 → 180, the low's leading digits kept).
+// 0 when it is not above low or wider than 20 % of low (a misread).
+func rangeHigh(low int64, hi string) int64 {
+	h := toPaise(hi)
+	if h <= low {
+		lowWhole := strconv.FormatInt(low/100, 10)
+		hiWhole, frac, _ := strings.Cut(hi, ".")
+		if len(hiWhole) >= len(lowWhole) {
+			return 0
+		}
+		s := lowWhole[:len(lowWhole)-len(hiWhole)] + hiWhole
+		if frac != "" {
+			s += "." + frac
+		}
+		h = toPaise(s)
+	}
+	if h <= low || (h-low)*5 > low {
+		return 0
+	}
+	return h
 }
 
 // toPaise converts "120" or "120.5" to paise without a float.

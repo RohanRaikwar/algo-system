@@ -78,10 +78,11 @@ type Rule = [RegExp, (m: RegExpExecArray) => string];
 
 const RULES: Record<string, Rule[]> = {
     ARMED: [
-        [/^(\S+) above (\d+) SL (\d+) \((\w+)\), waits (\S+) for Active$/, m =>
-            `Waiting for the caller to confirm (Active) on ${contract(m[1])}: entry ${rupees(m[2])}, stop loss ${rupees(m[3])}. Waits up to ${duration(m[5])}, then drops. Read by: ${SOURCE[m[4]] ?? m[4]}.`],
-        [/^(\S+) above (\d+) SL (\d+) \((\w+)\), waits (\S+)$/, m =>
-            `Watching ${contract(m[1])}. Buy when the price goes above ${rupees(m[2])}; stop loss ${rupees(m[3])}. Waits up to ${duration(m[5])}. Read by: ${SOURCE[m[4]] ?? m[4]}.`],
+        // "above 17500 to 18000": a range call, bought at most at its top.
+        [/^(\S+) above (\d+)(?: to (\d+))? SL (\d+) \((\w+)\), waits (\S+) for Active$/, m =>
+            `Waiting for the caller to confirm (Active) on ${contract(m[1])}: entry ${entryText(m[2], m[3])}, stop loss ${rupees(m[4])}. Waits up to ${duration(m[6])}, then drops. Read by: ${SOURCE[m[5]] ?? m[5]}.`],
+        [/^(\S+) above (\d+)(?: to (\d+))? SL (\d+) \((\w+)\), waits (\S+)$/, m =>
+            `Watching ${contract(m[1])}. Buy when the price goes above ${rupees(m[2])}${m[3] ? ` (at most ${rupees(m[3])})` : ''}; stop loss ${rupees(m[4])}. Waits up to ${duration(m[6])}. Read by: ${SOURCE[m[5]] ?? m[5]}.`],
     ],
     FIRST_TICK: [
         [/^premium=(\d+)(?: feed lag (-?\d+)ms)?$/, m =>
@@ -192,10 +193,16 @@ export function hint(event: string): string {
     return '';
 }
 
-/** Entry and stop (paise) from a call's ARMED detail, if it has them. */
-export function armedLevels(detail: string): { entry: number; stop: number } | null {
-    const m = /above (\d+) SL (\d+)/.exec(detail);
-    return m ? { entry: Number(m[1]), stop: Number(m[2]) } : null;
+/** "₹175.00", or "₹175.00–₹180.00" for a range call. */
+function entryText(low: string, high?: string): string {
+    return high ? `${rupees(low)}–${rupees(high)}` : rupees(low);
+}
+
+/** Entry (range top for a range call) and stop (paise) from a call's ARMED detail, if it has them. */
+export function armedLevels(detail: string): { entry: number; entryHigh?: number; stop: number } | null {
+    const m = /above (\d+)(?: to (\d+))? SL (\d+)/.exec(detail);
+    if (!m) return null;
+    return m[2] ? { entry: Number(m[1]), entryHigh: Number(m[2]), stop: Number(m[3]) } : { entry: Number(m[1]), stop: Number(m[3]) };
 }
 
 /** Plain-words text of an event's detail; the raw detail when no rule matches. */

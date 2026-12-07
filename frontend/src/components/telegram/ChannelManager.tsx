@@ -23,6 +23,45 @@ export function strategyNameFor(title: string, chatId: number): string {
     return name ? `TG_${name}` : `TG_${chatId}`;
 }
 
+/** Max per-channel entry cap, ₹50 (model.MaxTGChannelEntryCapPaise). */
+export const MAX_ENTRY_CAP_PAISE = 5000;
+
+/** Paise from the entry-cap input (rupees, blank = index default); null when invalid. */
+export function capPaiseOf(input: string): number | null {
+    const v = input.trim();
+    if (v === '') return 0;
+    if (!/^\d+(\.\d{1,2})?$/.test(v)) return null;
+    const [whole, frac = ''] = v.split('.');
+    const p = Number(whole) * 100 + Number((frac + '00').slice(0, 2));
+    return p <= MAX_ENTRY_CAP_PAISE ? p : null;
+}
+
+/** The entry-cap input text for a stored cap (blank = index default). */
+export function capInputOf(paise?: number): string {
+    if (!paise) return '';
+    return paise % 100 === 0 ? String(paise / 100) : (paise / 100).toFixed(2);
+}
+
+function CapInput({ paise, onChange }: { paise?: number; onChange: (p: number) => void }) {
+    const [text, setText] = useState(capInputOf(paise));
+    const bad = capPaiseOf(text) === null;
+    return (
+        <Input
+            value={text}
+            inputMode="decimal"
+            placeholder="index default"
+            onChange={e => {
+                setText(e.target.value);
+                const p = capPaiseOf(e.target.value);
+                if (p !== null) onChange(p);
+            }}
+            className={cn('w-[110px] h-[30px] tabular-nums text-[0.8rem]', bad && 'border-sg-loss')}
+            aria-label="Entry cap in rupees"
+            aria-invalid={bad}
+        />
+    );
+}
+
 function readPin(): string {
     try {
         return sessionStorage.getItem(PIN_KEY) ?? '';
@@ -154,8 +193,25 @@ export function ChannelManager({ onSaved }: { onSaved?: () => void }) {
                                                 </label>
                                                 <div className="flex items-center gap-[16px] flex-wrap text-[0.8rem] text-sg-muted">
                                                     <label className="flex items-center gap-[8px] cursor-pointer">
-                                                        <Switch checked={c.wait_active} onCheckedChange={v => update(c.chat_id, { wait_active: v })} aria-label="Wait for Active" />
+                                                        <Switch
+                                                            checked={!!c.buy_on_price}
+                                                            onCheckedChange={v => update(c.chat_id, v ? { buy_on_price: true, wait_active: false } : { buy_on_price: false, wait_active: true })}
+                                                            aria-label="Buy on price"
+                                                        />
+                                                        Buy on price (no confirmation)
+                                                    </label>
+                                                    <label className={cn('flex items-center gap-[8px]', c.buy_on_price ? 'opacity-50' : 'cursor-pointer')}>
+                                                        <Switch
+                                                            checked={c.wait_active && !c.buy_on_price}
+                                                            disabled={!!c.buy_on_price}
+                                                            onCheckedChange={v => update(c.chat_id, { wait_active: v })}
+                                                            aria-label="Wait for Active"
+                                                        />
                                                         Wait for caller's Active
+                                                    </label>
+                                                    <label className="flex items-center gap-[8px]" title="Highest premium paid above the call's entry. Blank = per-index default.">
+                                                        Entry cap ₹
+                                                        <CapInput paise={c.entry_cap_paise} onChange={p => update(c.chat_id, { entry_cap_paise: p || undefined })} />
                                                     </label>
                                                     <label className="flex items-center gap-[8px] cursor-pointer">
                                                         <Switch checked={!!c.paused} onCheckedChange={v => update(c.chat_id, { paused: v })} aria-label="Pause" />
