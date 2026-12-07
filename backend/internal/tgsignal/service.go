@@ -78,21 +78,25 @@ func New(cfg Config) (*Service, error) {
 	svc.h.note = func(key, line string) { svc.addOutcome(context.Background(), key, line) }
 	svc.h.stage = func(key string, st model.TGStage) { svc.addStage(context.Background(), key, st) }
 	svc.status.sched = svc.h.sched
-	if cfg.VisionModel != "" && cfg.FragmentWindow > 0 {
-		v := newVisionReader(cfg.VisionBaseURL, cfg.VisionAPIKey, cfg.VisionModel)
-		svc.h.readPhoto = func(ctx context.Context, ref *photoRef) (visionRead, error) {
+	svc.h.img = &imageTools{
+		fetch: func(ctx context.Context, ref *photoRef) ([]byte, error) {
 			api := svc.api.Load()
 			if api == nil {
-				return visionRead{}, fmt.Errorf("telegram not connected")
+				return nil, fmt.Errorf("telegram not connected")
 			}
-			img, err := downloadPhoto(ctx, api, ref)
-			if err != nil {
-				return visionRead{}, fmt.Errorf("download: %w", err)
-			}
-			return v.Read(ctx, img)
-		}
-		log.Printf("[tgsignal] 🖼 call images read by %s at %s", cfg.VisionModel, cfg.VisionBaseURL)
+			return downloadPhoto(ctx, api, ref)
+		},
+		ocr:       tesseractOCR(),
+		maxPerDay: cfg.VisionMaxPerDay,
+		store:     svc.storeImageCall,
 	}
+	svc.status.img = svc.h.img
+	if cfg.VisionModel != "" {
+		v := newVisionReader(cfg.VisionBaseURL, cfg.VisionAPIKey, cfg.VisionModel)
+		svc.h.img.vision = v.Read
+	}
+	log.Printf("[tgsignal] 🖼 images of vision chats: OCR %v, vision model %q (max %d/chat/day)",
+		svc.h.img.ocr != nil, cfg.VisionModel, cfg.VisionMaxPerDay)
 	if cfg.LLM {
 		for _, e := range cfg.LLMExtra {
 			e = e.withDefaults(cfg)
@@ -442,4 +446,23 @@ func (svc *Service) addStage(ctx context.Context, callKey string, st model.TGSta
 	if _, err := pipe.Exec(ctx); err != nil {
 		log.Printf("[tgsignal] timeline: %v", err)
 	}
+}
+
+// storeImageCall records an image call for the day in Redis; fresh=false
+// gives the message id of the same call read earlier (before a restart).
+func (svc *Service) storeImageCall(ctx context.Context, day, key string, msgID int) (int, bool, error) {
+	k := model.TGImageCallsKeyPrefix + day
+	set, err := svc.rdb.HSetNX(ctx, k, key, msgID).Result()
+	if err != nil {
+		return 0, true, err
+	}
+	if set {
+		svc.rdb.Expire(ctx, k, 26*time.Hour)
+		return 0, true, nil
+	}
+	prev, err := svc.rdb.HGet(ctx, k, key).Int()
+	if err != nil {
+		return 0, true, err
+	}
+	return prev, false, nil
 }

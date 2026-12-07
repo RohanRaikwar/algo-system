@@ -17,6 +17,8 @@ type statusTracker struct {
 	sched *llmScheduler // nil = no LLM queue to show
 	// poller is the channel poller, nil until it runs.
 	poller *channelPoller
+	// img is the image read, nil when off.
+	img *imageTools
 }
 
 func newStatusTracker(cfg Config) *statusTracker {
@@ -139,6 +141,10 @@ func (t *statusTracker) snapshot(now time.Time) model.TGStatus {
 		rps, hot, cold, floodAt, flood := t.poller.state()
 		s.Telegram.PollRPS, s.Telegram.PollHotMS, s.Telegram.PollColdMS = rps, hot.Milliseconds(), cold.Milliseconds()
 		s.Telegram.LastFloodAt, s.Telegram.LastFloodSec = floodAt, int(flood.Seconds())
+	}
+	if t.img != nil {
+		st := t.img.stats(now)
+		s.Images = &st
 	}
 	s.Telegram.Chats = append([]int64(nil), t.st.Telegram.Chats...)
 	if len(t.st.Telegram.ChatTitles) > 0 {

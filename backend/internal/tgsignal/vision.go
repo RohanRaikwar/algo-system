@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -17,11 +16,9 @@ import (
 	"github.com/gotd/td/tg"
 )
 
-// Some callers post the contract only inside a chart image and the entry
-// as text. The image is read by a vision model; what it names (index,
-// strike, CE/PE, maybe levels) becomes a fragment for the join
-// (fragments.go). An image never trades by itself: the join needs a text
-// post that says BUY.
+// The vision model is the last tier of the image read (image.go): it
+// reads only a call-shaped screenshot local OCR could not parse, within a
+// daily cap per chat.
 
 // photoRef locates a message's photo for download.
 type photoRef struct {
@@ -30,8 +27,8 @@ type photoRef struct {
 	Thumb          string // size type to fetch
 }
 
-// photoOf picks a readable size of a message photo (the smallest at least
-// visionMinSide wide, else the largest).
+// photoOf picks the size to read: the largest at most photoMaxSide wide
+// (OCR wants resolution), else the smallest above it.
 func photoOf(media tg.MessageMediaClass) *photoRef {
 	mp, ok := media.(*tg.MessageMediaPhoto)
 	if !ok {
@@ -55,8 +52,8 @@ func photoOf(media tg.MessageMediaClass) *photoRef {
 		}
 		switch {
 		case best == "",
-			bestW < visionMinSide && w > bestW,
-			w >= visionMinSide && w < bestW:
+			bestW > photoMaxSide && w < bestW,
+			w <= photoMaxSide && w > bestW:
 			best, bestW = typ, w
 		}
 	}
@@ -67,8 +64,8 @@ func photoOf(media tg.MessageMediaClass) *photoRef {
 }
 
 const (
-	visionMinSide  = 800
-	visionMaxBytes = 2 << 20
+	photoMaxSide   = 1600
+	visionMaxBytes = 4 << 20
 	visionTimeout  = 8 * time.Second
 )
 
@@ -87,6 +84,11 @@ func downloadPhoto(ctx context.Context, api *tg.Client, ref *photoRef) ([]byte, 
 
 // visionRead is what a call image says. Every field may be empty.
 type visionRead struct {
+	// Kind: new_call | result (target/SL hit, P&L, booked) | chart |
+	// promo | other. Live: an instruction to act now, not a report.
+	Kind       string   `json:"kind"`
+	Live       bool     `json:"live"`
+	Confidence string   `json:"confidence"`
 	IsCall     bool     `json:"is_call"`
 	Underlying string   `json:"underlying"`
 	Strike     int64    `json:"strike"`
@@ -136,8 +138,19 @@ func positivePrice(s string) string {
 	return m
 }
 
+// tradable reports a read the code lets trade: a live new call the model
+// is sure of. Results, charts and promos never trade.
+func (r visionRead) tradable() bool {
+	return strings.EqualFold(strings.TrimSpace(r.Kind), "new_call") && r.Live &&
+		strings.EqualFold(strings.TrimSpace(r.Confidence), "high")
+}
+
 const visionPrompt = `This image was posted in an Indian options trading Telegram channel.
-If it shows an option buy call, read it. Reply with one JSON object only, with exactly these keys:
+Reply with one JSON object only, with exactly these keys:
+kind ("new_call" for a buy call to act on; "result" for a target/SL hit, P&L card, profit booked or past-trade proof;
+"chart" for analysis without a buy instruction; "promo" for ads or membership; else "other"),
+live (true only when the image tells to buy now, false for a report of a past trade),
+confidence ("high", "medium" or "low"),
 is_call (true only when the image names an index option to buy), underlying (NIFTY, BANKNIFTY or SENSEX, else ""),
 strike (number, 0 if none), option_type ("CE" or "PE", else ""), entry (price as text, "" if none),
 sl (stop loss price as text, "" if none), targets (array of price texts, [] if none).
@@ -216,41 +229,4 @@ func extractJSON(s string) string {
 		return s
 	}
 	return s[i : j+1]
-}
-
-// imageReader fetches and reads one message photo; set by the service.
-type imageReader func(ctx context.Context, ref *photoRef) (visionRead, error)
-
-// readImage reads m's photo off the message path and offers what it
-// names to the fragment buffer. A join it completes routes the call.
-func (r *router) readImage(m inMsg, now time.Time) {
-	h := r.h
-	if h.readPhoto == nil || h.frags == nil || m.Photo == nil {
-		return
-	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*visionTimeout)
-		defer cancel()
-		start := time.Now()
-		res, err := h.readPhoto(ctx, m.Photo)
-		if err != nil {
-			log.Printf("[tgsignal] 🖼 image %d:%d not read: %v", m.ChatID, m.MsgID, err)
-			h.noteOutcome(m.ChatID, m.MsgID, "IMAGE_UNREAD: "+err.Error())
-			return
-		}
-		text := res.text()
-		log.Printf("[tgsignal] 🖼 image %d:%d read in %dms: %q", m.ChatID, m.MsgID, time.Since(start).Milliseconds(), text)
-		if text == "" {
-			h.noteOutcome(m.ChatID, m.MsgID, "IMAGE: no call contract")
-			return
-		}
-		h.noteOutcome(m.ChatID, m.MsgID, "IMAGE: "+strings.ReplaceAll(text, "\n", " | "))
-		f, ok := fragmentOf(m, text, true, now)
-		if !ok {
-			return
-		}
-		if a, ok := h.frags.add(f); ok {
-			r.routeJoined(a, time.Now())
-		}
-	}()
 }

@@ -94,20 +94,21 @@ func (r *router) dispatch(m inMsg, now time.Time) {
 	if !h.chats.has(m.ChatID) {
 		return
 	}
-	if m.Photo != nil && !m.Edited && now.Sub(m.Sent) <= h.maxAge {
-		r.readImage(m, now)
-	}
+	photo := m.Photo != nil && !m.Edited && now.Sub(m.Sent) <= h.maxAge
 	if m.Text == "" {
-		if m.Photo != nil && !m.Edited && h.firstSeen(seenKey(m), now) {
-			// Recorded, never dropped silently: its read may complete a
-			// call split over posts.
-			entry := Entry{ChatID: m.ChatID, MsgID: m.MsgID, SentAt: m.Sent, Text: "(image)", ReceivedAt: now, Verdict: VerdictMedia, Reason: "image"}
-			if h.readPhoto == nil {
-				entry.Reason = "image (not read: TG_VISION_MODEL unset)"
+		if photo && h.firstSeen(seenKey(m), now) {
+			// Recorded, never dropped silently.
+			entry := Entry{ChatID: m.ChatID, MsgID: m.MsgID, SentAt: m.Sent, Text: "(image)", ReceivedAt: now, Verdict: VerdictMedia, Reason: "image (text-only channel, not read)"}
+			if h.chats.isVision(m.ChatID) {
+				entry.Reason = "image (read in the background)"
 			}
 			r.offUpdate(func() { h.record(entry) })
+			r.readImage(m, now)
 		}
 		return
+	}
+	if photo {
+		r.readImage(m, now) // a captioned image: the caption runs as text too
 	}
 	if h.status != nil {
 		h.status.message(now)

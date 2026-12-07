@@ -22,6 +22,40 @@ import (
 // the list; reads (every message) take no lock.
 type chatSet struct {
 	p atomic.Pointer[map[int64]bool]
+	// vision is the chats whose images are read (TGChannel.Vision).
+	vision atomic.Pointer[map[int64]bool]
+}
+
+// isVision reports whether chat id posts its calls as images.
+func (c *chatSet) isVision(id int64) bool {
+	if m := c.vision.Load(); m != nil {
+		return (*m)[id]
+	}
+	return false
+}
+
+func (c *chatSet) setVision(ids []int64) {
+	m := make(map[int64]bool, len(ids))
+	for _, id := range ids {
+		m[id] = true
+	}
+	c.vision.Store(&m)
+}
+
+// visionIDs is the image chats, sorted.
+func (c *chatSet) visionIDs() []int64 {
+	m := c.vision.Load()
+	if m == nil {
+		return nil
+	}
+	out := make([]int64, 0, len(*m))
+	for id, ok := range *m {
+		if ok {
+			out = append(out, id)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 func newChatSet(ids []int64) *chatSet {
@@ -62,7 +96,7 @@ func (c *chatSet) ids() []int64 {
 // envChannels is the channel list the env gave before the dashboard owned
 // it: TG_CHAT_IDS, with names from STRAT_TG_CHANNELS and the wait setting
 // from STRAT_TG_WAIT_ACTIVE (both read by stratengine too).
-func envChannels(ids []int64) []model.TGChannel {
+func envChannels(ids, visionChats []int64) []model.TGChannel {
 	names := map[int64]string{}
 	for _, pair := range strings.Split(config.GetEnv("STRAT_TG_CHANNELS", ""), ",") {
 		k, v, ok := strings.Cut(strings.TrimSpace(pair), "=")
@@ -83,7 +117,8 @@ func envChannels(ids []int64) []model.TGChannel {
 		if name == "" {
 			name = fmt.Sprintf("%s%d", model.TGChannelPrefix, id)
 		}
-		out = append(out, model.TGChannel{ChatID: id, Strategy: name, WaitActive: wait[name] || (names[id] == "" && wait["TELEGRAM_SIGNAL"])})
+		out = append(out, model.TGChannel{ChatID: id, Strategy: name, WaitActive: wait[name] || (names[id] == "" && wait["TELEGRAM_SIGNAL"]),
+			Vision: slices.Contains(visionChats, id)})
 	}
 	return out
 }
@@ -93,7 +128,7 @@ func envChannels(ids []int64) []model.TGChannel {
 func (svc *Service) loadChannels(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	if seed, err := json.Marshal(envChannels(svc.cfg.ChatIDs)); err == nil && len(svc.cfg.ChatIDs) > 0 {
+	if seed, err := json.Marshal(envChannels(svc.cfg.ChatIDs, svc.cfg.VisionChats)); err == nil && len(svc.cfg.ChatIDs) > 0 {
 		if ok, err := svc.rdb.SetNX(ctx, model.TGChannelsKey, seed, 0).Result(); err == nil && ok {
 			log.Printf("[tgsignal] 📡 channel list seeded from TG_CHAT_IDS %v; edit it on the dashboard from now on", svc.cfg.ChatIDs)
 		}
@@ -123,10 +158,20 @@ func (svc *Service) applyChannels(raw string) {
 		return
 	}
 	ids := make([]int64, len(list))
+	var vision []int64
 	for i, c := range list {
 		ids[i] = c.ChatID
+		if c.Vision {
+			vision = append(vision, c.ChatID)
+		}
 	}
 	slices.Sort(ids)
+	slices.Sort(vision)
+	// Before the "same chats" return: a vision switch alone counts.
+	if !slices.Equal(vision, svc.h.chats.visionIDs()) {
+		svc.h.chats.setVision(vision)
+		log.Printf("[tgsignal] 🖼 images read in chats %v", vision)
+	}
 	if slices.Equal(ids, svc.h.chats.ids()) {
 		return
 	}

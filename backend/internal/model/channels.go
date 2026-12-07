@@ -125,6 +125,10 @@ const (
 	TGMessagesKey = "tgsignal:messages"
 	TGOutcomesKey = "tgsignal:outcomes"
 	TGTimelineKey = "tgsignal:timeline"
+	// TGImageCallsKeyPrefix + day (2006-01-02) is a hash of
+	// "chat|contract@entry" → message id of the day's calls read from
+	// images, so a recap screenshot after a restart is not a new call.
+	TGImageCallsKeyPrefix = "tgsignal:imgcalls:"
 	// TGChatMessagesKeyPrefix + chat id is one chat's trade messages
 	// (calls, follow-ups, trade context, refused; not noise), newest
 	// first, at most TGChatMessagesKept and TGHistoryDays old: the

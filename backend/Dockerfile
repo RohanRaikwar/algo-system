@@ -14,7 +14,7 @@ RUN set -e; for svc in mdengine indengine stratengine analyst exitwatch archiver
 
 FROM debian:bookworm-slim
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates tzdata \
+ && apt-get install -y --no-install-recommends ca-certificates tzdata tesseract-ocr tesseract-ocr-eng \
  && rm -rf /var/lib/apt/lists/*
 ENV TZ=Asia/Kolkata
 WORKDIR /app

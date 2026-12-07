@@ -4,6 +4,7 @@
 //	go run ./cmd/tools/tghistory -chat 4319557491 -n 50           # regex verdicts
 //	go run ./cmd/tools/tghistory -chat 4319557491 -n 200 -replay  # regex + LLM, as the service decides
 //	go run ./cmd/tools/tghistory -chat 4319557491 -n 500 -dump internal/tgsignal/testdata/indian_operator.jsonl
+//	go run ./cmd/tools/tghistory -chat 4319557491 -n 100 -photos /tmp/cards # save photos, OCR each
 package main
 
 import (
@@ -28,6 +29,7 @@ func main() {
 	n := flag.Int("n", 50, "messages to read (max 100 per page, paged)")
 	replay := flag.Bool("replay", false, "also read each message with the LLM (TG_LLM_* settings) and show the decision")
 	dump := flag.String("dump", "", "write messages as JSON lines to this file (golden test set)")
+	photos := flag.String("photos", "", "save the photos of the last -n messages to this folder and show what OCR reads (no LLM, no tokens)")
 	flag.Parse()
 
 	cfg := tgsignal.LoadConfig()
@@ -46,6 +48,9 @@ func main() {
 		peer, err := findPeer(ctx, api, *chat)
 		if err != nil {
 			return err
+		}
+		if *photos != "" {
+			return savePhotos(ctx, api, peer, *n, *photos)
 		}
 		msgs, err := history(ctx, api, peer, *n)
 		if err != nil {
@@ -86,6 +91,53 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+}
+
+// savePhotos saves the photos among the last n messages and prints what
+// local OCR reads in each and what tgsignal would do with it.
+func savePhotos(ctx context.Context, api *tg.Client, peer tg.InputPeerClass, n int, dir string) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	res, err := api.MessagesGetHistory(ctx, &tg.MessagesGetHistoryRequest{Peer: peer, Limit: min(100, n)})
+	if err != nil {
+		return err
+	}
+	var msgs []tg.MessageClass
+	switch r := res.(type) {
+	case *tg.MessagesMessages:
+		msgs = r.Messages
+	case *tg.MessagesMessagesSlice:
+		msgs = r.Messages
+	case *tg.MessagesChannelMessages:
+		msgs = r.Messages
+	}
+	saved := 0
+	for _, mc := range msgs {
+		m, ok := mc.(*tg.Message)
+		if !ok || m.Media == nil {
+			continue
+		}
+		img, isPhoto, err := tgsignal.DownloadPhoto(ctx, api, m.Media)
+		if !isPhoto {
+			continue
+		}
+		if err != nil {
+			fmt.Printf("── #%d download: %v\n", m.ID, err)
+			continue
+		}
+		path := fmt.Sprintf("%s/%d.jpg", dir, m.ID)
+		if err := os.WriteFile(path, img, 0o644); err != nil {
+			return err
+		}
+		saved++
+		text, verdict := tgsignal.ExplainImage(ctx, img)
+		fmt.Printf("── #%d %s %s caption=%q\n%s\n   => %s\n", m.ID, time.Unix(int64(m.Date), 0).Local().Format("01-02 15:04"), path,
+			strings.TrimSpace(m.Message), text, verdict)
+		time.Sleep(300 * time.Millisecond)
+	}
+	fmt.Printf("saved %d photos to %s\n", saved, dir)
+	return nil
 }
 
 // history reads up to n text messages, oldest first.

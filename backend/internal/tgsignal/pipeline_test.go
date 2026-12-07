@@ -391,7 +391,12 @@ func TestRouterLoad(t *testing.T) {
 		}
 	}
 	sort.Slice(codeMS, func(i, j int) bool { return codeMS[i] < codeMS[j] })
-	if p99 := codeMS[len(codeMS)*99/100]; p99 >= 5 {
+	// ReadMS is whole milliseconds and the host is shared (CI, -race):
+	// the bound catches a read that waits on the LLM (hundreds of ms),
+	// not scheduler jitter.
+	p99 := codeMS[len(codeMS)*99/100]
+	t.Logf("code-only p99 %dms over %d reads", p99, len(codeMS))
+	if p99 >= 25 {
 		t.Fatalf("code-only p99 %dms", p99)
 	}
 }

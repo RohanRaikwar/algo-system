@@ -61,8 +61,8 @@ type handler struct {
 	r        *router
 	// frags joins calls split over several posts; nil = off.
 	frags *fragments
-	// readPhoto reads a call image; nil = images are not read.
-	readPhoto imageReader
+	// img reads call screenshots in vision chats; nil = images not read.
+	img *imageTools
 	// note adds an outcome line to a message on the dashboard; nil = none.
 	note func(msgKey, line string)
 	// stage adds the same note as a timeline step; nil = none.

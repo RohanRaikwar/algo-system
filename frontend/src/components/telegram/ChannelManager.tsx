@@ -161,6 +161,10 @@ export function ChannelManager({ onSaved }: { onSaved?: () => void }) {
                                                         <Switch checked={!!c.paused} onCheckedChange={v => update(c.chat_id, { paused: v })} aria-label="Pause" />
                                                         Paused
                                                     </label>
+                                                    <label className="flex items-center gap-[8px] cursor-pointer" title="Calls come as screenshots: read the images">
+                                                        <Switch checked={!!c.vision} onCheckedChange={v => update(c.chat_id, { vision: v })} aria-label="Calls as images" />
+                                                        Calls as images
+                                                    </label>
                                                 </div>
                                             </div>
                                         );
