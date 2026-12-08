@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -71,6 +72,13 @@ type TelegramSignalConfig struct {
 	// the price is past the caller's last target. The ladder below it: T1
 	// moves the stop to our entry, each later target to the one before.
 	LadderTrailPct int64
+	// Trail: from entry, the stop follows the best premium at the trade's
+	// own distance (entry − stop), point for point, never down
+	// (STRAT_TG_TRAIL).
+	Trail bool
+	// TrailStepPaise is the smallest trail raise (STRAT_TG_TRAIL_STEP_POINTS,
+	// default 1 point).
+	TrailStepPaise int64
 	// WaitActive: the caller confirms each call ("Active", or a price post
 	// at the entry; tgsignal sends TGActivate). A call never buys on price;
 	// it buys on that confirmation, within MaxChasePct above the entry, and
@@ -131,7 +139,8 @@ type TGPosition struct {
 	Best      int64     `json:"best"`              // highest premium since entry (paise)
 	Targets   []int64   `json:"targets,omitempty"` // the caller's targets (paise): the stop ladder
 	EnteredTS time.Time `json:"entered_ts"`
-	ManualSL  bool      `json:"manual_sl,omitempty"` // SL was set by hand (dashboard)
+	ManualSL  bool      `json:"manual_sl,omitempty"`  // SL was set by hand (dashboard)
+	TrailRisk int64     `json:"trail_risk,omitempty"` // entry − stop when the trade started: the trail distance
 	// Resting: bought with an exchange order (EntryCapPaise) that has not
 	// filled yet; FillEntry clears it. False for older saved trades.
 	Resting bool `json:"resting,omitempty"`
@@ -693,6 +702,9 @@ func (s *TelegramSignal) FillEntry(side PositionSide, price int64) {
 	} else {
 		s.shiftForLateFill(s.pos, price)
 	}
+	if !s.pos.ManualSL {
+		s.pos.setTrailRisk()
+	}
 	s.dropTargetsAtOrBelowEntry(s.pos)
 }
 
@@ -838,7 +850,11 @@ func (s *TelegramSignal) OnTick(tick model.Tick) *Signal {
 		}
 		if high > p.Best {
 			p.Best = high
-			if stop, rung := s.ladderStop(p); stop > p.SL && stop < price {
+			stop, rung := s.ladderStop(p)
+			if t, why := s.trailStop(p); t > stop && t >= p.SL+s.cfg.TrailStepPaise {
+				stop, rung = t, why
+			}
+			if stop > p.SL && stop < price {
 				old := p.SL
 				p.SL, p.ManualSL = stop, false
 				s.event(p.Arm.Call.Key(), TGSLRaised, fmt.Sprintf("%s → stop %d (was %d)", rung, stop, old))
@@ -966,6 +982,39 @@ func (s *TelegramSignal) ladderStop(p *TGPosition) (int64, string) {
 	return stop, rung
 }
 
+// setTrailRisk records the trade's distance from entry to stop, which the
+// trail keeps below the best premium.
+func (p *TGPosition) setTrailRisk() {
+	if p.SL > 0 && p.Entry > p.SL {
+		p.TrailRisk = p.Entry - p.SL
+	}
+}
+
+// trailStop is the stop the trail allows for p.Best: the trade's own
+// distance (TrailRisk) below the best premium, from entry. 0 when the
+// trail is off or the trade has no distance.
+func (s *TelegramSignal) trailStop(p *TGPosition) (int64, string) {
+	if !s.cfg.Trail {
+		return 0, ""
+	}
+	risk := p.TrailRisk
+	if risk <= 0 { // restored from a snapshot before the trail
+		risk = p.Entry - p.Arm.Call.SLPaise
+	}
+	if risk <= 0 {
+		return 0, ""
+	}
+	return p.Best - risk, fmt.Sprintf("trail %s pts below best %d", pointsText(risk), p.Best)
+}
+
+// pointsText writes paise as premium points: 1000 → "10", 750 → "7.50".
+func pointsText(p int64) string {
+	if p%100 == 0 {
+		return strconv.FormatInt(p/100, 10)
+	}
+	return fmt.Sprintf("%d.%02d", p/100, p%100)
+}
+
 // gapPct is |price-ref| as a % of ref.
 func gapPct(price, ref int64) int64 {
 	d := price - ref
@@ -1019,6 +1068,7 @@ func (s *TelegramSignal) enter(a TGArm, price int64, now time.Time) *Signal {
 	}
 	p := &TGPosition{Arm: a, Entry: entry, SL: a.Call.SLPaise, Last: price, Best: price,
 		Targets: append([]int64(nil), a.Call.Targets...), EnteredTS: now, Resting: capP > 0}
+	p.setTrailRisk()
 	p.Lots = s.lotsFor(a.Call)
 	p.LotsLeft = p.Lots
 	p.TargetHeld = s.targetsPending(a.Call, now)

@@ -183,6 +183,12 @@ export function buildTrades(messages: TelegramMessage[], chatId: number, now = D
                 if (m) t.levels = { ...t.levels, stop: Number(m[1]) };
                 continue;
             }
+            if (e.event === 'SL_RAISED' && t.levels) {
+                // Ladder, trail, caller or edit: "<why> → stop N (was M)" or "<why>: stop M → N".
+                const m = /→ stop (\d+) \(was \d+\)$/.exec(e.detail) ?? /: stop \d+ → (\d+)$/.exec(e.detail);
+                if (m) t.levels = { ...t.levels, stop: Number(m[1]) };
+                continue;
+            }
             if (e.event !== 'ARMED' && e.event !== 'REPLACED') continue;
             const lv = armedLevels(e.detail);
             if (lv) t.levels = lv;

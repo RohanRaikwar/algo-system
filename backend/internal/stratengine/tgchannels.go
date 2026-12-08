@@ -20,8 +20,8 @@ func (svc *Service) wireTGStrategy(s *strategy.TelegramSignal) {
 	if svc.tfEngine != nil {
 		svc.tfEngine.Register(s)
 	}
-	log.Printf("[stratengine] 🟢 registered %s (Telegram calls on %s, wait for Active %v, ladder trail %d%%, fixed target %d%%)",
-		s.Name(), model.TGSignalChannel, s.WaitsActive(), svc.cfg.TGLadderTrailPct, svc.cfg.TGTargetPct)
+	log.Printf("[stratengine] 🟢 registered %s (Telegram calls on %s, wait for Active %v, ladder trail %d%%, trail %v step %d paise, fixed target %d%%)",
+		s.Name(), model.TGSignalChannel, s.WaitsActive(), svc.cfg.TGLadderTrailPct, svc.cfg.TGTrail, svc.cfg.TGTrailStepPaise, svc.cfg.TGTargetPct)
 }
 
 // tgIsPaused reports whether chat is paused on the dashboard.

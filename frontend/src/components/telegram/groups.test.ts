@@ -145,6 +145,27 @@ describe('wait for Active status', () => {
     });
 });
 
+describe('raised stop', () => {
+    it('follows SL_RAISED from the trail and the caller', () => {
+        const t = buildTrades([m({
+            msg_id: 10, verdict: 'SENT', received_at: at('04:53:22'),
+            timeline: [
+                { event: 'ARMED', ms: 4, ts: at('04:53:24.004'), detail: 'X above 12000 SL 10000 (REGEX_FIRST), waits 90m' },
+                { event: 'SL_RAISED', ms: 9, ts: at('04:55:00.000'), detail: 'trail 10 pts below best 13200 → stop 12200 (was 12000)' },
+            ],
+        })], 42)[0];
+        expect(t.levels).toEqual({ entry: 12000, stop: 12200 });
+        const u = buildTrades([m({
+            msg_id: 10, verdict: 'SENT', received_at: at('04:53:22'),
+            timeline: [
+                { event: 'ARMED', ms: 4, ts: at('04:53:24.004'), detail: 'X above 12000 SL 10000 (REGEX_FIRST), waits 90m' },
+                { event: 'SL_RAISED', ms: 9, ts: at('04:55:00.000'), detail: 'caller 1:12: stop 10000 → 11000' },
+            ],
+        })], 42)[0];
+        expect(u.levels?.stop).toBe(11000);
+    });
+});
+
 describe('groupByDay', () => {
     it('splits trades by IST day, newest day first, undated last', () => {
         const trade = (msgId: number, sent: string) => ({ msgId, versions: [m({ msg_id: msgId, sent_at: sent })] }) as unknown as Parameters<typeof groupByDay>[0][number];
