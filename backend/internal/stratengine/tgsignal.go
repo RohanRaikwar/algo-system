@@ -470,6 +470,8 @@ func (svc *Service) tgStrategyConfig(cfg Config) strategy.TelegramSignalConfig {
 		EntryCapByIndex:   cfg.TGEntryCapByIndex,
 		MaxPriceGapPct:    cfg.TGMaxPriceGapPct,
 		LadderTrailPct:    cfg.TGLadderTrailPct,
+		Trail:             cfg.TGTrail,
+		TrailStepPaise:    cfg.TGTrailStepPaise,
 		ArmFor:            time.Duration(cfg.TGArmMin) * time.Minute,
 		CallTargets:       cfg.TGCallTargets,
 		Lots:              max(cfg.TGLots, 0),

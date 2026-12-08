@@ -98,3 +98,21 @@ func TestTGEntryCapPointsDefault(t *testing.T) {
 		t.Fatalf("off: %v", got)
 	}
 }
+
+func TestTGTrailConfig(t *testing.T) {
+	t.Setenv("STRAT_TG_TRAIL", "")
+	t.Setenv("STRAT_TG_TRAIL_STEP_POINTS", "")
+	cfg := LoadConfig()
+	if !cfg.TGTrail || cfg.TGTrailStepPaise != 100 {
+		t.Fatalf("defaults: trail %v step %d", cfg.TGTrail, cfg.TGTrailStepPaise)
+	}
+	t.Setenv("STRAT_TG_TRAIL", "false")
+	t.Setenv("STRAT_TG_TRAIL_STEP_POINTS", "0.5")
+	cfg = LoadConfig()
+	if cfg.TGTrail || cfg.TGTrailStepPaise != 50 {
+		t.Fatalf("off: trail %v step %d", cfg.TGTrail, cfg.TGTrailStepPaise)
+	}
+	if sc := (&Service{}).tgStrategyConfig(cfg); sc.Trail || sc.TrailStepPaise != 50 {
+		t.Fatalf("strategy config %+v", sc)
+	}
+}

@@ -110,6 +110,12 @@ type Config struct {
 	// NIFTY=5,SENSEX=10,BANKNIFTY=10); others use TGEntryCapPaise. On the
 	// caller's Active a premium above entry + cap is not traded.
 	TGEntryCapByIndex map[string]int64
+	// TGTrail: a Telegram trade's stop follows the best premium at the
+	// trade's own distance (entry − stop) from entry, never down
+	// (STRAT_TG_TRAIL, default on). TGTrailStepPaise is the smallest raise
+	// (STRAT_TG_TRAIL_STEP_POINTS, default 1).
+	TGTrail          bool
+	TGTrailStepPaise int64
 	// TGConfirmAll makes every Telegram channel wait for the caller's
 	// confirmation ("Active" or a price post) before buying, whatever its
 	// wait-for-Active setting (STRAT_TG_CONFIRM_ALL, default on).
@@ -295,6 +301,8 @@ func LoadConfig() Config {
 		TGEntryCapPaise:       config.GetEnvInt64("STRAT_TG_ENTRY_CAP_PAISE", 1000),
 		TGEntryCapByIndex:     parseCapPoints(config.GetEnv("STRAT_TG_ENTRY_CAP_POINTS", defaultTGCapPoints)),
 		TGConfirmAll:          config.GetEnvBool("STRAT_TG_CONFIRM_ALL", true),
+		TGTrail:               config.GetEnvBool("STRAT_TG_TRAIL", true),
+		TGTrailStepPaise:      trailStepPaise(config.GetEnv("STRAT_TG_TRAIL_STEP_POINTS", "1")),
 		TGArmMin:              config.GetEnvInt("STRAT_TG_ARM_MIN", 30),
 		TGMaxStrikeGapPct:     config.GetEnvInt64("STRAT_TG_MAX_STRIKE_GAP_PCT", 3),
 		TGMaxPriceGapPct:      config.GetEnvInt64("STRAT_TG_MAX_PRICE_GAP_PCT", 40),
@@ -458,10 +466,15 @@ func splitList(v string) []string {
 // premium points above the call's entry.
 const defaultTGCapPoints = "NIFTY=5,SENSEX=10,BANKNIFTY=10"
 
-// parseCapPoints reads "NIFTY=5,SENSEX=10" (premium points, whole or
-// decimal) into paise per underlying. "off" or empty = none. A bad value
-// logs and falls back to defaultTGCapPoints.
+// parseCapPoints reads STRAT_TG_ENTRY_CAP_POINTS (see parsePointsByIndex).
 func parseCapPoints(v string) map[string]int64 {
+	return parsePointsByIndex("STRAT_TG_ENTRY_CAP_POINTS", v, defaultTGCapPoints)
+}
+
+// parsePointsByIndex reads "NIFTY=5,SENSEX=10" (premium points, whole or
+// decimal) into paise per underlying. "off" or empty = none. A bad value
+// logs and falls back to def.
+func parsePointsByIndex(env, v, def string) map[string]int64 {
 	out := map[string]int64{}
 	v = strings.TrimSpace(v)
 	if v == "" || strings.EqualFold(v, "off") {
@@ -472,12 +485,22 @@ func parseCapPoints(v string) map[string]int64 {
 		k = strings.ToUpper(strings.TrimSpace(k))
 		paise, err := pointsToPaise(strings.TrimSpace(n))
 		if !ok || k == "" || err != nil || paise <= 0 {
-			log.Printf("[stratengine] STRAT_TG_ENTRY_CAP_POINTS: bad entry %q (want INDEX=points), using %s", item, defaultTGCapPoints)
-			return parseCapPoints(defaultTGCapPoints)
+			log.Printf("[stratengine] %s: bad entry %q (want INDEX=points), using %s", env, item, def)
+			return parsePointsByIndex(env, def, def)
 		}
 		out[k] = paise
 	}
 	return out
+}
+
+// trailStepPaise reads STRAT_TG_TRAIL_STEP_POINTS; a bad value is 1 point.
+func trailStepPaise(v string) int64 {
+	p, err := pointsToPaise(strings.TrimSpace(v))
+	if err != nil || p < 0 {
+		log.Printf("[stratengine] STRAT_TG_TRAIL_STEP_POINTS: bad value %q, using 1", v)
+		return 100
+	}
+	return p
 }
 
 // defaultTGLotsByIndex: NIFTY Telegram trades buy one lot (sold at T1).
