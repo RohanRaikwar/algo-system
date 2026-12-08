@@ -126,15 +126,66 @@ func TestContextUnrepliedNeedsAboutCall(t *testing.T) {
 		t.Fatalf("not-about-call message acted: %+v\n%s", s.follows, r.reply)
 	}
 	r.res.AboutCall = true
-	h.onMessage(context.Background(), msg(3, "exit kar do"), tNow)
-	if len(s.follows) != 1 || s.follows[0].CallKey() != "42:1" || s.follows[0].Action != model.TGExit {
+	h.onMessage(context.Background(), msg(3, "ab exit kar lo sab log"), tNow)
+	// An exit on a call not bought yet cancels it: the caller is out.
+	if len(s.follows) != 1 || s.follows[0].CallKey() != "42:1" || s.follows[0].Action != model.TGCancel {
 		t.Fatalf("follow-ups %+v", s.follows)
 	}
-	// Chat with no trade words does not reach the LLM.
+}
+
+// With an open call, an unreplied message no local rule reads goes to the
+// LLM (keyword or not); commentary about the call is linked to it, chat
+// is not; with no open call, chat skips the LLM.
+func TestContextUnrepliedLLMBackup(t *testing.T) {
+	r := &fakeReader{res: llmCall(25950, "CE", "30", "15")}
+	r.res.Targets = []string{"45"}
+	h, s, _ := newTestHandler(t, r)
+	shown := map[int]model.TGMessageView{}
+	h.sink = func(v model.TGMessageView) { shown[v.MsgID] = v }
+
 	n := r.calls
-	h.onMessage(context.Background(), msg(4, "Ajao bhai log"), tNow)
+	h.onMessage(context.Background(), msg(1, "Ajao bhai log"), tNow)
 	if r.calls != n {
-		t.Fatalf("chat read by the LLM")
+		t.Fatal("chat with no open call read by the LLM")
+	}
+	h.onMessage(context.Background(), msg(2, livelongCall), tNow)
+
+	n = r.calls
+	r.res = LLMResult{Kind: "noise", Action: "none", Confidence: "high", AboutCall: true, Reason: "sizing"}
+	h.onMessage(context.Background(), msg(3, "Buy 1/2 lots only"), tNow)
+	if r.calls != n+1 || !strings.Contains(r.reply, "this is the chat's only open call") {
+		t.Fatalf("not read with the context (%d reads):\n%s", r.calls-n, r.reply)
+	}
+	if len(s.follows) != 0 || shown[3].CallMsgID != 2 || shown[3].Verdict != VerdictContext {
+		t.Fatalf("commentary: follows %+v, shown %+v", s.follows, shown[3])
+	}
+
+	r.res = LLMResult{Kind: "noise", Action: "none", Confidence: "high", AboutCall: false, Reason: "chat"}
+	h.onMessage(context.Background(), msg(4, "Good morning everyone"), tNow)
+	if shown[4].CallMsgID != 0 {
+		t.Fatalf("chat linked to the call: %+v", shown[4])
+	}
+
+	// Wording no regex knows, read by the LLM as an exit: the call is not
+	// bought, so it is cancelled.
+	r.res = LLMResult{Kind: "follow_up", Action: "exit", Confidence: "high", AboutCall: true, Reason: "get out"}
+	h.onMessage(context.Background(), msg(5, "ab nikal lo sab 28 pe"), tNow)
+	if len(s.follows) != 1 || s.follows[0].Action != model.TGCancel || s.follows[0].CallKey() != "42:2" {
+		t.Fatalf("follows %+v", s.follows)
+	}
+}
+
+// "Exit 28-29" acts on the regex before any LLM read.
+func TestContextExitRegexFirst(t *testing.T) {
+	r := &fakeReader{res: llmCall(25950, "CE", "30", "15")}
+	r.res.Targets = []string{"45"}
+	h, s, _ := newTestHandler(t, r)
+	h.onMessage(context.Background(), msg(1, livelongCall), tNow)
+	h.ctxs.outcome("42:1", TGEventEntered, tNow)
+	r.res = LLMResult{Kind: "noise", Action: "none", Confidence: "high", AboutCall: true}
+	h.onMessage(context.Background(), msg(2, "Exit 28-29"), tNow)
+	if len(s.follows) != 1 || s.follows[0].Action != model.TGExit {
+		t.Fatalf("follows %+v", s.follows)
 	}
 }
 

@@ -53,6 +53,7 @@ func TestFastContextEscalates(t *testing.T) {
 			fast := &fakeReader{res: tc.fast, err: tc.err}
 			h, s, _ := newFastHandler(t, main, fast)
 			h.onMessage(context.Background(), msg(1, realCall), tNow)
+			h.ctxs.outcome("42:1", TGEventEntered, tNow) // bought: an exit sells
 			n := main.calls
 			main.res = LLMResult{Kind: "follow_up", Action: "exit", Confidence: "high", AboutCall: true, Reason: "get out"}
 			h.onMessage(context.Background(), reply(2, 1, "bhai abhi bahar aa jao"), tNow)

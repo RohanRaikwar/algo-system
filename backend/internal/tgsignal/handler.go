@@ -223,15 +223,14 @@ func editTag(edited bool) string {
 	return ""
 }
 
-// seenKey is a message's identity; an edit is new when its text changes.
+// seenKey is a message's identity with its text: an edit is new only when
+// its text changes. A channel post's reactions arrive as edits with the
+// same text; they are the post seen again, so "Exit 28-29" with a ❤️ does
+// not exit twice.
 func seenKey(m inMsg) string {
-	k := fmt.Sprintf("%d:%d", m.ChatID, m.MsgID)
-	if m.Edited {
-		f := fnv.New64a()
-		f.Write([]byte(m.Text))
-		k += fmt.Sprintf("#%x", f.Sum64())
-	}
-	return k
+	f := fnv.New64a()
+	f.Write([]byte(m.Text))
+	return fmt.Sprintf("%d:%d#%x", m.ChatID, m.MsgID, f.Sum64())
 }
 
 // firstSeen reports whether key is new, forgetting keys older than a day.

@@ -203,14 +203,16 @@ func TestPipelineFastExit(t *testing.T) {
 	}
 }
 
-// On a call not yet held, exit words go to the LLM with the context.
-func TestPipelineFastExitOnlyWhenHeld(t *testing.T) {
+// On a call not yet held, exit words cancel it at once: the caller is
+// out before our entry. The LLM reads it after, for the audit only.
+func TestPipelineExitBeforeEntryCancels(t *testing.T) {
 	r := &scriptReader{res: agreeing}
 	h, s, _ := newPipeline(t, r, true)
 	h.onMessage(context.Background(), msg(1, realCall), tNow)
 	h.onMessage(context.Background(), reply(2, 1, "niklo"), tNow)
-	if _, f := s.counts(); f != 0 || r.n() != 2 {
-		t.Fatalf("waiting call: follows %d, LLM reads %d", f, r.n())
+	h.r.waitIdle()
+	if got := s.actions(); len(got) != 1 || got[0] != string(model.TGCancel) {
+		t.Fatalf("waiting call: follows %v, want cancel", got)
 	}
 }
 

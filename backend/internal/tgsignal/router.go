@@ -739,6 +739,21 @@ func (r *router) keptLLMDown(tc *tradeCtx, ver int, it *item, err error, english
 // reFastExit is a reply that only says to get out of the trade.
 var reFastExit = regexp.MustCompile(`(?i)^[^\pL\d]*(exit( now| kar ?do| karo)?|ctc exit|exit at cost|(jaldi )?niklo( bhai)?|nikal jao( abhi)?|(trailing )?sl hit|all targets? done)[^\pL\d]*$`)
 
+// reExitAt is a whole message saying exit at the caller's price: "Exit
+// 28-29", "Exit at 29", "EXIT @ 28.5". The price is the caller's; we sell
+// at market at once.
+var reExitAt = regexp.MustCompile(`(?i)^[^\pL\d]*exit\s*(?:at|@|near|around|on)?\s*\d+(?:\.\d+)?(?:\s*(?:-|–|/|to|or)\s*\d+(?:\.\d+)?)?[^\pL\d]*$`)
+
+// saysExit reports whether text only says to get out of the trade.
+func saysExit(text string) bool { return reFastExit.MatchString(text) || reExitAt.MatchString(text) }
+
+// callPrice reports whether price, posted without a reply, can be a
+// premium of tc's call: from its stop up to twice its entry. An index
+// level or a strike ("25950") is not.
+func callPrice(tc *tradeCtx, price int64) bool {
+	return price >= tc.call.SLPaise && price <= 2*tc.call.TriggerPaise
+}
+
 // reTargetStep is a whole message saying one numbered target is done:
 // "FIRST TG DONE ✅", "2nd target hit", "T1 done", "Target 2 achieved".
 // It is context only, never an exit: "all targets done" is not matched.
@@ -870,7 +885,11 @@ func (r *router) inContext(tc *tradeCtx, link ctxLink, it *item) {
 			})
 		})
 		return
-	case link == linkReply && price > 0:
+	case price > 0 && (link == linkReply || callPrice(tc, price)):
+		// A bare price post: in the call's thread, or, posted without a
+		// reply, while it is the chat's only open call and the price is
+		// one of its premiums (LIVELONG HARI posts "31😍😍" under a call
+		// without replying).
 		if h.ctxs.addPrice(tc, m, price) {
 			r.activate(tc, it, "caller's price "+rupees(price)+" reached entry "+rupees(tc.call.TriggerPaise))
 			return
@@ -886,8 +905,14 @@ func (r *router) inContext(tc *tradeCtx, link ctxLink, it *item) {
 		h.ctxs.add(tc, m, "activate")
 		r.activate(tc, it, "caller says Active")
 		return
-	case link == linkReply && reFastExit.MatchString(m.Text) && h.ctxs.isHeld(tc):
+	case saysExit(m.Text) && h.ctxs.isHeld(tc):
+		// In the thread or the chat's only open call: "Exit", "Exit 28-29".
 		r.fastExit(tc, it)
+		return
+	case saysExit(m.Text):
+		// The caller is out before our entry: the call must not buy any
+		// more (a resting entry order is cancelled by stratengine).
+		r.localAct(tc, it, model.TGFollowUp{Action: model.TGCancel}, "caller says exit before our entry: cancel")
 		return
 	case link == linkReply && h.ctxs.isConfirmed(tc) && reLocalCTC.MatchString(m.Text):
 		r.localAct(tc, it, model.TGFollowUp{Action: model.TGMoveSL, NewSLPaise: tc.call.TriggerPaise}, "stop to cost")
@@ -924,8 +949,10 @@ func (r *router) inContext(tc *tradeCtx, link ctxLink, it *item) {
 	case h.sched == nil:
 		r.finish(it, r.publish(it, decideRegex(it.rx, it.rxErr)), "")
 		return
-	case link == linkOnly && !needsLLM(m.Text, false) && !reCtxWords.MatchString(m.Text):
-		r.finish(it, decision{verdict: VerdictSkipped, reason: "no trade words"}, "")
+	case link == linkOnly && !needsLLM(m.Text, true):
+		// Unreplied, fewer than 3 letters and no local read (an emoji,
+		// a number off the call's premiums): chat.
+		r.finish(it, decision{verdict: VerdictSkipped, reason: "no words"}, "")
 		return
 	case !needsLLM(m.Text, true) && !(link == linkReply && hasActionEmoji(m.Text)):
 		// An emoji-only reply ("✅", "❌") is read with the context below.
@@ -1010,8 +1037,17 @@ func (r *router) contextRead(tc *tradeCtx, link ctxLink, it *item, res LLMResult
 			d = decision{verdict: VerdictContext, reason: "entry modify: call already bought or closed, levels kept: " + res.Reason}
 		case f.Action == model.TGModifyEntry:
 			f.Targets = targetsAbove(f.Targets, f.NewEntryPaise)
+		case (f.Action == model.TGExit || f.Action == model.TGSLHit || f.Action == model.TGTargetHit) && !h.ctxs.isHeld(tc):
+			// The caller is out before our entry: the call must not buy.
+			f.Action = model.TGCancel
+			d.reason += "; caller out before our entry: cancel"
 		}
 		d.callMsgID = callID
+	}
+	if d.verdict == VerdictNoise && d.callMsgID == 0 && (link == linkReply || res.AboutCall) {
+		// Commentary about the call ("Buy 1/2 lots only"): no action, but
+		// it belongs to the call's context on the dashboard.
+		d.verdict, d.callMsgID = VerdictContext, callID
 	}
 	read := d.what()
 	if read == "" {
