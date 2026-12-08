@@ -235,14 +235,14 @@ func TestHandlerStatusAndDashboardList(t *testing.T) {
 	h.sink = func(v model.TGMessageView) { shown = append(shown, v) }
 
 	h.onMessage(context.Background(), msg(1, realCall), tNow)
-	h.onMessage(context.Background(), msg(2, "193🔥🔥🔥"), tNow)
+	h.onMessage(context.Background(), msg(2, "193🔥🔥🔥"), tNow) // the only open call's price post: activates
 
 	if len(shown) != 2 || shown[0].English != "Buy Nifty PE 22750" || shown[0].Verdict != VerdictSent ||
-		shown[0].Summary != "BUY NIFTY 22750PE above 191.00 SL 182.00 TGT 202.00,221.00 (REGEX_FIRST)" || shown[1].Verdict != VerdictSkipped {
+		shown[0].Summary != "BUY NIFTY 22750PE above 191.00 SL 182.00 TGT 202.00,221.00 (REGEX_FIRST)" || shown[1].Verdict != VerdictFollowUp {
 		t.Fatalf("shown %+v", shown)
 	}
 	st := h.status.snapshot(time.Now())
-	if st.LLM.Provider != "api.groq.com" || !st.LLM.OK || st.LLM.TokensToday != 700 || st.Verdicts[VerdictSent] != 1 || st.Verdicts[VerdictSkipped] != 1 {
+	if st.LLM.Provider != "api.groq.com" || !st.LLM.OK || st.LLM.TokensToday != 700 || st.Verdicts[VerdictSent] != 1 || st.Verdicts[VerdictFollowUp] != 1 {
 		t.Fatalf("status %+v", st)
 	}
 }

@@ -462,7 +462,7 @@ func (cs *contexts) prompt(tc *tradeCtx, link ctxLink) string {
 	if link == linkReply {
 		b.WriteString("The new message replies to this call's thread.")
 	} else {
-		b.WriteString("The new message replies to nothing; it may or may not be about this call.")
+		b.WriteString("The new message replies to nothing; this is the chat's only open call.")
 	}
 	return b.String()
 }

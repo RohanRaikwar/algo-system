@@ -29,6 +29,14 @@ Earlier messages:
 13:28 "Active hone ka wait karna or sideways market h to apne Risk pe trade karna" → none
 The new message replies to this call's thread.`
 
+// evalCtxUnreplied is LIVELONG HARI's call #192855 (Dec 8) with a new
+// message that replies to nothing, as tgsignal builds it.
+const evalCtxUnreplied = ctxHeader + `
+Call 14:50 (msg 192855): BUY NIFTY 25950 CE above 30.00 SL 15.00 targets 45.00
+Our state: confirmed, buying
+Caller price posts: 31.00 … 34.60 (5 posts)
+The new message replies to nothing; this is the chat's only open call.`
+
 func TestLLMEval(t *testing.T) {
 	r := NewOpenAIReader(os.Getenv("TG_LLM_BASE_URL"), os.Getenv("TG_LLM_API_KEY"), os.Getenv("TG_LLM_MODEL"), os.Getenv("TG_LLM_REASONING"))
 	disc := "\n\n\nWait for entry\n\nDisclaimer: Investments in securities markets are subject to market risks. All trade ideas and information shared are for educational and informational purposes only and do not constitute investment advice"
@@ -51,6 +59,10 @@ func TestLLMEval(t *testing.T) {
 		{"Active hone ka wait karna", evalCtx},
 		{"Entry active ho gyi le lo", evalCtx},
 		{"Gold buy 2400 sl 2390", evalCtx},
+		// Dec 8, unreplied (LIVELONG HARI): want noise, noise, exit.
+		{"Trade reverse from support", evalCtxUnreplied},
+		{"Buy 1/2 lots only", evalCtxUnreplied},
+		{"Exit 28-29", evalCtxUnreplied},
 	} {
 		fmt.Printf("MSG: %.50q\n  => %s\n", c.text, Explain(context.Background(), r, c.text, c.reply, c.reply != "", Defaults{SLPct: 10}))
 		time.Sleep(3 * time.Second)
@@ -89,6 +101,10 @@ func TestLLMEvalFastContext(t *testing.T) {
 		{"😵", held},
 		{"❌", evalCtx},
 		{"🔥🔥🔥", held},
+		// Dec 8, unreplied: want noise about=true, noise about=true, exit.
+		{"Trade reverse from support", evalCtxUnreplied},
+		{"Buy 1/2 lots only", evalCtxUnreplied},
+		{"Exit 28-29", evalCtxUnreplied},
 	} {
 		start := time.Now()
 		res, err := r.Read(context.Background(), m.text, m.ctx)
