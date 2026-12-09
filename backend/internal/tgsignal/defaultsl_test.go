@@ -149,3 +149,19 @@ func TestSmallPremiumDefaults(t *testing.T) {
 		t.Errorf("llm call %+v: %v", call, call.Validate())
 	}
 }
+
+// TRADING PATHSALA #140663: a "Watch Above" call with VIP levels is sent
+// with the default stop and targets, not refused.
+func TestWatchAboveVIPCallGetsDefaults(t *testing.T) {
+	h, s, _ := newTestHandler(t, nil)
+	h.defs = prodDefaults
+	h.chats.set(append(h.chats.ids(), 42))
+	h.onMessage(t.Context(), msg(1, "SENSEX 84400 CE\n\nWatch Above 390\n\nTGT VIP\n\nSL VIP"), tNow)
+	if len(s.calls) != 1 {
+		t.Fatalf("calls %+v", s.calls)
+	}
+	c := s.calls[0]
+	if c.TriggerPaise != 39000 || c.SLPaise != 36000 || !c.SLDefault || !c.TargetsDefault || len(c.Targets) == 0 {
+		t.Fatalf("call %+v", c)
+	}
+}

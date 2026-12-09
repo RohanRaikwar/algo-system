@@ -184,3 +184,24 @@ func TestSameCallRange(t *testing.T) {
 		t.Fatal("new range top read as the same call")
 	}
 }
+
+// TRADING PATHSALA, Dec 9 #140663: "Watch Above" is a call; the hidden
+// VIP levels leave the stop to the defaults (ErrNoSL).
+func TestParseWatchAboveVIP(t *testing.T) {
+	sig, err := Parse("SENSEX 84400 CE\n\nWatch Above 390\n\nTGT VIP\n\nSL VIP")
+	if !errors.Is(err, ErrNoSL) {
+		t.Fatalf("err %v, want ErrNoSL", err)
+	}
+	if sig.Underlying != "SENSEX" || sig.Strike != 84400 || sig.OptionType != "CE" || sig.TriggerPaise != 39000 || len(sig.Targets) != 0 {
+		t.Fatalf("sig %+v", sig)
+	}
+	sig, err = Parse("SENSEX 84400 CE Watch Above 390 SL 360 TGT 420")
+	if err != nil || sig.SLPaise != 36000 || len(sig.Targets) != 1 || sig.Targets[0] != 42000 {
+		t.Fatalf("full watch call %+v %v", sig, err)
+	}
+	for _, text := range []string{"Watch this level", "Watch SENSEX 84400 CE", "SENSEX 84400 CE watch 390"} {
+		if _, err := Parse(text); !errors.Is(err, ErrNotACall) {
+			t.Errorf("%q: err %v, want ErrNotACall", text, err)
+		}
+	}
+}

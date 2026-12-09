@@ -63,6 +63,8 @@ func TestLLMEval(t *testing.T) {
 		{"Trade reverse from support", evalCtxUnreplied},
 		{"Buy 1/2 lots only", evalCtxUnreplied},
 		{"Exit 28-29", evalCtxUnreplied},
+		// Dec 9 TRADING PATHSALA #140663: want new_call, trigger 390, confidence high.
+		{"SENSEX 84400 CE\n\nWatch Above 390\n\nTGT VIP\n\nSL VIP", ""},
 	} {
 		fmt.Printf("MSG: %.50q\n  => %s\n", c.text, Explain(context.Background(), r, c.text, c.reply, c.reply != "", Defaults{SLPct: 10}))
 		time.Sleep(3 * time.Second)
@@ -105,6 +107,8 @@ func TestLLMEvalFastContext(t *testing.T) {
 		{"Trade reverse from support", evalCtxUnreplied},
 		{"Buy 1/2 lots only", evalCtxUnreplied},
 		{"Exit 28-29", evalCtxUnreplied},
+		// Dec 9 TRADING PATHSALA #140663: want new_call, trigger 390, confidence high.
+		{"SENSEX 84400 CE\n\nWatch Above 390\n\nTGT VIP\n\nSL VIP", ""},
 	} {
 		start := time.Now()
 		res, err := r.Read(context.Background(), m.text, m.ctx)
