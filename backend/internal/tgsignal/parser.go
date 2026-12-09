@@ -22,7 +22,9 @@ var ErrNotACall = errors.New("not a buy call")
 var ErrNoSL = errors.New("no stop loss")
 
 var (
-	reBuy        = regexp.MustCompile(`\bBUY\b`)
+	// "WATCH ABOVE 390" is a buy call too (TRADING PATHSALA, Dec 9
+	// #140663, levels kept for VIP members); a bare "watch" is not.
+	reBuy        = regexp.MustCompile(`\bBUY\b|\bWATCH\s+(?:ABOVE|ABV|ABC|NEAR|AROUND)\b`)
 	reUnderlying = regexp.MustCompile(`\b(BANKNIFTY|FINNIFTY|MIDCPNIFTY|NIFTY|SENSEX|BANKEX)\b`)
 	// "BANK NIFTY" / "NIFTY BANK" are BANKNIFTY, not NIFTY.
 	reBankNifty = regexp.MustCompile(`\bBANK\s*NIFTY\b|\bNIFTY\s*BANK\b`)
