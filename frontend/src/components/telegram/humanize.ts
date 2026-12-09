@@ -175,6 +175,8 @@ const RULES: Record<string, Rule[]> = {
     AT_STOP_WAITING: [
         [/^premium (\d+) at stop (\d+), still waiting for Active$/, m =>
             `Price ${rupees(m[1])} touched the stop loss ${rupees(m[2])}. Still waiting for the caller; not cancelled.`],
+        [/^premium (\d+) at stop (\d+), still waiting for entry (\d+)$/, m =>
+            `Price ${rupees(m[1])} touched the stop loss ${rupees(m[2])}. Still waiting for the entry ${rupees(m[3])}; not cancelled.`],
     ],
 };
 
