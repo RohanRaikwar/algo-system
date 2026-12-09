@@ -116,13 +116,14 @@ type TGArm struct {
 	ArmedAt time.Time
 	Active  bool  // WaitActive: the caller said "Active", buy on the next price
 	Last    int64 // last premium seen (paise), 0 = none yet
-	// AboveSL: a premium above the call's stop was seen. Only then does a
-	// fall to the stop drop the call; a premium that starts below the stop
-	// is a breakout call ("buy above 130, SL 122" at 99) and keeps waiting.
+	// AboveSL: a premium above the call's stop was seen. Only then is a
+	// fall to the stop reported (AT_STOP_WAITING); a premium that starts
+	// below the stop is a breakout call ("buy above 130, SL 122" at 99).
+	// A touch of the stop never drops a waiting call.
 	AboveSL bool
 	Seen    bool // a premium tick was checked against the trigger
 	Ticked  bool // FIRST_TICK reported
-	// StopNoted: AT_STOP_WAITING reported (WaitActive, before Active).
+	// StopNoted: AT_STOP_WAITING reported (before entry).
 	StopNoted bool
 }
 
@@ -926,7 +927,15 @@ func (s *TelegramSignal) OnTick(tick model.Tick) *Signal {
 			}
 			return nil
 		case price <= c.SLPaise && a.AboveSL:
-			drop = fmt.Sprintf("premium %d hit stop %d before entry %d", price, c.SLPaise, c.TriggerPaise)
+			// Buy on price: a touch of the stop before entry is only
+			// reported; the call waits for its entry (Dec 9 #5925 was
+			// dropped at the stop, then ran from 310 to 342).
+			if !a.StopNoted {
+				a.StopNoted = true
+				s.event(c.Key(), TGAtStopWaiting, fmt.Sprintf("premium %d at stop %d, still waiting for entry %d", price, c.SLPaise, c.TriggerPaise))
+			}
+			a.Seen, a.Last = true, price
+			return nil
 		case price <= c.SLPaise || price < c.TriggerPaise:
 			// Below the entry (a premium still under the stop is a breakout
 			// call).

@@ -81,11 +81,34 @@ func TestTGChaseCapAndStopBeforeTrigger(t *testing.T) {
 		t.Fatal("missed call still armed")
 	}
 
-	s = newTG(t)
+}
+
+// Buy on price: a touch of the stop before entry is reported once and the
+// call waits for its entry (Dec 9 SENSEX #5925 was dropped at the stop).
+func TestTGBuyOnPriceStopTouchKeepsCall(t *testing.T) {
+	s := newTG(t)
+	var events []string
+	s.SetOnEvent(func(_ string, ev, _ string) { events = append(events, ev) })
+	dropped := false
+	s.SetOnDrop(func(TGArm, string) { dropped = true })
 	s.OnTick(tgTick("45001", 11000, time.Minute))
 	s.OnTick(tgTick("45001", 9900, 2*time.Minute))
-	if len(s.Arms()) != 0 {
-		t.Fatal("call kept after stop hit before trigger")
+	s.OnTick(tgTick("45001", 9800, 3*time.Minute))
+	if dropped || len(s.Arms()) != 1 {
+		t.Fatal("call dropped at its stop before entry")
+	}
+	n := 0
+	for _, e := range events {
+		if e == TGAtStopWaiting {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("AT_STOP_WAITING %d times, events %v", n, events)
+	}
+	sig := s.OnTick(tgTick("45001", 12000, 4*time.Minute))
+	if sig == nil || sig.Action != ActionBuy {
+		t.Fatalf("no entry at the trigger after a stop touch: %+v", sig)
 	}
 }
 
@@ -371,10 +394,6 @@ func TestTGDropHook(t *testing.T) {
 		run  func(s *TelegramSignal)
 		want string
 	}{
-		{"stop before entry", func(s *TelegramSignal) {
-			s.OnTick(tgTick("45001", 11000, time.Minute))
-			s.OnTick(tgTick("45001", 9900, 2*time.Minute))
-		}, "hit stop"},
 		{"chase miss", func(s *TelegramSignal) { s.OnTick(tgTick("45001", 12700, time.Minute)) }, "missed"},
 		{"expired", func(s *TelegramSignal) { s.OnTick(tgTick("45001", 11000, 31*time.Minute)) }, "expired"},
 		{"caller cancel", func(s *TelegramSignal) { s.FollowUp(tgFollow(9, model.TGCancel, 0)) }, ""},
@@ -516,7 +535,7 @@ func TestTGBreakoutFromBelowStop(t *testing.T) {
 		t.Fatalf("ladder after T1: %+v", p)
 	}
 
-	// Once above the stop, a fall back to it drops the call.
+	// Once above the stop, a fall back to it keeps the call waiting.
 	s = NewTelegramSignal("", 65, TelegramSignalConfig{MaxChasePct: 5, MaxPriceGapPct: 40, ArmFor: 15 * time.Minute})
 	if _, err := s.Arm(a); err != nil {
 		t.Fatal(err)
@@ -524,8 +543,8 @@ func TestTGBreakoutFromBelowStop(t *testing.T) {
 	s.OnTick(tgTick("45001", 9960, time.Minute))
 	s.OnTick(tgTick("45001", 12500, 2*time.Minute))
 	s.OnTick(tgTick("45001", 12100, 3*time.Minute))
-	if len(s.Arms()) != 0 {
-		t.Fatal("call kept after falling back to its stop")
+	if len(s.Arms()) != 1 {
+		t.Fatal("call dropped after falling back to its stop")
 	}
 }
 
