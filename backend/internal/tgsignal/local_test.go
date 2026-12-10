@@ -2,6 +2,7 @@ package tgsignal
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -95,17 +96,27 @@ func TestLocalCancel(t *testing.T) {
 	}
 }
 
-// A plain "Active" that replies to nothing is not local: the LLM decides
-// whether it is about the call.
-func TestLocalNeedsReply(t *testing.T) {
+// A plain "Active" that replies to nothing confirms the chat's only open
+// call at once, with no LLM read (a chat never has two calls open).
+func TestLocalActiveOnOnlyCall(t *testing.T) {
 	r := &fakeReader{res: llmCall(22750, "PE", "191", "182")}
 	h, s, _ := newTestHandler(t, r)
 	h.onMessage(context.Background(), msg(1, realCall), tNow)
 	n := r.calls
-	r.res = LLMResult{Kind: "follow_up", Action: "activate", Confidence: "high", AboutCall: false}
+	r.res = LLMResult{Kind: "noise", Action: "none", Confidence: "high"}
 	h.onMessage(context.Background(), inMsg{ChatID: 42, MsgID: 2, Text: "Active", Sent: tNow}, tNow.Add(time.Second))
-	if r.calls != n+1 || len(activates(s)) != 0 {
-		t.Fatalf("reads %d (want %d), activates %v", r.calls, n+1, activates(s))
+	if r.calls != n || len(activates(s)) != 1 {
+		t.Fatalf("reads %d (want %d), activates %v", r.calls, n, activates(s))
+	}
+}
+
+// Without an open call an unreplied "Active" does nothing.
+func TestLocalActiveNoCall(t *testing.T) {
+	r := &fakeReader{res: LLMResult{Kind: "noise", Action: "none", Confidence: "high"}}
+	h, s, _ := newTestHandler(t, r)
+	h.onMessage(context.Background(), inMsg{ChatID: 42, MsgID: 2, Text: "Active", Sent: tNow}, tNow.Add(time.Second))
+	if len(activates(s)) != 0 || len(s.follows) != 0 {
+		t.Fatalf("activates %v, follow-ups %+v", activates(s), s.follows)
 	}
 }
 
@@ -128,5 +139,19 @@ func TestLocalTargetStepKeepsTrade(t *testing.T) {
 	h.onMessage(context.Background(), reply(4, 1, "All target done ✅"), tNow)
 	if len(s.follows) != 1 || s.follows[0].Action != model.TGTargetHit {
 		t.Fatalf("all done: %+v", s.follows)
+	}
+}
+
+// Two calls open: an unreplied "Active" confirms the one posted last.
+func TestLocalActiveLatestCall(t *testing.T) {
+	r := &fakeReader{res: llmCall(22750, "PE", "191", "182")}
+	h, s, _ := newTestHandler(t, r)
+	h.onMessage(context.Background(), msg(1, realCall), tNow)
+	r.res = llmCall(22800, "PE", "191", "182")
+	h.onMessage(context.Background(), msg(5, strings.Replace(realCall, "22750", "22800", 1)), tNow)
+	r.res = LLMResult{Kind: "noise", Action: "none", Confidence: "high"}
+	h.onMessage(context.Background(), inMsg{ChatID: 42, MsgID: 6, Text: "Active", Sent: tNow}, tNow.Add(time.Second))
+	if got := activates(s); len(got) != 1 || got[0] != "42:6→42:5" {
+		t.Fatalf("activates %v", got)
 	}
 }

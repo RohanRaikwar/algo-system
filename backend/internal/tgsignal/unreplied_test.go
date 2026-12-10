@@ -9,7 +9,7 @@ import (
 
 // LIVELONG HARI, Dec 8 (#192855): the caller posts the call, then price
 // posts and the exit without replying to it. Each one belongs to the
-// chat's only open call.
+// chat's latest open call.
 const livelongCall = "0 to HERO\n\nNIFTY 25950 CE 📊\n\nBUY. Range 30-32\n\nSL. 15\n\nTARGET 45+🎯"
 
 func TestUnrepliedPricePostActivates(t *testing.T) {

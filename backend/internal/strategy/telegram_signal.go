@@ -135,6 +135,13 @@ type TGArm struct {
 	Ticked  bool // FIRST_TICK reported
 	// StopNoted: AT_STOP_WAITING reported (before entry).
 	StopNoted bool
+	// NeedActive: this call waits for the caller's Active even on a
+	// buy-on-price strategy (the caller said "Wait for price", or the
+	// trade bought on price stopped out before any Active).
+	NeedActive bool `json:"need_active,omitempty"`
+	// ReArmed: the call was armed again after its first trade (one
+	// re-entry per call).
+	ReArmed bool `json:"re_armed,omitempty"`
 }
 
 func (a TGArm) key() string { return a.FNOExchange + ":" + a.FNOToken }
@@ -224,6 +231,10 @@ const (
 	TGEditIgnored = "EDIT_IGNORED" // edit of the held call that would add risk
 	TGLevelsSet   = "LEVELS_SET"   // stop/target set by hand (dashboard)
 )
+
+// TGWaitPriceEvent: the caller's "Wait for price" on a call not bought:
+// it now waits for the caller's Active.
+const TGWaitPriceEvent = "WAIT_PRICE"
 
 // TGFirstTick is the first premium tick of an armed call's contract: the
 // subscription works and the feed delivers.
@@ -512,6 +523,9 @@ func (s *TelegramSignal) FollowUp(f model.TGFollowUp) (*Signal, string, error) {
 	if f.Action == model.TGModifyEntry {
 		return s.modifyEntry(held, armIdx, f)
 	}
+	if f.Action == model.TGWaitPrice {
+		return s.waitPrice(held, armIdx, f, reason)
+	}
 	switch {
 	case held && f.Action == model.TGMoveSL:
 		res, err := s.raiseSL(s.pos, f.NewSLPaise, "caller "+f.Key())
@@ -544,10 +558,10 @@ func (s *TelegramSignal) FollowUp(f model.TGFollowUp) (*Signal, string, error) {
 // premium already seen, else on the next tick. The caller holds s.mu.
 func (s *TelegramSignal) activate(held bool, armIdx int, f model.TGFollowUp) (*Signal, string, error) {
 	switch {
-	case !s.cfg.WaitActive:
-		return nil, "", fmt.Errorf("%s buys on price, not on Active", s.Name())
 	case held:
 		return nil, "", fmt.Errorf("call already held")
+	case !s.waitsActive(&s.arms[armIdx]):
+		return nil, "", fmt.Errorf("%s buys on price, not on Active", s.Name())
 	}
 	a := &s.arms[armIdx]
 	a.Active = true
@@ -918,6 +932,11 @@ func (s *TelegramSignal) OnTick(tick model.Tick) *Signal {
 		s.event(p.Arm.Call.Key(), "EXIT", reason)
 		sig := s.exit(reason)
 		sig.ExitAtPaise, sig.ExitKind = at, kind
+		if kind == ExitAtStop {
+			// Bought on price and stopped before the caller confirmed:
+			// the caller's own entry may still come.
+			s.rearmForActive(p.Arm, now, "stopped out before the caller's Active")
+		}
 		return sig
 	}
 
@@ -936,9 +955,9 @@ func (s *TelegramSignal) OnTick(tick model.Tick) *Signal {
 		switch {
 		case !a.Seen && s.cfg.MaxPriceGapPct > 0 && gapPct(price, c.TriggerPaise) > s.cfg.MaxPriceGapPct:
 			drop = fmt.Sprintf("premium %d is more than %d%% from entry %d — call misread or wrong contract", price, s.cfg.MaxPriceGapPct, c.TriggerPaise)
-		case s.cfg.WaitActive && a.Active:
+		case s.waitsActive(a) && a.Active:
 			return s.tryActiveEntry(i, price, now)
-		case s.cfg.WaitActive:
+		case s.waitsActive(a):
 			// Waiting for the caller's "Active": the price only waits, the
 			// stop does not drop the call. Active at the stop refuses it
 			// (tryActiveEntry); no Active within ArmFor expires it.
@@ -980,6 +999,53 @@ func (s *TelegramSignal) OnTick(tick model.Tick) *Signal {
 		return s.enter(*a, price, now)
 	}
 	return nil
+}
+
+// waitsActive reports whether call a buys only on the caller's Active.
+func (s *TelegramSignal) waitsActive(a *TGArm) bool {
+	return s.cfg.WaitActive || a.NeedActive
+}
+
+// rearmForActive arms the call of a trade bought on price again, to wait
+// for the caller's Active for the rest of its arm window. Only on a
+// buy-on-price strategy, only when the trade was not confirmed, and once
+// per call. The caller holds s.mu and has cleared s.pos.
+func (s *TelegramSignal) rearmForActive(a TGArm, now time.Time, why string) {
+	if s.cfg.WaitActive || a.Active || a.NeedActive || a.ReArmed || now.Sub(a.ArmedAt) > s.cfg.ArmFor {
+		return
+	}
+	a.NeedActive, a.ReArmed = true, true
+	a.Active, a.Seen, a.Last, a.AboveSL, a.StopNoted = false, false, 0, false, false
+	s.arms = append(s.arms, a)
+	s.event(a.Call.Key(), TGArmed, fmt.Sprintf("%s: waits for the caller's Active until %s", why, a.ArmedAt.Add(s.cfg.ArmFor).Format("15:04")))
+}
+
+// waitPrice applies the caller's "Wait for price". A waiting call waits
+// for the caller's Active; a trade bought on price and not confirmed is
+// sold and the call waits for the Active; a confirmed trade stays.
+func (s *TelegramSignal) waitPrice(held bool, armIdx int, f model.TGFollowUp, reason string) (*Signal, string, error) {
+	if !held {
+		a := &s.arms[armIdx]
+		if s.waitsActive(a) {
+			return nil, "", fmt.Errorf("call already waits for Active")
+		}
+		a.NeedActive = true
+		s.event(a.Call.Key(), TGWaitPriceEvent, "caller "+f.Key()+": waits for the caller's Active")
+		return nil, TGWaitPriceEvent, nil
+	}
+	p := s.pos
+	if s.cfg.WaitActive || p.Arm.Active || p.Arm.NeedActive {
+		return nil, "", fmt.Errorf("trade confirmed by the caller, kept")
+	}
+	key := p.Arm.Call.Key()
+	s.event(key, "EXIT", reason)
+	sig := s.exit(reason)
+	at := f.ReceivedAt
+	if at.IsZero() {
+		at = time.Now()
+	}
+	s.rearmForActive(p.Arm, at, "caller says wait for price")
+	return sig, "EXIT", nil
 }
 
 // ladderStop is the stop the caller's targets allow for p.Best: T1 → our
@@ -1079,7 +1145,7 @@ func (s *TelegramSignal) expire(now time.Time) {
 	kept := s.arms[:0]
 	for _, a := range s.arms {
 		if now.Sub(a.ArmedAt) > s.cfg.ArmFor {
-			if s.cfg.WaitActive && !a.Active {
+			if s.waitsActive(&a) && !a.Active {
 				s.drop(a, fmt.Sprintf("expired: no Active from the caller within %s (entry %d)", s.cfg.ArmFor, a.Call.TriggerPaise))
 			} else {
 				s.drop(a, fmt.Sprintf("expired: no entry %d within %s", a.Call.TriggerPaise, s.cfg.ArmFor))
@@ -1163,7 +1229,7 @@ func (s *TelegramSignal) enter(a TGArm, price int64, now time.Time) *Signal {
 		// On Active: a LIMIT at the cap, marketable now. On price: the
 		// trigger too, so the exchange fires it if the premium dipped back.
 		sig.EntryLimitPaise = c.TriggerPaise + cap
-		if !s.cfg.WaitActive {
+		if !s.waitsActive(&a) {
 			sig.EntryTriggerPaise = c.TriggerPaise
 		}
 		sig.EntryExpiresAt = a.ArmedAt.Add(s.cfg.ArmFor)
