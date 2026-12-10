@@ -17,8 +17,14 @@ export const VERDICT: Record<string, { tone: BadgeTone; label: string }> = {
     CONTEXT: { tone: 'muted', label: 'In trade context' },
     LLM_STALE: { tone: 'warn', label: 'LLM too slow' },
     AUDIT_DISAGREE: { tone: 'warn', label: 'Fast exit: LLM disagrees' },
+    AMBIGUOUS_EXIT: { tone: 'loss', label: 'Exit not acted on: which call?' },
     OLD: { tone: 'muted', label: 'Too old' },
 };
+
+/** Lexicon phrases learnt from the LLM's reads: "3 learned · 12 learning · 1 demoted". */
+export function learnText(l: { learned: number; candidates: number; rejected: number }): string {
+    return `${l.learned} learned · ${l.candidates} learning${l.rejected ? ` · ${l.rejected} demoted` : ''}`;
+}
 
 export function queueSize(q?: Record<string, number>): number {
     return q ? Object.values(q).reduce((a, b) => a + b, 0) : 0;

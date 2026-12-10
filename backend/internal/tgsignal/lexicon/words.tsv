@@ -1,0 +1,122 @@
+# Spellings of one word. Each row: canonical<TAB>variant variant ...
+# Every token of a message is looked up here first (also after squeezing
+# repeated letters: "niklooo" → "nikloo" → "niklo"), so a lexicon phrase
+# names the canonical word once. English and Hindi typed in English letters.
+#
+# Verbs
+exit	exit exits exitt exitt exiit eixt exti
+nikal	nikal niklo nikalo nikl nikle nikal nikalna niklna nikaal nikalte nikalo nikalke nikalkar niklne nikalne
+bahar	bahar bahr baahar baher bahir
+book	book bookk buk bok booking bookin
+booked	booked bookd
+square	square sqr sq squareoff
+close	close closed closing
+cancel	cancel cancl cancle cancelled canceled
+avoid	avoid avoided avod avoide
+skip	skip skipped
+ignore	ignore ignor
+hold	hold holding hld
+rakh	rakh rakho rakhna rakhe rakhiye rakhen rakhen rakhein
+pakad	pakad pakdo pakad pakde pakadke pakadkar
+wait	wait w8 waiting wt
+ruk	ruk ruko rukiye rukna ruke rukjao
+trail	trail trailing trailed trl
+add	add adding
+average	average avg averaging avrage
+modify	modify modified modification modifie
+change	change changed chnage
+badal	badal badlo badli badla
+update	update updated updt
+revise	revise revised
+shift	shift shifted
+lag	lag laga lagi lage lg
+hit	hit hitt
+done	done don dn
+achieved	achieved achive acheived achieve achived
+complete	complete completed
+reached	reached reach
+active	active activ actv activated activate
+buy	buy buyy
+kharid	kharid kharido kharide kharidiye kharidna
+take	take taken
+# Helpers (fillers after a verb)
+kar	kar kr karo kro kare karen kijiye kijie karna krna karlo krlo kardo krdo karke kare kara karadiya kardiya
+do	do dena dijiye dedo diya diye
+lo	lo lena lijiye
+le	le
+lelo	lelo lelijiye
+aa	aa aao aaja aajao aja ajao
+ja	ja jao jaao jayo jaaiye jaiye
+ho	ho hoga hogaya hogya
+gaya	gaya gya gayi gyi gai gaye gye
+# Words
+stoploss	stoploss sl stoplos stopplos sll
+target	target targets tgt tgts tg trgt trgts targt tagret tagt
+entry	entry entri entery enrty
+price	price prise prc
+level	level levels lvl
+cost	cost cst
+ctc	ctc
+profit	profit profits proffit prfit
+loss	loss lose
+half	half aadha adha aadhi adhi
+all	all saare sare saara sara saari sari
+first	first 1st pehla pahla pehle pahle
+second	second 2nd dusra doosra dusre doosre
+third	third 3rd teesra tisra tisre teesre
+fourth	fourth 4th chautha
+fifth	fifth 5th
+new	new naya nayi naye nya
+next	next agla agle
+more	more aur
+point	point points pts pt pnt
+now	now abhi abi ab abb
+fast	fast jaldi jldi turant immediately immediate
+bhai	bhai bhaiyo bhaiyon bro bhaiya
+please	please pls plz plss
+sab	sab sabhi sb
+log	log loog
+pe	pe par pr
+at	at
+above	above abv abc
+call	call calls
+put	put
+ce	ce
+nifty	nifty nifti
+banknifty	banknifty
+sensex	sensex
+join	join joined joining
+vip	vip
+paid	paid
+link	link links
+subscribe	subscribe subscribed
+running	running
+jackpot	jackpot jeckpot jakpot jackpott
+zabardast	zabardast zabardust jabardast
+maza	maza maja mja mazaa maaza mazza majja
+dhamaka	dhamaka dhamkaa dhamaaka dhamka
+boom	boom bum
+blast	blast blasted
+confirmation	confirmation conformation confirm confirmed confirmatin
+again	again dubara phir
+focus	focus focused
+premium	premium
+offer	offer offers
+combo	combo
+yearly	yearly
+fees	fees fee
+seat	seat seats
+screenshot	screenshot screenshots ss
+proof	proof proff
+capital	capital
+double	double
+money	money
+miss	miss
+hero	hero
+zero	zero
+watch	watch
+chhod	chhod chhodo chod chodo chhoddo
+partial	partial partially
+trigger	trigger triggered trigerred trigered
+# Negators
+not	not dont didnt nahi nahin nhi nai mat mt no na

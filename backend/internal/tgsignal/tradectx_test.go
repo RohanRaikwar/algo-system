@@ -189,24 +189,26 @@ func TestContextExitRegexFirst(t *testing.T) {
 	}
 }
 
-// With two open calls an unreplied message belongs to the call posted
-// last; once that one closes, to the older one.
+// With two open calls nothing in "exit" picks one: the call posted last
+// is a guess, and the exit acts only once the LLM says it is about that
+// call. Once that one closes, the older one is the only open call.
 func TestContextTwoOpenCallsLatest(t *testing.T) {
 	r := &fakeReader{res: llmCall(22750, "PE", "191", "182")}
 	h, s, _ := newTestHandler(t, r)
 	h.onMessage(context.Background(), msg(1, realCall), tNow)
 	r.res = llmCall(22800, "PE", "191", "182")
 	h.onMessage(context.Background(), msg(2, strings.Replace(realCall, "22750", "22800", 1)), tNow)
-	if tc, l := h.ctxs.link(msg(3, "exit"), tNow); tc == nil || tc.call.MsgID != 2 || l != linkLatest {
-		t.Fatalf("unreplied not linked to the latest call: %v", tc)
+	if tc, l := h.ctxs.link(msg(3, "exit"), tNow); tc == nil || tc.call.MsgID != 2 || l != linkGuess {
+		t.Fatalf("unreplied not guessed as the latest call: %v", tc)
 	}
 	h.ctxs.outcome("42:2", TGEventEntered, tNow)
+	r.res = LLMResult{Kind: "follow_up", Action: "exit", Confidence: "high", AboutCall: true, Reason: "exit"}
 	h.onMessage(context.Background(), msg(4, "Exit"), tNow)
 	if len(s.follows) != 1 || s.follows[0].Action != model.TGExit || s.follows[0].CallKey() != "42:2" {
 		t.Fatalf("exit follow-ups %+v", s.follows)
 	}
 	h.ctxs.outcome("42:2", TGEventExit, tNow.Add(time.Second))
-	if tc, _ := h.ctxs.link(msg(5, "Active"), tNow.Add(time.Second)); tc == nil || tc.call.MsgID != 1 {
+	if tc, l := h.ctxs.link(msg(5, "Active"), tNow.Add(time.Second)); tc == nil || tc.call.MsgID != 1 || l != linkLatest {
 		t.Fatalf("latest closed: not linked to the older call: %v", tc)
 	}
 	if tc, l := h.ctxs.link(reply(3, 2, "exit"), tNow); tc == nil || tc.call.MsgID != 2 || l != linkReply {

@@ -1,0 +1,241 @@
+# Intent phrases. Each row: INTENT<TAB>phrase
+# A phrase is a token sequence; each word is turned into its canonical
+# spelling (words.tsv) when loaded, so any listed spelling may be used.
+# "#" matches any number, "$" a number 1-9. Longest phrase wins.
+# A third column "tag" marks a row that only tags: a message it matches
+# is never strict (never acts without the LLM). Bare "wait", call words,
+# results and promotions are tags.
+# English and Hindi typed in English letters. Every row needs a case in
+# testdata/cases.tsv (TestEveryRowHasCase).
+#
+# The caller confirms the entry
+ACTIVE	active
+ACTIVE	active now
+ACTIVE	active hai
+ACTIVE	active h
+ACTIVE	active ho gaya
+ACTIVE	entry active
+ACTIVE	entry active ho gaya
+ACTIVE	entry done
+ACTIVE	entry ho gaya
+ACTIVE	entry le lo
+ACTIVE	entry lelo
+ACTIVE	entry le
+ACTIVE	entry kar lo
+ACTIVE	le lo
+ACTIVE	lelo
+ACTIVE	buy now
+ACTIVE	ab buy
+#
+# Not at this price yet
+WAIT	wait	tag
+WAIT	wait for price
+WAIT	wait 4 price
+WAIT	wait for entry
+WAIT	wait for level
+WAIT	price ka wait
+WAIT	entry ka wait
+WAIT	level ka wait
+WAIT	ruk	tag
+WAIT	ruk jao	tag
+WAIT	abhi not
+WAIT	abhi not lo
+WAIT	abhi not le
+WAIT	abhi not lelo
+WAIT	not lo
+WAIT	not le
+WAIT	not take
+WAIT	wait for confirmation
+WAIT	confirmation ka wait
+#
+# Get out now (price optional: "Exit 28-29")
+EXIT	exit
+EXIT	exit kar
+EXIT	nikal
+EXIT	nikal ja
+EXIT	nikal lo
+EXIT	bahar aa
+EXIT	bahar ja
+EXIT	bahar nikal
+EXIT	book
+EXIT	book kar
+EXIT	book profit
+EXIT	profit book
+EXIT	profit book kar
+EXIT	square off
+EXIT	close kar
+EXIT	close position
+EXIT	ctc exit
+EXIT	exit at cost
+EXIT	cost pe exit
+EXIT	exit all
+#
+# Sell part
+PARTIAL_BOOK	half book
+PARTIAL_BOOK	book half
+PARTIAL_BOOK	half exit
+PARTIAL_BOOK	exit half
+PARTIAL_BOOK	half nikal
+PARTIAL_BOOK	partial book
+PARTIAL_BOOK	partial exit
+PARTIAL_BOOK	# % book
+PARTIAL_BOOK	# % exit
+PARTIAL_BOOK	# % nikal
+#
+# The stop was hit
+SL_HIT	stoploss hit
+SL_HIT	stop loss hit
+SL_HIT	trail stoploss hit
+SL_HIT	stoploss hit ho gaya
+SL_HIT	stoploss lag gaya
+SL_HIT	stoploss lag
+SL_HIT	stoploss trigger
+#
+# One numbered target reached (context only)
+TARGET_STEP	first target done
+TARGET_STEP	first target hit
+TARGET_STEP	first target achieved
+TARGET_STEP	first target complete
+TARGET_STEP	second target done
+TARGET_STEP	second target hit
+TARGET_STEP	second target achieved
+TARGET_STEP	third target done
+TARGET_STEP	third target hit
+TARGET_STEP	fourth target done
+TARGET_STEP	fifth target done
+TARGET_STEP	target $ done
+TARGET_STEP	target $ hit
+TARGET_STEP	target $ achieved
+TARGET_STEP	target $ complete
+TARGET_STEP	target $ reached
+TARGET_STEP	t $ done
+TARGET_STEP	t $ hit
+TARGET_STEP	t $ achieved
+TARGET_STEP	first target done ho gaya
+TARGET_STEP	first target	tag
+#
+# Every target reached
+ALL_TARGETS	all target done
+ALL_TARGETS	all target hit
+ALL_TARGETS	all target achieved
+ALL_TARGETS	all target complete
+ALL_TARGETS	sab target done
+ALL_TARGETS	sab target hit
+ALL_TARGETS	all target done ho gaya
+#
+# Move the stop to a price ("sl 195 pe")
+SL_MOVE	stoploss # pe
+SL_MOVE	stop loss # pe
+SL_MOVE	stoploss shift # pe
+SL_MOVE	stoploss shift kar
+SL_MOVE	stoploss move
+SL_MOVE	stoploss revise
+SL_MOVE	new stoploss
+SL_MOVE	stoploss update
+#
+# Stop to cost
+CTC	ctc
+CTC	ctc stoploss
+CTC	stoploss ctc
+CTC	stoploss cost
+CTC	stoploss cost pe
+CTC	stoploss at cost
+CTC	stoploss cost to cost
+CTC	cost to cost
+CTC	stop loss cost
+#
+# Trail the stop
+TRAIL	trail
+TRAIL	trail stoploss
+TRAIL	stoploss trail
+TRAIL	trail kar
+#
+# New targets ("TGT 140/160")
+SET_TARGETS	target #
+SET_TARGETS	new target
+SET_TARGETS	next target
+SET_TARGETS	revise target
+SET_TARGETS	update target
+SET_TARGETS	target rakh
+SET_TARGETS	target now
+#
+# New entry for a waiting call
+ENTRY_MODIFY	entry modify
+ENTRY_MODIFY	modify entry
+ENTRY_MODIFY	entry change
+ENTRY_MODIFY	change entry
+ENTRY_MODIFY	new entry
+ENTRY_MODIFY	entry badal
+ENTRY_MODIFY	entry update
+ENTRY_MODIFY	revise entry
+ENTRY_MODIFY	entry revise
+ENTRY_MODIFY	again focus	tag
+ENTRY_MODIFY	focus above	tag
+ENTRY_MODIFY	again take entry	tag
+ENTRY_MODIFY	again entry	tag
+ENTRY_MODIFY	re entry	tag
+ENTRY_MODIFY	reentry	tag
+#
+# Drop the call
+CANCEL	cancel
+CANCEL	call cancel
+CANCEL	avoid
+CANCEL	skip
+CANCEL	ignore
+CANCEL	chhod do
+#
+# Keep holding
+HOLD	hold
+HOLD	hold kar
+HOLD	hold rakh
+HOLD	pakad ke rakh
+HOLD	pakad
+#
+# Add to the position
+ADD	add more
+ADD	add kar
+ADD	average
+ADD	average kar
+ADD	more lo
+ADD	more add
+#
+# A buy call word
+BUY	buy	tag
+BUY	buy above	tag
+BUY	watch above	tag
+BUY	kharid	tag
+#
+# A result or a promotion (never an action)
+RESULT	profit booked	tag
+RESULT	target achieved	tag
+RESULT	booked	tag
+RESULT	jackpot	tag
+RESULT	zabardast profit	tag
+RESULT	# point profit	tag
+RESULT	running	tag
+RESULT	# hit	tag
+RESULT	hit kar	tag
+RESULT	target done	tag
+RESULT	boom	tag
+RESULT	blast	tag
+RESULT	dhamaka	tag
+RESULT	maza	tag
+RESULT	capital double	tag
+RESULT	money # x	tag
+RESULT	proof	tag
+PROMO	join	tag
+PROMO	join kar	tag
+PROMO	vip	tag
+PROMO	paid	tag
+PROMO	link	tag
+PROMO	subscribe	tag
+PROMO	premium	tag
+PROMO	premium group	tag
+PROMO	offer	tag
+PROMO	combo	tag
+PROMO	yearly	tag
+PROMO	fees	tag
+PROMO	seat book	tag
+PROMO	screenshot	tag
+PROMO	miss	tag
+PROMO	zero to hero	tag

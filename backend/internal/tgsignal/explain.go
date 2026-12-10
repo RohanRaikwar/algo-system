@@ -25,7 +25,7 @@ func Explain(ctx context.Context, reader CallReader, text, replyText string, isR
 	rx, rxErr = withDefaultSL(rx, rxErr, defs)
 	var d decision
 	switch {
-	case isReply && reActive.MatchString(text) && isCall(replyText):
+	case isReply && saysActive(text) && isCall(replyText):
 		d = activeReply()
 	case reader == nil:
 		d = decideRegex(rx, rxErr)

@@ -388,6 +388,8 @@ export interface TelegramStatus {
     reads?: Record<string, { code: number; llm: number }>;
     /** Image read of "Calls as images" channels, today. */
     images?: { ocr: boolean; vision: boolean; ocr_today: number; dropped_today: number; queue: number; vision_today?: Record<string, number> };
+    /** Lexicon phrases learnt from the LLM's reads, by state. */
+    learn?: { learned: number; candidates: number; rejected: number };
 }
 
 /** One step of a call after it was read. ts and detail are missing on older rows. */
