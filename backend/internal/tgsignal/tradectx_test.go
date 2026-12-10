@@ -113,7 +113,7 @@ func TestContextLLMGetsCallAndHistory(t *testing.T) {
 	}
 }
 
-// A message that replies to nothing links to the chat's only open call,
+// A message that replies to nothing links to the chat's latest open call,
 // and acts only when the LLM says it is about that call.
 func TestContextUnrepliedNeedsAboutCall(t *testing.T) {
 	r := &fakeReader{res: llmCall(22750, "PE", "191", "182")}
@@ -153,7 +153,7 @@ func TestContextUnrepliedLLMBackup(t *testing.T) {
 	n = r.calls
 	r.res = LLMResult{Kind: "noise", Action: "none", Confidence: "high", AboutCall: true, Reason: "sizing"}
 	h.onMessage(context.Background(), msg(3, "Buy 1/2 lots only"), tNow)
-	if r.calls != n+1 || !strings.Contains(r.reply, "this is the chat's only open call") {
+	if r.calls != n+1 || !strings.Contains(r.reply, "this is the chat's latest open call") {
 		t.Fatalf("not read with the context (%d reads):\n%s", r.calls-n, r.reply)
 	}
 	if len(s.follows) != 0 || shown[3].CallMsgID != 2 || shown[3].Verdict != VerdictContext {
@@ -189,14 +189,25 @@ func TestContextExitRegexFirst(t *testing.T) {
 	}
 }
 
-func TestContextTwoOpenCallsNoLink(t *testing.T) {
+// With two open calls an unreplied message belongs to the call posted
+// last; once that one closes, to the older one.
+func TestContextTwoOpenCallsLatest(t *testing.T) {
 	r := &fakeReader{res: llmCall(22750, "PE", "191", "182")}
-	h, _, _ := newTestHandler(t, r)
+	h, s, _ := newTestHandler(t, r)
 	h.onMessage(context.Background(), msg(1, realCall), tNow)
 	r.res = llmCall(22800, "PE", "191", "182")
 	h.onMessage(context.Background(), msg(2, strings.Replace(realCall, "22750", "22800", 1)), tNow)
-	if tc, _ := h.ctxs.link(msg(3, "exit"), tNow); tc != nil {
-		t.Fatalf("linked to call %d with two open", tc.call.MsgID)
+	if tc, l := h.ctxs.link(msg(3, "exit"), tNow); tc == nil || tc.call.MsgID != 2 || l != linkLatest {
+		t.Fatalf("unreplied not linked to the latest call: %v", tc)
+	}
+	h.ctxs.outcome("42:2", TGEventEntered, tNow)
+	h.onMessage(context.Background(), msg(4, "Exit"), tNow)
+	if len(s.follows) != 1 || s.follows[0].Action != model.TGExit || s.follows[0].CallKey() != "42:2" {
+		t.Fatalf("exit follow-ups %+v", s.follows)
+	}
+	h.ctxs.outcome("42:2", TGEventExit, tNow.Add(time.Second))
+	if tc, _ := h.ctxs.link(msg(5, "Active"), tNow.Add(time.Second)); tc == nil || tc.call.MsgID != 1 {
+		t.Fatalf("latest closed: not linked to the older call: %v", tc)
 	}
 	if tc, l := h.ctxs.link(reply(3, 2, "exit"), tNow); tc == nil || tc.call.MsgID != 2 || l != linkReply {
 		t.Fatalf("reply not linked")

@@ -314,7 +314,11 @@ func (svc *Service) outcomeLoop(ctx context.Context) {
 			if !ok {
 				continue
 			}
-			svc.h.ctxs.outcome(o.CallKey, o.Event, time.Now())
+			at := o.TS
+			if at.IsZero() {
+				at = time.Now()
+			}
+			svc.h.ctxs.outcome(o.CallKey, o.Event, at)
 			line := outcomeLine(o)
 			if err := svc.journal.AddOutcome(chat, id, line); err != nil {
 				log.Printf("[tgsignal] journal outcome: %v", err)

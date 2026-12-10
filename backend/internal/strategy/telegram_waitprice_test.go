@@ -1,0 +1,144 @@
+package strategy
+
+import (
+	"testing"
+	"time"
+
+	"trading-systemv1/internal/model"
+)
+
+// Dec 10 LIVELONG HARI #193213: bought on price, "Wait for price", stopped,
+// then "Active 215" ran to the target. These tests use the buy-on-price
+// newTG (entry 120, stop 100, targets 140/160, window 30 min).
+
+func tgWaitFollow(msg int, action model.TGFollowUpAction, at time.Duration) model.TGFollowUp {
+	return model.TGFollowUp{ChatID: 1, MsgID: msg, ReplyToMsgID: 9, Action: action, ReceivedAt: tgT0.Add(at)}
+}
+
+// A stop before any Active arms the call again; the caller's Active buys
+// it; a second stop does not arm it again.
+func TestTGStopBeforeActiveRearms(t *testing.T) {
+	s := newTG(t)
+	if sig := s.OnTick(tgTick("45001", 12100, time.Minute)); sig == nil || sig.Action != ActionBuy {
+		t.Fatalf("no entry on price: %+v", sig)
+	}
+	if sig := s.OnTick(tgTick("45001", 9900, 2*time.Minute)); sig == nil || sig.Action != ActionExit {
+		t.Fatalf("no stop exit: %+v", sig)
+	}
+	arms := s.Arms()
+	if len(arms) != 1 || !arms[0].NeedActive || !arms[0].ReArmed {
+		t.Fatalf("not re-armed: %+v", arms)
+	}
+	if sig := s.OnTick(tgTick("45001", 12100, 3*time.Minute)); sig != nil {
+		t.Fatalf("re-armed call bought on price: %+v", sig)
+	}
+	sig, res, err := s.FollowUp(tgWaitFollow(11, model.TGActivate, 4*time.Minute))
+	if err != nil || res != "ACTIVE" && res != "ENTERED" {
+		t.Fatalf("Active: %s %v", res, err)
+	}
+	if sig == nil {
+		sig = s.OnTick(tgTick("45001", 12100, 5*time.Minute))
+	}
+	if sig == nil || sig.Action != ActionBuy {
+		t.Fatalf("no entry on Active: %+v", sig)
+	}
+	if sig := s.OnTick(tgTick("45001", 9900, 6*time.Minute)); sig == nil || sig.Action != ActionExit {
+		t.Fatalf("no second stop: %+v", sig)
+	}
+	if len(s.Arms()) != 0 {
+		t.Fatalf("armed a second time: %+v", s.Arms())
+	}
+}
+
+// "Wait for price" on a trade bought on price sells it and waits for the
+// caller's Active.
+func TestTGWaitPriceHeldSellsAndWaits(t *testing.T) {
+	s := newTG(t)
+	s.OnTick(tgTick("45001", 12100, time.Minute))
+	sig, res, err := s.FollowUp(tgWaitFollow(10, model.TGWaitPrice, 90*time.Second))
+	if err != nil || res != "EXIT" || sig == nil || sig.Action != ActionExit {
+		t.Fatalf("wait for price on held: %s %v %+v", res, err, sig)
+	}
+	if s.Position() != nil {
+		t.Fatal("still held")
+	}
+	if a := s.Arms(); len(a) != 1 || !a[0].NeedActive {
+		t.Fatalf("not waiting for Active: %+v", a)
+	}
+	if sig := s.OnTick(tgTick("45001", 12100, 2*time.Minute)); sig != nil {
+		t.Fatalf("bought on price after wait for price: %+v", sig)
+	}
+	// A second "wait for price" changes nothing.
+	if _, _, err := s.FollowUp(tgWaitFollow(12, model.TGWaitPrice, 3*time.Minute)); err == nil {
+		t.Fatal("second wait for price accepted")
+	}
+}
+
+// "Wait for price" before the buy: the call waits for the Active.
+func TestTGWaitPriceWaiting(t *testing.T) {
+	s := newTG(t)
+	if _, res, err := s.FollowUp(tgWaitFollow(10, model.TGWaitPrice, 30*time.Second)); err != nil || res != TGWaitPriceEvent {
+		t.Fatalf("wait for price: %s %v", res, err)
+	}
+	if sig := s.OnTick(tgTick("45001", 12100, time.Minute)); sig != nil {
+		t.Fatalf("bought on price: %+v", sig)
+	}
+	sig, _, err := s.FollowUp(tgWaitFollow(11, model.TGActivate, 2*time.Minute))
+	if err != nil {
+		t.Fatalf("Active: %v", err)
+	}
+	if sig == nil {
+		sig = s.OnTick(tgTick("45001", 12100, 3*time.Minute))
+	}
+	if sig == nil || sig.Action != ActionBuy {
+		t.Fatalf("no entry after Active: %+v", sig)
+	}
+}
+
+// A trade the caller confirmed stays on "wait for price" and is not
+// re-armed by its stop.
+func TestTGWaitPriceConfirmedKept(t *testing.T) {
+	s := NewTelegramSignal("", 65, TelegramSignalConfig{TargetPct: 40, MaxChasePct: 5, MaxPriceGapPct: 40, ArmFor: 30 * time.Minute, WaitActive: true})
+	if _, err := s.Arm(tgArm()); err != nil {
+		t.Fatal(err)
+	}
+	s.OnTick(tgTick("45001", 12100, time.Minute))
+	if _, _, err := s.FollowUp(tgWaitFollow(11, model.TGActivate, 2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if s.Position() == nil {
+		s.OnTick(tgTick("45001", 12100, 3*time.Minute))
+	}
+	if s.Position() == nil {
+		t.Fatal("not bought on Active")
+	}
+	if _, _, err := s.FollowUp(tgWaitFollow(12, model.TGWaitPrice, 4*time.Minute)); err == nil {
+		t.Fatal("confirmed trade sold on wait for price")
+	}
+	if sig := s.OnTick(tgTick("45001", 9900, 5*time.Minute)); sig == nil || sig.Action != ActionExit {
+		t.Fatalf("no stop: %+v", sig)
+	}
+	if len(s.Arms()) != 0 {
+		t.Fatal("confirmed trade re-armed")
+	}
+}
+
+// No re-arm after the call's window, nor on a target exit.
+func TestTGNoRearmLateOrTarget(t *testing.T) {
+	s := newTG(t)
+	s.OnTick(tgTick("45001", 12100, time.Minute))
+	if sig := s.OnTick(tgTick("45001", 9900, 31*time.Minute)); sig == nil || sig.Action != ActionExit {
+		t.Fatalf("no stop: %+v", sig)
+	}
+	if len(s.Arms()) != 0 {
+		t.Fatal("re-armed after the window")
+	}
+	g := newTG(t)
+	g.OnTick(tgTick("45001", 12100, time.Minute))
+	for p := int64(12500); p <= 17000 && g.Position() != nil; p += 500 {
+		g.OnTick(tgTick("45001", p, 2*time.Minute))
+	}
+	if g.Position() != nil || len(g.Arms()) != 0 {
+		t.Fatalf("target exit: pos %+v arms %+v", g.Position(), g.Arms())
+	}
+}

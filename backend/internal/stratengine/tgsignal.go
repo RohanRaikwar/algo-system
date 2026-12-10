@@ -362,10 +362,15 @@ func (svc *Service) tgMarketCheck(call model.TGSignal, prof underlying.Profile, 
 // publishTGOutcome reports what was done with a call to tgsignal's review
 // log.
 func (svc *Service) publishTGOutcome(ctx context.Context, callKey, event, detail string) {
+	svc.publishTGOutcomeAt(ctx, time.Now(), callKey, event, detail)
+}
+
+// publishTGOutcomeAt publishes an outcome that happened at at.
+func (svc *Service) publishTGOutcomeAt(ctx context.Context, at time.Time, callKey, event, detail string) {
 	if svc.redisWriter == nil {
 		return
 	}
-	o := svc.tgOutcome(callKey, event, detail, time.Now())
+	o := svc.tgOutcome(callKey, event, detail, at)
 	if o.MS > 0 && (event == "ENTERED" || event == "FILLED") {
 		log.Printf("[stratengine] ⏱ telegram call %s %s %dms after the message was received", callKey, event, o.MS)
 	}
@@ -396,6 +401,9 @@ func (svc *Service) tgOutcome(callKey, event, detail string, now time.Time) mode
 // publishTGOutcomeAsync is the event callback of the Telegram strategy
 // called name: it runs under the strategy lock, so it must not block.
 func (svc *Service) publishTGOutcomeAsync(name, callKey, event, detail string) {
+	// Stamped now: each event publishes on its own goroutine, so tgsignal
+	// orders a call's events by this time (an EXIT then a re-ARMED).
+	at := time.Now()
 	go func() {
 		ctx := context.Background()
 		// Waiting calls (armed, Active, dropped, entered) must survive a
@@ -413,7 +421,7 @@ func (svc *Service) publishTGOutcomeAsync(name, callKey, event, detail string) {
 		case "DROPPED", "REFUSED", "ENTRY_REFUSED", "EXIT":
 			svc.releaseTGContractLater(callKey)
 		}
-		svc.publishTGOutcome(ctx, callKey, event, detail)
+		svc.publishTGOutcomeAt(ctx, at, callKey, event, detail)
 	}()
 }
 

@@ -241,7 +241,8 @@ func TestTGEvents(t *testing.T) {
 	s.SetOnEvent(func(k, e, _ string) { got = append(got, k+" "+e) })
 	s.OnTick(tgTick("45001", 12100, time.Minute))
 	s.OnTick(tgTick("45001", 9000, 2*time.Minute))
-	if strings.Join(got, ",") != "1:9 FIRST_TICK,1:9 ENTERED,1:9 EXIT" {
+	// Bought on price and stopped before any Active: armed again for it.
+	if strings.Join(got, ",") != "1:9 FIRST_TICK,1:9 ENTERED,1:9 EXIT,1:9 ARMED" {
 		t.Fatalf("events %v", got)
 	}
 }

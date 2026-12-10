@@ -25,6 +25,10 @@ const (
 	// TGModifyEntry is the caller's new entry for a call not yet bought
 	// ("Entry modify 215"), with the targets of the same message if any.
 	TGModifyEntry TGFollowUpAction = "modify_entry"
+	// TGWaitPrice is the caller's "Wait for price": not at this price. A
+	// call not bought waits for the caller's Active; a call bought on
+	// price and not confirmed is sold and then waits for the Active.
+	TGWaitPrice TGFollowUpAction = "wait_price"
 )
 
 // TGFollowUp is the caller's message about an earlier call. ReplyToMsgID
@@ -67,7 +71,7 @@ func (f TGFollowUp) Key() string { return fmt.Sprintf("%d:%d", f.ChatID, f.MsgID
 // Validate checks the action is known and a stop move names a stop.
 func (f TGFollowUp) Validate() error {
 	switch f.Action {
-	case TGExit, TGSLHit, TGTargetHit, TGCancel, TGActivate:
+	case TGExit, TGSLHit, TGTargetHit, TGCancel, TGActivate, TGWaitPrice:
 	case TGMoveSL:
 		if f.NewSLPaise <= 0 {
 			return fmt.Errorf("move_sl without a stop")

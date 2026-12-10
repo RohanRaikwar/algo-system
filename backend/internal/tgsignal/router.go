@@ -737,6 +737,13 @@ func (r *router) keptLLMDown(tc *tradeCtx, ver int, it *item, err error, english
 }
 
 // reFastExit is a reply that only says to get out of the trade.
+// reActivePrice is "Active 215", "Active @ ₹215", "215 active": the
+// caller's confirmation with the entry price.
+var reActivePrice = regexp.MustCompile(`(?i)^[^\pL\d]*(active( now)?\s*(@|at)?\s*₹?\s*\d+(\.\d+)?|₹?\d+(\.\d+)?\s*(par |pe )?active( now)?)[^\pL\d]*$`)
+
+// reWaitPrice is the caller's "Wait for price": the whole message.
+var reWaitPrice = regexp.MustCompile(`(?i)^[^\pL\d]*(wait (for|4) (the )?(price|entry|level)|(price|entry|level) ka wait( karo| kare?n?)?|wait karo|abhi (nahi|nhi|mat)( lena| lo)?)[^\pL\d]*$`)
+
 var reFastExit = regexp.MustCompile(`(?i)^[^\pL\d]*(exit( now| kar ?do| karo)?|ctc exit|exit at cost|(jaldi )?niklo( bhai)?|nikal jao( abhi)?|(trailing )?sl hit|all targets? done)[^\pL\d]*$`)
 
 // reExitAt is a whole message saying exit at the caller's price: "Exit
@@ -887,7 +894,7 @@ func (r *router) inContext(tc *tradeCtx, link ctxLink, it *item) {
 		return
 	case price > 0 && (link == linkReply || callPrice(tc, price)):
 		// A bare price post: in the call's thread, or, posted without a
-		// reply, while it is the chat's only open call and the price is
+		// reply, while it is the chat's latest open call and the price is
 		// one of its premiums (LIVELONG HARI posts "31😍😍" under a call
 		// without replying).
 		if h.ctxs.addPrice(tc, m, price) {
@@ -896,7 +903,10 @@ func (r *router) inContext(tc *tradeCtx, link ctxLink, it *item) {
 		}
 		r.finish(it, decision{verdict: VerdictContext, reason: "caller's price " + rupees(price), callMsgID: callID}, "")
 		return
-	case link == linkReply && reActive.MatchString(m.Text):
+	case (link == linkReply || link == linkLatest) && (reActive.MatchString(m.Text) || reActivePrice.MatchString(m.Text)):
+		// "Active", "Active 215" (Dec 10 #193218): in the call's thread,
+		// or posted without a reply while it is the chat's only open
+		// call (a chat never has two calls open at once).
 		if !h.ctxs.claimActivate(tc) {
 			h.ctxs.add(tc, m, "active (already confirmed)")
 			r.finish(it, decision{verdict: VerdictContext, reason: "Active: call already confirmed, held or closed", callMsgID: callID}, "")
@@ -905,8 +915,17 @@ func (r *router) inContext(tc *tradeCtx, link ctxLink, it *item) {
 		h.ctxs.add(tc, m, "activate")
 		r.activate(tc, it, "caller says Active")
 		return
+	case reWaitPrice.MatchString(m.Text):
+		// "Wait for price", in the thread or on the chat's latest open call:
+		// not at this price. stratengine makes a call not bought wait for
+		// the caller's Active, and sells a trade bought on price that the
+		// caller has not confirmed, then waits for the Active (Dec 10
+		// LIVELONG HARI #193216: bought at 219.50, stopped, then "Active
+		// 215" ran to 318.90).
+		r.localAct(tc, it, model.TGFollowUp{Action: model.TGWaitPrice}, "caller says wait for price")
+		return
 	case saysExit(m.Text) && h.ctxs.isHeld(tc):
-		// In the thread or the chat's only open call: "Exit", "Exit 28-29".
+		// In the thread or the chat's latest open call: "Exit", "Exit 28-29".
 		r.fastExit(tc, it)
 		return
 	case saysExit(m.Text):
@@ -949,7 +968,7 @@ func (r *router) inContext(tc *tradeCtx, link ctxLink, it *item) {
 	case h.sched == nil:
 		r.finish(it, r.publish(it, decideRegex(it.rx, it.rxErr)), "")
 		return
-	case link == linkOnly && !needsLLM(m.Text, true):
+	case link == linkLatest && !needsLLM(m.Text, true):
 		// Unreplied, fewer than 3 letters and no local read (an emoji,
 		// a number off the call's premiums): chat.
 		r.finish(it, decision{verdict: VerdictSkipped, reason: "no words"}, "")
@@ -1023,7 +1042,7 @@ func (r *router) contextRead(tc *tradeCtx, link ctxLink, it *item, res LLMResult
 	activate := false
 	if f := d.followUp; f != nil {
 		switch {
-		case link == linkOnly && !res.AboutCall:
+		case link == linkLatest && !res.AboutCall:
 			d = decision{verdict: VerdictNoise, reason: fmt.Sprintf("not about call %d: %s", callID, res.Reason)}
 		case f.Action == model.TGActivate && !h.ctxs.claimActivate(tc):
 			d = decision{verdict: VerdictContext, reason: "activate: call already confirmed, held or closed: " + res.Reason}

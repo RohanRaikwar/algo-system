@@ -169,7 +169,7 @@ Emojis are hints, not orders; a hint line explains them. Read them with the call
 
 	promptNoise = `kind noise: messages with no call or follow-up: price ticks "193🔥"/"55 ✅", result recaps "280 To 400"/"70 ➜ 150 Target HIT", a lone "wait for entry", "not active yet", "First target done", "Abi ctc h", partial booking "Kuchh profit book kar lena", optional advice "Safe trader exit kar sakte h"/"Only risky traders", sizing "Buy 1/2 lots only", commentary "Trade reverse from support", promotions, gold/forex.`
 
-	promptContext = `Trade context: it shows the call, our state and the earlier messages about it. Read the new message in that context. about_call: true if the new message is about that call, false if about something else (another contract, promotion, chat). Many callers post follow-ups as new messages, not replies: when the new message replies to nothing and names no other contract, it is about this call (the chat's only open call).`
+	promptContext = `Trade context: it shows the call, our state and the earlier messages about it. Read the new message in that context. about_call: true if the new message is about that call, false if about something else (another contract, promotion, chat). Many callers post follow-ups as new messages, not replies: when the new message replies to nothing and names no other contract, it is about this call (the chat's latest open call).`
 
 	promptTail = `about_call: false when no trade context is given.
 Unused: "" strings, 0 strike, [] targets, action "none". confidence "high" only if every needed field is explicit. reason: few words.`

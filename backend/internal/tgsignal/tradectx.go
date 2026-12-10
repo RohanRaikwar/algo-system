@@ -38,6 +38,11 @@ type tradeCtx struct {
 	filled  bool         // stratengine reported FILLED: we own the position
 	closed  bool         // EXIT, DROPPED, REFUSED or ENTRY_REFUSED
 	closeAt time.Time
+	// armedAt is the time of the last ARMED/REPLACED event: a close
+	// event from before it (published out of order) is stale.
+	armedAt time.Time
+	// heldAt is the time of the last ENTERED/FILLED event.
+	heldAt time.Time
 	// confirmSent: an activate was published and not refused; later price
 	// posts do not send another.
 	confirmSent bool
@@ -223,14 +228,15 @@ func (cs *contexts) prune(chat int64, now time.Time) {
 type ctxLink int
 
 const (
-	linkNone  ctxLink = iota
-	linkReply         // replies to the call or a message linked to it
-	linkOnly          // no reply, and it is the chat's only open context
+	linkNone   ctxLink = iota
+	linkReply          // replies to the call or a message linked to it
+	linkLatest         // no reply: the chat's latest open call (posted last)
 )
 
-// link finds m's context: by reply chain, else the chat's only open
-// context for a message that replies to nothing. A reply to an unknown
-// message is not linked.
+// link finds m's context: by reply chain, else, for a message that
+// replies to nothing, the chat's latest open call (highest message id: a
+// caller's unreplied post is about the call they posted last). A reply to
+// an unknown message is not linked.
 func (cs *contexts) link(m inMsg, now time.Time) (*tradeCtx, ctxLink) {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
@@ -244,20 +250,19 @@ func (cs *contexts) link(m inMsg, now time.Time) (*tradeCtx, ctxLink) {
 		}
 		return nil, linkNone
 	}
-	var only *tradeCtx
+	var latest *tradeCtx
 	for _, tc := range list {
 		if tc.closed {
 			continue
 		}
-		if only != nil {
-			return nil, linkNone
+		if latest == nil || tc.call.MsgID > latest.call.MsgID {
+			latest = tc
 		}
-		only = tc
 	}
-	if only == nil {
+	if latest == nil {
 		return nil, linkNone
 	}
-	return only, linkOnly
+	return latest, linkLatest
 }
 
 // add records a message in tc.
@@ -380,9 +385,17 @@ func (tc *tradeCtx) apply(event string, now time.Time) {
 		// waits for a new confirmation.
 		// REPLACED always waits for a new confirmation, whatever was
 		// confirmed before.
-		reopen := tc.closed
+		// A held context armed again is a call re-armed after its trade
+		// (buy-on-price stop or "wait for price"), its EXIT maybe still on
+		// the way.
+		// An ARMED from before the entry or close (published out of
+		// order) re-opens nothing.
+		reopen := (tc.closed && !now.Before(tc.closeAt)) || (tc.held && now.After(tc.heldAt))
 		if reopen {
 			tc.closed, tc.closeAt, tc.queued = false, time.Time{}, nil
+		}
+		if now.After(tc.armedAt) {
+			tc.armedAt = now
 		}
 		if reopen || event == TGEventReplaced {
 			tc.active, tc.held, tc.filled, tc.confirmSent = false, false, false, false
@@ -391,9 +404,18 @@ func (tc *tradeCtx) apply(event string, now time.Time) {
 		tc.active = true
 	case TGEventEntered:
 		tc.held = true
+		if now.After(tc.heldAt) {
+			tc.heldAt = now
+		}
 	case TGEventFilled:
 		tc.held, tc.filled = true, true
+		if now.After(tc.heldAt) {
+			tc.heldAt = now
+		}
 	case TGEventExit, TGEventDropped, TGEventRefused, TGEventEntryRefused:
+		if now.Before(tc.armedAt) {
+			return // from before the call was armed again
+		}
 		if !tc.closed {
 			tc.closed, tc.closeAt = true, now
 		}
@@ -462,7 +484,7 @@ func (cs *contexts) prompt(tc *tradeCtx, link ctxLink) string {
 	if link == linkReply {
 		b.WriteString("The new message replies to this call's thread.")
 	} else {
-		b.WriteString("The new message replies to nothing; this is the chat's only open call.")
+		b.WriteString("The new message replies to nothing; this is the chat's latest open call.")
 	}
 	return b.String()
 }
