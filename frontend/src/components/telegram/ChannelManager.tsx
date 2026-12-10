@@ -213,6 +213,14 @@ export function ChannelManager({ onSaved }: { onSaved?: () => void }) {
                                                         Entry cap ₹
                                                         <CapInput paise={c.entry_cap_paise} onChange={p => update(c.chat_id, { entry_cap_paise: p || undefined })} />
                                                     </label>
+                                                    <label className="flex items-center gap-[8px] cursor-pointer" title="Stop follows the best premium at the trade's own distance.">
+                                                        <Switch
+                                                            checked={!c.no_trail}
+                                                            onCheckedChange={v => update(c.chat_id, { no_trail: v ? undefined : true })}
+                                                            aria-label="Trail stop"
+                                                        />
+                                                        Trail stop
+                                                    </label>
                                                     <label className="flex items-center gap-[8px] cursor-pointer">
                                                         <Switch checked={!!c.paused} onCheckedChange={v => update(c.chat_id, { paused: v })} aria-label="Pause" />
                                                         Paused

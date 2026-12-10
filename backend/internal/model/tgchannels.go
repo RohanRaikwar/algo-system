@@ -22,6 +22,10 @@ type TGChannel struct {
 	// EntryCapPaise: the channel's entry cap (premium paise above the
 	// call's entry); 0 = the per-index default.
 	EntryCapPaise int64 `json:"entry_cap_paise,omitempty"`
+	// NoTrail: switch the trail stop off for this channel's trades (the
+	// stop no longer follows the best premium; the target ladder stays).
+	// Absent = trail on, as STRAT_TG_TRAIL sets it.
+	NoTrail bool `json:"no_trail,omitempty"`
 	// Paused: keep following (open trades still get their follow-ups) but
 	// take no new calls.
 	Paused bool `json:"paused,omitempty"`
