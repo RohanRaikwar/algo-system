@@ -76,6 +76,16 @@ type TelegramSignalConfig struct {
 	// own distance (entry − stop), point for point, never down
 	// (STRAT_TG_TRAIL).
 	Trail bool
+	// BreakevenByIndex: once the best premium is this far above our entry
+	// (paise per underlying, STRAT_TG_BREAKEVEN_POINTS), the trail's stop
+	// is at least entry + BreakevenBufferPaise, and from then on it trails
+	// at TrailLockPct of the trade's distance. An underlying not listed has
+	// no breakeven step. Part of the trail: off with Trail.
+	BreakevenByIndex map[string]int64
+	// TrailLockPct is the trail distance after breakeven, in % of the
+	// trade's distance (STRAT_TG_TRAIL_LOCK_PCT, default 50); 0 or 100 =
+	// the full distance.
+	TrailLockPct int64
 	// TrailStepPaise is the smallest trail raise (STRAT_TG_TRAIL_STEP_POINTS,
 	// default 1 point).
 	TrailStepPaise int64
@@ -244,6 +254,21 @@ func (s *TelegramSignal) SetEntryCap(p int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.cfg.ChannelCapPaise = p
+}
+
+// SetTrail switches the trail stop on or off (dashboard channel
+// settings). A stop the trail already raised stays.
+func (s *TelegramSignal) SetTrail(v bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cfg.Trail = v
+}
+
+// Trails reports whether the trail stop is on (SetTrail).
+func (s *TelegramSignal) Trails() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cfg.Trail
 }
 
 // EntryCap is the channel's own entry cap (SetEntryCap); 0 = not set.
@@ -1013,8 +1038,24 @@ func (s *TelegramSignal) trailStop(p *TGPosition) (int64, string) {
 	if risk <= 0 {
 		return 0, ""
 	}
-	return p.Best - risk, fmt.Sprintf("trail %s pts below best %d", pointsText(risk), p.Best)
+	be := s.cfg.BreakevenByIndex[strings.ToUpper(p.Arm.Call.Underlying)]
+	if be <= 0 || p.Best < p.Entry+be {
+		return p.Best - risk, fmt.Sprintf("trail %s pts below best %d", pointsText(risk), p.Best)
+	}
+	// Past breakeven: never below entry + buffer, and trail closer.
+	if pct := s.cfg.TrailLockPct; pct > 0 && pct < 100 {
+		risk = risk * pct / 100
+	}
+	floor := p.Entry + BreakevenBufferPaise
+	if t := p.Best - risk; t > floor {
+		return t, fmt.Sprintf("profit lock: trail %s pts below best %d", pointsText(risk), p.Best)
+	}
+	return floor, fmt.Sprintf("breakeven: best %d is %s pts above entry %d", p.Best, pointsText(p.Best-p.Entry), p.Entry)
 }
+
+// BreakevenBufferPaise is the breakeven stop's margin above our entry
+// (₹0.50), so a trade stopped there covers its costs.
+const BreakevenBufferPaise = 50
 
 // pointsText writes paise as premium points: 1000 → "10", 750 → "7.50".
 func pointsText(p int64) string {

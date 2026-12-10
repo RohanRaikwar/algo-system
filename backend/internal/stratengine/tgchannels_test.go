@@ -110,3 +110,31 @@ func TestApplyTGChannelsBuyOnPrice(t *testing.T) {
 		t.Fatalf("TG_B back: wait %v cap %d", b.WaitsActive(), b.EntryCap())
 	}
 }
+
+// A channel's trail switch reaches its strategy; STRAT_TG_TRAIL off wins.
+func TestApplyTGChannelsTrail(t *testing.T) {
+	svc, _ := tgService(&offlineFake{known: map[int64]bool{24500: true}})
+	svc.tfEngine = strategy.NewTFEngine(8)
+	svc.cfg.TGTrail = true
+	ctx := context.Background()
+	svc.applyTGChannels(ctx, []model.TGChannel{
+		{ChatID: 1, Strategy: "TG_A"},
+		{ChatID: 2, Strategy: "TG_B", NoTrail: true},
+	}, false)
+	a, b := svc.tgForChat(1), svc.tgForChat(2)
+	if !a.Trails() || b.Trails() {
+		t.Fatalf("new: TG_A trail %v, TG_B trail %v", a.Trails(), b.Trails())
+	}
+	svc.applyTGChannels(ctx, []model.TGChannel{
+		{ChatID: 1, Strategy: "TG_A", NoTrail: true},
+		{ChatID: 2, Strategy: "TG_B"},
+	}, false)
+	if a.Trails() || !b.Trails() {
+		t.Fatalf("switched: TG_A trail %v, TG_B trail %v", a.Trails(), b.Trails())
+	}
+	svc.cfg.TGTrail = false
+	svc.applyTGChannels(ctx, []model.TGChannel{{ChatID: 2, Strategy: "TG_B"}}, false)
+	if b.Trails() {
+		t.Fatal("STRAT_TG_TRAIL off: TG_B still trails")
+	}
+}

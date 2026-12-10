@@ -21,7 +21,7 @@ func (svc *Service) wireTGStrategy(s *strategy.TelegramSignal) {
 		svc.tfEngine.Register(s)
 	}
 	log.Printf("[stratengine] 🟢 registered %s (Telegram calls on %s, wait for Active %v, ladder trail %d%%, trail %v step %d paise, fixed target %d%%)",
-		s.Name(), model.TGSignalChannel, s.WaitsActive(), svc.cfg.TGLadderTrailPct, svc.cfg.TGTrail, svc.cfg.TGTrailStepPaise, svc.cfg.TGTargetPct)
+		s.Name(), model.TGSignalChannel, s.WaitsActive(), svc.cfg.TGLadderTrailPct, s.Trails(), svc.cfg.TGTrailStepPaise, svc.cfg.TGTargetPct)
 }
 
 // tgIsPaused reports whether chat is paused on the dashboard.
@@ -45,11 +45,14 @@ func (svc *Service) applyTGChannels(ctx context.Context, list []model.TGChannel,
 		// Every call needs the caller's confirmation with CONFIRM_ALL,
 		// except on a channel the dashboard marks buy-on-price.
 		c.WaitActive = !c.BuyOnPrice && (svc.cfg.TGConfirmAll || c.WaitActive)
+		// The trail needs STRAT_TG_TRAIL and the channel not switching it off.
+		trail := svc.cfg.TGTrail && !c.NoTrail
 		s := svc.tgByNameLocked(c.Strategy)
 		if s == nil {
 			sc := svc.tgStrategyConfig(svc.cfg)
 			sc.WaitActive = c.WaitActive
 			sc.ChannelCapPaise = c.EntryCapPaise
+			sc.Trail = trail
 			s = strategy.NewTelegramSignal(c.Strategy, svc.cfg.Qty, sc)
 			svc.tgStrategies = append(svc.tgStrategies, s)
 			svc.wireTGStrategy(s)
@@ -62,6 +65,10 @@ func (svc *Service) applyTGChannels(ctx context.Context, list []model.TGChannel,
 			if s.EntryCap() != c.EntryCapPaise {
 				s.SetEntryCap(c.EntryCapPaise)
 				log.Printf("[stratengine] Telegram %s: channel entry cap → %d paise (0 = index default)", s.Name(), c.EntryCapPaise)
+			}
+			if s.Trails() != trail {
+				s.SetTrail(trail)
+				log.Printf("[stratengine] Telegram %s: trail → %v", s.Name(), trail)
 			}
 		}
 		chats[c.ChatID] = s

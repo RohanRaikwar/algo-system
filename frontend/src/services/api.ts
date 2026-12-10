@@ -452,6 +452,8 @@ export interface TelegramChannel {
     buy_on_price?: boolean;
     /** The channel's entry cap in paise above the call's entry; 0/absent = the per-index default. */
     entry_cap_paise?: number;
+    /** Trail stop off for this channel; absent = on (STRAT_TG_TRAIL). */
+    no_trail?: boolean;
     /** Keep following, take no new calls. */
     paused?: boolean;
 }

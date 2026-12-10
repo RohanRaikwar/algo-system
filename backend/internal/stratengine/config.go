@@ -116,6 +116,13 @@ type Config struct {
 	// (STRAT_TG_TRAIL_STEP_POINTS, default 1).
 	TGTrail          bool
 	TGTrailStepPaise int64
+	// TGBreakevenByIndex: the trail's stop goes to entry + ₹0.50 once the
+	// best premium is this far above entry (STRAT_TG_BREAKEVEN_POINTS,
+	// premium points, default NIFTY=5,SENSEX=10,BANKNIFTY=10; off = none).
+	// TGTrailLockPct is the trail distance after that, in % of the trade's
+	// distance (STRAT_TG_TRAIL_LOCK_PCT, default 50).
+	TGBreakevenByIndex map[string]int64
+	TGTrailLockPct     int64
 	// TGConfirmAll makes every Telegram channel wait for the caller's
 	// confirmation ("Active" or a price post) before buying, whatever its
 	// wait-for-Active setting (STRAT_TG_CONFIRM_ALL, default on).
@@ -303,6 +310,8 @@ func LoadConfig() Config {
 		TGConfirmAll:          config.GetEnvBool("STRAT_TG_CONFIRM_ALL", true),
 		TGTrail:               config.GetEnvBool("STRAT_TG_TRAIL", true),
 		TGTrailStepPaise:      trailStepPaise(config.GetEnv("STRAT_TG_TRAIL_STEP_POINTS", "1")),
+		TGBreakevenByIndex:    parsePointsByIndex("STRAT_TG_BREAKEVEN_POINTS", config.GetEnv("STRAT_TG_BREAKEVEN_POINTS", defaultTGBreakevenPoints), defaultTGBreakevenPoints),
+		TGTrailLockPct:        config.GetEnvInt64("STRAT_TG_TRAIL_LOCK_PCT", 50),
 		TGArmMin:              config.GetEnvInt("STRAT_TG_ARM_MIN", 30),
 		TGMaxStrikeGapPct:     config.GetEnvInt64("STRAT_TG_MAX_STRIKE_GAP_PCT", 3),
 		TGMaxPriceGapPct:      config.GetEnvInt64("STRAT_TG_MAX_PRICE_GAP_PCT", 40),
@@ -465,6 +474,10 @@ func splitList(v string) []string {
 // defaultTGCapPoints is the Telegram entry cap per option underlying, in
 // premium points above the call's entry.
 const defaultTGCapPoints = "NIFTY=5,SENSEX=10,BANKNIFTY=10"
+
+// defaultTGBreakevenPoints: premium points above entry that move a
+// Telegram trade's stop to breakeven.
+const defaultTGBreakevenPoints = "NIFTY=5,SENSEX=10,BANKNIFTY=10"
 
 // parseCapPoints reads STRAT_TG_ENTRY_CAP_POINTS (see parsePointsByIndex).
 func parseCapPoints(v string) map[string]int64 {

@@ -472,6 +472,8 @@ func (svc *Service) tgStrategyConfig(cfg Config) strategy.TelegramSignalConfig {
 		LadderTrailPct:    cfg.TGLadderTrailPct,
 		Trail:             cfg.TGTrail,
 		TrailStepPaise:    cfg.TGTrailStepPaise,
+		BreakevenByIndex:  cfg.TGBreakevenByIndex,
+		TrailLockPct:      cfg.TGTrailLockPct,
 		ArmFor:            time.Duration(cfg.TGArmMin) * time.Minute,
 		CallTargets:       cfg.TGCallTargets,
 		Lots:              max(cfg.TGLots, 0),
