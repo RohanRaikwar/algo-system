@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { TelegramMessage } from '../../services/api';
 import { buildGroups, buildTrades, groupByDay, linkedCall, llmStatus, tradeStatus, tradeTimeline } from './groups';
 import type { TradeEvent } from './timeline';
+import { learnText, QUIET, VERDICT } from './shared';
 
 const at = (hms: string) => `2026-11-30T${hms}Z`;
 const m = (over: Partial<TelegramMessage>): TelegramMessage => ({
@@ -178,5 +179,20 @@ describe('groupByDay', () => {
         ]);
         expect(days.map(d => d.day)).toEqual(['2026-12-01', '2026-11-30', '2026-11-29', '']);
         expect(days[1].trades.map(t => t.msgId)).toEqual([4, 3]);
+    });
+});
+
+describe('ambiguous exit', () => {
+    it('is a warning, not a quiet verdict', () => {
+        expect(llmStatus(m({ verdict: 'AMBIGUOUS_EXIT' })).tone).toBe('warn');
+        expect(VERDICT.AMBIGUOUS_EXIT?.tone).toBe('loss');
+        expect(QUIET.has('AMBIGUOUS_EXIT')).toBe(false);
+    });
+});
+
+describe('learnText', () => {
+    it('counts learnt phrases', () => {
+        expect(learnText({ learned: 3, candidates: 12, rejected: 1 })).toBe('3 learned · 12 learning · 1 demoted');
+        expect(learnText({ learned: 0, candidates: 2, rejected: 0 })).toBe('0 learned · 2 learning');
     });
 });

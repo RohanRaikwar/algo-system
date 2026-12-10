@@ -146,6 +146,11 @@ const (
 	TGChannelsKey     = "tgsignal:channels"
 	TGChannelsChannel = "cmd:tgchannels"
 	TGDialogsKey      = "tgsignal:dialogs"
+	// TGLexLearnKey holds the shapes tgsignal learnt from the LLM's reads
+	// (hash: shape → TGLexShape JSON); TGLexLearnChannel carries the
+	// dashboard's veto (TGLexLearnCmd, gateway → tgsignal).
+	TGLexLearnKey     = "tgsignal:lexlearn"
+	TGLexLearnChannel = "cmd:tglexlearn"
 
 	// TradingConfigChannel announces a dashboard config change stored in
 	// TradingConfigKey (gateway → stratengine).

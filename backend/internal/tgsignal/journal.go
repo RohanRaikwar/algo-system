@@ -3,6 +3,8 @@ package tgsignal
 import (
 	"database/sql"
 	"encoding/json"
+	"strconv"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -14,7 +16,23 @@ import (
 type Journal struct {
 	db        *sql.DB
 	textReads atomic.Int64 // TextOf calls (tests: hot-path reads)
+	// mu orders Record and AddOutcome, so an outcome held in pending is
+	// applied by the Record that writes its row, never lost in between.
+	mu sync.Mutex
+	// pending: outcome lines of messages not journaled yet. A call armed
+	// on the regex is published before its LLM check and journaled after
+	// it; stratengine's ARMED comes back first (Dec 8-10: 42 of 59 calls
+	// lost it).
+	pending map[string][]pendingOutcome
 }
+
+type pendingOutcome struct {
+	line string
+	at   time.Time
+}
+
+// pendingKept is how long an outcome waits for its message's row.
+const pendingKept = 10 * time.Minute
 
 // Verdicts recorded per message.
 const (
@@ -32,6 +50,10 @@ const (
 	// VerdictAuditDisagree: the LLM read a fast exit as something else
 	// (outcome line and status count only; the exit stands).
 	VerdictAuditDisagree = "AUDIT_DISAGREE"
+	// VerdictAmbiguousExit: an unreplied exit that fits several open calls
+	// and was not acted on (no LLM, the LLM said not this call, or failed).
+	// Noted on every open call and alerted: a trade may still be open.
+	VerdictAmbiguousExit = "AMBIGUOUS_EXIT"
 )
 
 // OpenJournal opens (or creates) the review log.
@@ -61,13 +83,14 @@ func OpenJournal(path string) (*Journal, error) {
 		err = addColumns(db, map[string]string{
 			"received_at": "DATETIME",
 			"read_ms":     "INTEGER NOT NULL DEFAULT 0",
+			"link":        "TEXT NOT NULL DEFAULT ''",
 		})
 	}
 	if err != nil {
 		db.Close()
 		return nil, err
 	}
-	return &Journal{db: db}, nil
+	return &Journal{db: db, pending: map[string][]pendingOutcome{}}, nil
 }
 
 // addColumns adds the columns a log made by an older build lacks.
@@ -112,6 +135,9 @@ type Entry struct {
 	LLM     any // LLMResult, error text or nil
 	Verdict string
 	Reason  string
+	// Link is how the post was linked to a call's trade context
+	// (contexts.linkLabel): "reply", "latest", "scored: …", "guess: …".
+	Link string
 	// ReceivedAt is when tgsignal got the message; ReadMS how long the
 	// regex + LLM read took.
 	ReceivedAt time.Time
@@ -124,10 +150,23 @@ func (j *Journal) Record(e Entry) error {
 	if !e.ReceivedAt.IsZero() {
 		recv = e.ReceivedAt.UTC()
 	}
-	_, err := j.db.Exec(`INSERT INTO messages (chat_id, msg_id, reply_to, edited, sent_at, text, regex, llm, verdict, reason, received_at, read_ms)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		e.ChatID, e.MsgID, e.ReplyTo, e.Edited, e.SentAt.UTC(), e.Text, asJSON(e.Regex), asJSON(e.LLM), e.Verdict, e.Reason, recv, e.ReadMS)
-	return err
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	_, err := j.db.Exec(`INSERT INTO messages (chat_id, msg_id, reply_to, edited, sent_at, text, regex, llm, verdict, reason, received_at, read_ms, link)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		e.ChatID, e.MsgID, e.ReplyTo, e.Edited, e.SentAt.UTC(), e.Text, asJSON(e.Regex), asJSON(e.LLM), e.Verdict, e.Reason, recv, e.ReadMS, e.Link)
+	if err != nil {
+		return err
+	}
+	// Outcomes that came before this row, in their order.
+	k := outcomeKey(e.ChatID, e.MsgID)
+	for _, p := range j.pending[k] {
+		if _, err := j.appendOutcome(e.ChatID, e.MsgID, p.line); err != nil {
+			return err
+		}
+	}
+	delete(j.pending, k)
+	return nil
 }
 
 // TextOf returns the latest logged text of a message, "" if unknown. Used
@@ -141,10 +180,39 @@ func (j *Journal) TextOf(chatID int64, msgID int) string {
 
 // AddOutcome appends stratengine's outcome to the call's latest row.
 func (j *Journal) AddOutcome(chatID int64, msgID int, line string) error {
-	_, err := j.db.Exec(`UPDATE messages SET outcome = CASE WHEN outcome = '' THEN ? ELSE outcome || ' | ' || ? END
-		WHERE id = (SELECT id FROM messages WHERE chat_id = ? AND msg_id = ? ORDER BY id DESC LIMIT 1)`,
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	n, err := j.appendOutcome(chatID, msgID, line)
+	if err != nil || n > 0 {
+		return err
+	}
+	// The message is not journaled yet: keep the line for its Record.
+	now := time.Now()
+	for k, ps := range j.pending {
+		if now.Sub(ps[len(ps)-1].at) > pendingKept {
+			delete(j.pending, k)
+		}
+	}
+	k := outcomeKey(chatID, msgID)
+	j.pending[k] = append(j.pending[k], pendingOutcome{line: line, at: now})
+	return nil
+}
+
+// appendOutcome adds line to the message's call row (its newest SENT row),
+// else its newest row, and reports how many rows it changed. The caller
+// holds j.mu.
+func (j *Journal) appendOutcome(chatID int64, msgID int, line string) (int64, error) {
+	res, err := j.db.Exec(`UPDATE messages SET outcome = CASE WHEN outcome = '' THEN ? ELSE outcome || ' | ' || ? END
+		WHERE id = (SELECT id FROM messages WHERE chat_id = ? AND msg_id = ? ORDER BY (verdict = 'SENT') DESC, id DESC LIMIT 1)`,
 		line, line, chatID, msgID)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+func outcomeKey(chatID int64, msgID int) string {
+	return strconv.FormatInt(chatID, 10) + ":" + strconv.Itoa(msgID)
 }
 
 func asJSON(v any) string {

@@ -56,7 +56,7 @@ func TestFastContextEscalates(t *testing.T) {
 			h.ctxs.outcome("42:1", TGEventEntered, tNow) // bought: an exit sells
 			n := main.calls
 			main.res = LLMResult{Kind: "follow_up", Action: "exit", Confidence: "high", AboutCall: true, Reason: "get out"}
-			h.onMessage(context.Background(), reply(2, 1, "bhai abhi bahar aa jao"), tNow)
+			h.onMessage(context.Background(), reply(2, 1, "bhai ab profit le ke side ho jao"), tNow)
 			if fast.calls != 1 || main.calls != n+1 {
 				t.Fatalf("fast %d, main %d (want 1, %d)", fast.calls, main.calls, n+1)
 			}

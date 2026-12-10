@@ -92,6 +92,13 @@ type Config struct {
 	// VisionMaxPerDay caps vision-model reads per chat a day; local OCR
 	// reads first and is not capped (TG_VISION_MAX_PER_DAY, default 40).
 	VisionMaxPerDay int
+	// Learn: the lexicon learns post shapes from the LLM's reads
+	// (TG_LEARN, default on; "off" disables). A shape acts locally once
+	// the LLM read it as one action LearnMinAgree times (TG_LEARN_MIN_AGREE,
+	// 5) on LearnMinDays IST days (TG_LEARN_MIN_DAYS, 2), never otherwise.
+	Learn         bool
+	LearnMinAgree int
+	LearnMinDays  int
 	// defaultsErr is a bad TG_DEFAULT_*_POINTS value, reported by Validate.
 	defaultsErr error
 	// PollInterval is how often each followed channel's difference is
@@ -171,6 +178,9 @@ func LoadConfig() Config {
 		VisionAPIKey:    config.GetEnv("TG_VISION_API_KEY", config.GetEnv("TG_LLM_API_KEY", "")),
 		VisionModel:     config.GetEnv("TG_VISION_MODEL", ""),
 		VisionMaxPerDay: config.GetEnvInt("TG_VISION_MAX_PER_DAY", 40),
+		Learn:           !strings.EqualFold(config.GetEnv("TG_LEARN", "on"), "off"),
+		LearnMinAgree:   max(config.GetEnvInt("TG_LEARN_MIN_AGREE", 5), 2),
+		LearnMinDays:    max(config.GetEnvInt("TG_LEARN_MIN_DAYS", 2), 1),
 		DefaultSLPct:    int64(config.GetEnvInt("TG_DEFAULT_SL_PCT", 0)),
 		PollInterval:    envDuration("TG_POLL_INTERVAL", time.Second),
 		PollIdle:        envDuration("TG_POLL_IDLE", 30*time.Second),

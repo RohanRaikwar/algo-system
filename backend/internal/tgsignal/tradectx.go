@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -43,6 +45,10 @@ type tradeCtx struct {
 	armedAt time.Time
 	// heldAt is the time of the last ENTERED/FILLED event.
 	heldAt time.Time
+	// armUntil is the end of the arm window stratengine gave the call
+	// (ARMED "waits 90m"); zero when unknown. A call not bought by then is
+	// no longer open for attribution, even when its DROPPED never came.
+	armUntil time.Time
 	// confirmSent: an activate was published and not refused; later price
 	// posts do not send another.
 	confirmSent bool
@@ -230,14 +236,62 @@ type ctxLink int
 const (
 	linkNone   ctxLink = iota
 	linkReply          // replies to the call or a message linked to it
-	linkLatest         // no reply: the chat's latest open call (posted last)
+	linkLatest         // no reply: the chat's only open call
+	// linkScored: no reply, several open calls, and the post itself picks
+	// one: it names its contract, it is "Active" and only one call waits
+	// for it, or its price fits only (or clearly best) one call.
+	linkScored
+	// linkGuess: no reply, several open calls and nothing in the post
+	// picks one: the latest posted call is a guess. A guess never acts
+	// on a local read; the LLM, shown the other open calls, must say the
+	// post is about this call.
+	linkGuess
 )
+
+// unreplied reports whether l links a post that replies to nothing.
+func (l ctxLink) unreplied() bool { return l == linkLatest || l == linkScored || l == linkGuess }
 
 // link finds m's context: by reply chain, else, for a message that
 // replies to nothing, the chat's latest open call (highest message id: a
 // caller's unreplied post is about the call they posted last). A reply to
 // an unknown message is not linked.
 func (cs *contexts) link(m inMsg, now time.Time) (*tradeCtx, ctxLink) {
+	tc, l, _, _ := cs.linkFull(m, now)
+	return tc, l
+}
+
+// linkWhy is link and, for linkScored and linkGuess, why that call.
+func (cs *contexts) linkWhy(m inMsg, now time.Time) (*tradeCtx, ctxLink, string) {
+	tc, l, why, _ := cs.linkFull(m, now)
+	return tc, l, why
+}
+
+// linkLabel is how a post was linked, for the journal: "reply",
+// "latest", "scored: only call waiting for Active (of 2 open: 1, 4)",
+// "guess: posted last (of 2 open: 1, 4)"; "" when not linked.
+func (cs *contexts) linkLabel(m inMsg, now time.Time) (*tradeCtx, ctxLink, string) {
+	tc, l, why, open := cs.linkFull(m, now)
+	ids := make([]string, len(open))
+	for i, id := range open {
+		ids[i] = strconv.Itoa(id)
+	}
+	of := fmt.Sprintf(" (of %d open: %s)", len(open), strings.Join(ids, ", "))
+	switch l {
+	case linkReply:
+		return tc, l, "reply"
+	case linkLatest:
+		return tc, l, "latest"
+	case linkScored:
+		return tc, l, "scored: " + why + of
+	case linkGuess:
+		return tc, l, "guess: " + why + of
+	}
+	return tc, l, ""
+}
+
+// linkFull is link, why, and the open calls' message ids (oldest first)
+// when the post replies to nothing.
+func (cs *contexts) linkFull(m inMsg, now time.Time) (*tradeCtx, ctxLink, string, []int) {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
 	cs.prune(m.ChatID, now)
@@ -245,24 +299,146 @@ func (cs *contexts) link(m inMsg, now time.Time) (*tradeCtx, ctxLink) {
 	if m.ReplyTo != 0 {
 		for _, tc := range list {
 			if tc.msgIDs[m.ReplyTo] {
-				return tc, linkReply
+				return tc, linkReply, "", nil
 			}
 		}
-		return nil, linkNone
+		return nil, linkNone, "", nil
 	}
-	var latest *tradeCtx
+	var open []*tradeCtx
+	var ids []int
 	for _, tc := range list {
-		if tc.closed {
-			continue
+		if !tc.closed && !tc.lapsed(now) {
+			open = append(open, tc)
+			ids = append(ids, tc.call.MsgID)
 		}
-		if latest == nil || tc.call.MsgID > latest.call.MsgID {
+	}
+	sort.Ints(ids)
+	switch len(open) {
+	case 0:
+		return nil, linkNone, "", nil
+	case 1:
+		return open[0], linkLatest, "", ids
+	}
+	if tc, why := pickOpen(open, m.Text); tc != nil {
+		return tc, linkScored, why, ids
+	}
+	return latestOf(open), linkGuess, "posted last", ids
+}
+
+// pickOpen is the one of several open calls an unreplied post is about,
+// nil when the post does not tell them apart. Each rule narrows the
+// candidates; a rule that matches none is skipped. The caller holds cs.mu.
+//  1. The post names a contract: strike (and CE/PE, if given) of a call.
+//  2. "Active": the calls still waiting for the caller's confirmation.
+//  3. A price (bare post or "Active 215"): the latest call when its
+//     premiums fit it (callPrice), else the only other call they fit.
+func pickOpen(open []*tradeCtx, text string) (*tradeCtx, string) {
+	narrow := func(keep func(*tradeCtx) bool) {
+		var c []*tradeCtx
+		for _, tc := range open {
+			if keep(tc) {
+				c = append(c, tc)
+			}
+		}
+		if len(c) > 0 {
+			open = c
+		}
+	}
+	if strikes, opt := namedContract(text); len(strikes) > 0 {
+		narrow(func(tc *tradeCtx) bool {
+			return strikes[tc.call.Strike] && (opt == "" || opt == tc.call.OptionType)
+		})
+	}
+	if len(open) == 1 {
+		return open[0], "names its contract"
+	}
+	if saysActive(text) {
+		narrow(func(tc *tradeCtx) bool { return !tc.held && !tc.active && !tc.confirmSent })
+		if len(open) == 1 {
+			return open[0], "only call waiting for Active"
+		}
+	}
+	price := postedPrice(text)
+	if price <= 0 {
+		return nil, ""
+	}
+	// Callers post a running price tape for the call they just posted:
+	// the latest call wins whenever the price fits it (Dec 8 #247950
+	// "Buy above 160", then "161" … "168", with #247867 "Buy above 165"
+	// still open). Only a price the latest cannot be goes to the one
+	// other call it fits.
+	if latest := latestOf(open); callPrice(latest, price) {
+		return latest, "price fits the latest call"
+	}
+	var fit []*tradeCtx
+	for _, tc := range open {
+		if callPrice(tc, price) {
+			fit = append(fit, tc)
+		}
+	}
+	if len(fit) == 1 {
+		return fit[0], "price fits only its premiums"
+	}
+	return nil, ""
+}
+
+// latestOf is the call posted last (highest message id).
+func latestOf(open []*tradeCtx) *tradeCtx {
+	latest := open[0]
+	for _, tc := range open[1:] {
+		if tc.call.MsgID > latest.call.MsgID {
 			latest = tc
 		}
 	}
-	if latest == nil {
-		return nil, linkNone
+	return latest
+}
+
+var (
+	reStrikeNum = regexp.MustCompile(`\b(\d{4,6})\b`)
+	reOptWord   = regexp.MustCompile(`(?i)\b(ce|pe|call|put)\b`)
+	reNum       = regexp.MustCompile(`\d+(?:\.\d+)?`)
+)
+
+// namedContract is the strikes a post names (any 4–6 digit number; only
+// one equal to an open call's strike counts) and its option type ("CE",
+// "PE" or "").
+func namedContract(text string) (map[int64]bool, string) {
+	var strikes map[int64]bool
+	for _, s := range reStrikeNum.FindAllString(text, -1) {
+		var v int64
+		fmt.Sscan(s, &v)
+		if strikes == nil {
+			strikes = make(map[int64]bool)
+		}
+		strikes[v] = true
 	}
-	return latest, linkLatest
+	opt := ""
+	if w := reOptWord.FindString(text); w != "" {
+		switch strings.ToLower(w) {
+		case "ce", "call":
+			opt = "CE"
+		default:
+			opt = "PE"
+		}
+	}
+	return strikes, opt
+}
+
+// postedPrice is the premium (paise) of a bare price post, an "Active
+// 215" or an "Exit 28-29" (the first price), 0 if text is none.
+func postedPrice(text string) int64 {
+	if p := pricePost(text); p > 0 {
+		return p
+	}
+	if reActivePrice.MatchString(text) {
+		if n := reNum.FindString(text); n != "" {
+			return toPaise(n)
+		}
+	}
+	if p := lexActivePrice(text); p > 0 {
+		return p
+	}
+	return lexExitPrice(text)
 }
 
 // add records a message in tc.
@@ -361,6 +537,39 @@ func (cs *contexts) isClosed(tc *tradeCtx) bool {
 }
 
 // outcome applies a stratengine event to the call's context.
+// reArmWait is the arm window in an ARMED/REPLACED detail ("waits 90m").
+var reArmWait = regexp.MustCompile(`\bwaits (\d+)m\b`)
+
+// outcomeDetail is outcome with the event's detail: an ARMED or REPLACED
+// detail gives the call's arm window.
+func (cs *contexts) outcomeDetail(callKey, event, detail string, now time.Time) {
+	cs.outcome(callKey, event, now)
+	if event != TGEventArmed && event != TGEventReplaced {
+		return
+	}
+	m := reArmWait.FindStringSubmatch(detail)
+	if m == nil {
+		return
+	}
+	mins, _ := strconv.Atoi(m[1])
+	chat, id, ok := splitCallKey(callKey)
+	if !ok {
+		return
+	}
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	for _, tc := range cs.byChat[chat] {
+		if tc.call.MsgID == id {
+			tc.armUntil = now.Add(time.Duration(mins) * time.Minute)
+		}
+	}
+}
+
+// lapsed: tc was not bought within its arm window. The caller holds cs.mu.
+func (tc *tradeCtx) lapsed(now time.Time) bool {
+	return !tc.held && !tc.armUntil.IsZero() && now.After(tc.armUntil)
+}
+
 func (cs *contexts) outcome(callKey, event string, now time.Time) {
 	chat, id, ok := splitCallKey(callKey)
 	if !ok {
@@ -481,9 +690,20 @@ func (cs *contexts) prompt(tc *tradeCtx, link ctxLink) string {
 			fmt.Fprintf(&b, "%s %q → %s\n", hhmm(m.At), clip(m.Text, 160), m.Read)
 		}
 	}
-	if link == linkReply {
+	switch link {
+	case linkReply:
 		b.WriteString("The new message replies to this call's thread.")
-	} else {
+	case linkScored:
+		b.WriteString("The new message replies to nothing; the chat has several open calls and its contract, price or \"Active\" fits this one.")
+	case linkGuess:
+		b.WriteString("The new message replies to nothing and the chat has several open calls; this is only the one posted last. Other open calls:\n")
+		for _, o := range cs.byChat[c.ChatID] {
+			if o != tc && !o.closed {
+				fmt.Fprintf(&b, "- msg %d: BUY %s %d %s above %s, %s\n", o.call.MsgID, o.call.Underlying, o.call.Strike, o.call.OptionType, rupees(o.call.TriggerPaise), o.stateText())
+			}
+		}
+		b.WriteString("Set about_call true only if the message is clearly about this call and not one of the others.")
+	default:
 		b.WriteString("The new message replies to nothing; this is the chat's latest open call.")
 	}
 	return b.String()
@@ -572,6 +792,12 @@ func (cs *contexts) load(j *Journal, chats []int64, defs Defaults, now time.Time
 				for _, ev := range outcomeEvents(r.outcome) {
 					tc.apply(ev, now)
 				}
+				for _, ev := range timedOutcome(r.outcome, c.MsgID, r.sent, time.Local) {
+					if m := reArmWait.FindStringSubmatch(ev.detail); m != nil && (ev.event == TGEventArmed || ev.event == TGEventReplaced) {
+						mins, _ := strconv.Atoi(m[1])
+						tc.armUntil = ev.at.Add(time.Duration(mins) * time.Minute)
+					}
+				}
 				open = append(open, tc)
 				continue
 			}
@@ -657,6 +883,7 @@ func (j *Journal) since(chat int64, t time.Time) ([]journalRow, error) {
 	}
 	defer rows.Close()
 	var out []journalRow
+	all := map[int][]string{} // every row's outcome, per message
 	for rows.Next() {
 		var r journalRow
 		var sent sql.NullTime
@@ -664,7 +891,18 @@ func (j *Journal) since(chat int64, t time.Time) ([]journalRow, error) {
 			return out, err
 		}
 		r.sent = sent.Time
+		if r.outcome != "" {
+			all[r.msgID] = append(all[r.msgID], r.outcome)
+		}
 		out = append(out, r)
+	}
+	// A call's events may sit on later rows of its message (journals
+	// written before AddOutcome kept them on the call row): its SENT rows
+	// carry them all.
+	for i := range out {
+		if out[i].verdict == VerdictSent {
+			out[i].outcome = strings.Join(all[out[i].msgID], " | ")
+		}
 	}
 	return out, rows.Err()
 }

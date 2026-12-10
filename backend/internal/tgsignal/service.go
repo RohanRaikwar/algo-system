@@ -76,6 +76,12 @@ func New(cfg Config) (*Service, error) {
 	svc.h = newHandler(cfg, reader, journal, svc.publishCall, svc.publishFollowUp)
 	svc.h.status, svc.h.sink = svc.status, svc.showMessage
 	svc.h.note = func(key, line string) { svc.addOutcome(context.Background(), key, line) }
+	svc.h.alert = operatorAlert()
+	if cfg.Learn {
+		l := newLearner(cfg.LearnMinAgree, cfg.LearnMinDays, istLoc())
+		l.alert, l.save = svc.h.alert, svc.saveShape
+		svc.h.learn, svc.status.learn = l, l
+	}
 	svc.h.stage = func(key string, st model.TGStage) { svc.addStage(context.Background(), key, st) }
 	svc.status.sched = svc.h.sched
 	svc.h.img = &imageTools{
@@ -183,7 +189,9 @@ func (svc *Service) Run(ctx context.Context) error {
 	defer svc.journal.Close()
 	svc.chatsChanged = make(chan struct{}, 1)
 	svc.loadChannels(ctx)
+	svc.loadShapes(ctx)
 	go svc.channelsLoop(ctx)
+	go svc.lexLearnLoop(ctx)
 	go svc.outcomeLoop(ctx)
 	go svc.statusLoop(ctx)
 	defer svc.publishStatus() // final "disconnected" state
@@ -318,7 +326,7 @@ func (svc *Service) outcomeLoop(ctx context.Context) {
 			if at.IsZero() {
 				at = time.Now()
 			}
-			svc.h.ctxs.outcome(o.CallKey, o.Event, at)
+			svc.h.ctxs.outcomeDetail(o.CallKey, o.Event, o.Detail, at)
 			line := outcomeLine(o)
 			if err := svc.journal.AddOutcome(chat, id, line); err != nil {
 				log.Printf("[tgsignal] journal outcome: %v", err)

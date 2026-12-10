@@ -19,6 +19,8 @@ type statusTracker struct {
 	poller *channelPoller
 	// img is the image read, nil when off.
 	img *imageTools
+	// learn is the lexicon learner, nil when off.
+	learn *learner
 }
 
 func newStatusTracker(cfg Config) *statusTracker {
@@ -145,6 +147,10 @@ func (t *statusTracker) snapshot(now time.Time) model.TGStatus {
 	if t.img != nil {
 		st := t.img.stats(now)
 		s.Images = &st
+	}
+	if t.learn != nil {
+		st := t.learn.status()
+		s.Learn = &st
 	}
 	s.Telegram.Chats = append([]int64(nil), t.st.Telegram.Chats...)
 	if len(t.st.Telegram.ChatTitles) > 0 {

@@ -691,7 +691,7 @@ func needsLLM(text string, replyToCall bool) bool {
 	if letters < 3 {
 		return false
 	}
-	return replyToCall || llmKeywords.MatchString(text)
+	return replyToCall || llmKeywords.MatchString(text) || lexWorthLLM(text)
 }
 
 // hostOf is the host of an API base URL, for display.

@@ -1,0 +1,285 @@
+# Golden cases. Each row: text<TAB>intents<TAB>strict
+# intents: comma list in text order, "!" = negated, "-" = none.
+# strict: y = the whole message is one intent (acts locally), n = not.
+# Real messages from channels first, then one case per lexicon row.
+#
+# --- real messages
+Active	ACTIVE	y
+Active 🔥🔥	ACTIVE	y
+Active 191	ACTIVE	y
+Active ho gaya 🔥	ACTIVE	y
+Entry active	ACTIVE	y
+Entry done ✅	ACTIVE	y
+Abhi le lo	ACTIVE	y
+entry le lo abhi	ACTIVE	y
+Abi active nhi hua h wait karna	!ACTIVE,WAIT	n
+Abi active nhi hua wait karo	!ACTIVE,WAIT	n
+Active nhi hua	!ACTIVE	n
+Active hone ka wait karna	ACTIVE,WAIT	n
+Entry le lo abhi, market strong hai	ACTIVE	n
+done	-	n
+Sl ctc kar lena	CTC	y
+SL cost	CTC	y
+ctc sl	CTC	y
+Sl ctc kar lena, safe traders exit	CTC,EXIT	n
+Abi ctc h	CTC	n
+Avoid	CANCEL	y
+Avoid ❌	CANCEL	y
+cancel ❌	CANCEL	y
+avoid karo	CANCEL	y
+avoid gold today	CANCEL	n
+FIRST TG DONE ✅	TARGET_STEP	y
+2ND TG DONE ✅	TARGET_STEP	y
+1st target done ✔️	TARGET_STEP	y
+Second target hit 🎯	TARGET_STEP	y
+T1 done	TARGET_STEP	y
+Target 2 achieved	TARGET_STEP	y
+TG1 DONE	TARGET_STEP	y
+All target done ✅	ALL_TARGETS	y
+All targets done	ALL_TARGETS	y
+First target done, exit all	TARGET_STEP,EXIT	n
+exit	EXIT	y
+Exit	EXIT	y
+Exit 28-29	EXIT	y
+Exit 30	EXIT	y
+Exit at 29	EXIT	y
+EXIT @ 28.5	EXIT	y
+niklo	EXIT	y
+Jaldi niklo 🔥🔥	EXIT	y
+nikal jao abhi	EXIT	y
+bhai abhi bahar aa jao	EXIT	y
+jaldi bahar aa jao	EXIT	y
+ab exit kar lo sab log	EXIT	y
+ab nikal lo sab 28 pe	EXIT	y
+exit kar do sab gold se	EXIT	n
+25950 CE exit now	EXIT	n
+26000 put book karo	EXIT	n
+sl 195 par le aao	SL_MOVE	y
+TGT 210/230	SET_TARGETS	y
+target ab 210 aur 230 rakho bhai	SET_TARGETS	n
+Entry modify 175	ENTRY_MODIFY	y
+Entry modify 175\nTG 185/200/220	ENTRY_MODIFY,SET_TARGETS	n
+Wait for price	WAIT	y
+Buy Above ₹200++	BUY	n
+Buy 1/2 lots only	BUY	n
+SENSEX 84400 CE\n\nWatch Above 390\n\nTGT VIP\n\nSL VIP	BUY,PROMO,PROMO	n
+good morning	-	n
+Ajao bhai log	-	n
+✅	-	n
+195🔥	-	n
+📊280 𝗧𝗼 350	-	n
+exit?	EXIT	n
+exit kab karna hai?	EXIT	n
+# --- negation
+exit mat karo	!EXIT	n
+abhi exit nahi	!EXIT	n
+don't exit	!EXIT	n
+dont exit	!EXIT	n
+exit nhi karna	!EXIT	n
+hold karo exit mat karo	HOLD,!EXIT	n
+mat lena abhi	WAIT	y
+# --- one case per row: ACTIVE
+active now	ACTIVE	y
+active hai	ACTIVE	y
+Active h bhai	ACTIVE	y
+entry active ho gya	ACTIVE	y
+entry ho gyi	ACTIVE	y
+entry lelo	ACTIVE	y
+entry le	ACTIVE	y
+entry kar lo	ACTIVE	y
+le lo	ACTIVE	y
+lelo bhai	ACTIVE	y
+buy now	ACTIVE	y
+ab buy karo	ACTIVE	y
+activ @ 215	ACTIVE	y
+# WAIT
+wait	WAIT	n
+wait 4 price	WAIT	y
+wait for entry	WAIT	y
+wait for level	WAIT	y
+price ka wait karo	WAIT	y
+entry ka wait karo	WAIT	y
+level ka wait	WAIT	y
+ruko	WAIT	n
+ruk jao bhai	WAIT	n
+abhi nahi	WAIT	y
+abhi nahi lena	WAIT	y
+abhi mat le	WAIT	y
+abhi mat lelo	WAIT	y
+# EXIT
+exit kar do	EXIT	y
+nikal	EXIT	y
+nikal ja	EXIT	y
+nikal lo	EXIT	y
+bahar ja	EXIT	y
+bahar niklo	EXIT	y
+book	EXIT	y
+book karo	EXIT	y
+book profit	EXIT	y
+profit book	EXIT	y
+profit book kar lo	EXIT	y
+square off	EXIT	y
+close kar do	EXIT	y
+close position	EXIT	y
+ctc exit	EXIT	y
+exit at cost	EXIT	y
+cost pe exit	EXIT	y
+exit all	EXIT	y
+exiiiit	EXIT	y
+# PARTIAL_BOOK
+half book	PARTIAL_BOOK	y
+book half	PARTIAL_BOOK	y
+half exit	PARTIAL_BOOK	y
+exit half	PARTIAL_BOOK	y
+aadha nikalo	PARTIAL_BOOK	y
+partial book	PARTIAL_BOOK	y
+partial exit	PARTIAL_BOOK	y
+50% book	PARTIAL_BOOK	y
+50 % exit	PARTIAL_BOOK	y
+50% nikal lo	PARTIAL_BOOK	y
+# SL_HIT
+sl hit	SL_HIT	y
+stop loss hit	SL_HIT	y
+trailing sl hit	SL_HIT	y
+sl hit ho gaya	SL_HIT	y
+sl lag gaya	SL_HIT	y
+sl lag	SL_HIT	y
+sl trigger	SL_HIT	y
+# TARGET_STEP
+first target hit	TARGET_STEP	y
+pehla target achieved	TARGET_STEP	y
+first target complete	TARGET_STEP	y
+dusra target done	TARGET_STEP	y
+second target hit	TARGET_STEP	y
+2nd target achieved	TARGET_STEP	y
+third target done	TARGET_STEP	y
+teesra target hit	TARGET_STEP	y
+4th target done	TARGET_STEP	y
+5th target done	TARGET_STEP	y
+target 1 done	TARGET_STEP	y
+target 3 hit	TARGET_STEP	y
+target 1 complete	TARGET_STEP	y
+target 2 reached	TARGET_STEP	y
+t2 hit	TARGET_STEP	y
+t3 achieved	TARGET_STEP	y
+pehla target done ho gaya	TARGET_STEP	y
+# ALL_TARGETS
+all target hit	ALL_TARGETS	y
+all target achieved	ALL_TARGETS	y
+all target complete	ALL_TARGETS	y
+sab target done	ALL_TARGETS	y
+sab target hit	ALL_TARGETS	y
+saare target done ho gaye	ALL_TARGETS	y
+# SL_MOVE
+stop loss 120 pe	SL_MOVE	y
+sl shift 120 pe	SL_MOVE	y
+sl shift kar do	SL_MOVE	y
+sl move	SL_MOVE	y
+sl revise	SL_MOVE	y
+new sl	SL_MOVE	y
+sl update	SL_MOVE	y
+# CTC
+ctc	CTC	y
+sl cost pe	CTC	y
+sl at cost	CTC	y
+sl cost to cost	CTC	y
+cost to cost	CTC	y
+stop loss cost	CTC	y
+# TRAIL
+trail	TRAIL	y
+trail sl	TRAIL	y
+sl trail karo	TRAIL	y
+trail kar lo	TRAIL	y
+# SET_TARGETS
+new target	SET_TARGETS	y
+next target 250	SET_TARGETS	y
+revise target	SET_TARGETS	y
+update target	SET_TARGETS	y
+target rakho 250	SET_TARGETS	y
+# ENTRY_MODIFY
+modify entry	ENTRY_MODIFY	y
+entry change 180	ENTRY_MODIFY	y
+change entry	ENTRY_MODIFY	y
+new entry 180	ENTRY_MODIFY	y
+entry badlo	ENTRY_MODIFY	y
+entry update	ENTRY_MODIFY	y
+revise entry	ENTRY_MODIFY	y
+entry revised	ENTRY_MODIFY	y
+# CANCEL
+call cancel	CANCEL	y
+skip	CANCEL	y
+ignore	CANCEL	y
+mat lo	WAIT	y
+mat le	WAIT	y
+don't take	WAIT	y
+chhod do	CANCEL	y
+chodo do	CANCEL	y
+# HOLD
+hold	HOLD	y
+hold karo	HOLD	y
+hold rakho	HOLD	y
+pakad ke rakho	HOLD	y
+pakdo	HOLD	y
+# ADD
+add more	ADD	y
+add karo	ADD	y
+average	ADD	y
+average kar lo	ADD	y
+aur lo	ADD	y
+aur add	ADD	y
+# BUY
+buy	BUY	n
+buy above	BUY	n
+watch above 390	BUY	n
+kharido	BUY	n
+# RESULT, PROMO
+profit booked	RESULT	n
+target achieved	RESULT	n
+booked	RESULT	n
+jackpot	RESULT	n
+zabardast profit	RESULT	n
+40 points profit	RESULT	n
+running	RESULT	n
+join	PROMO	n
+join karo	PROMO	n
+vip	PROMO	n
+paid	PROMO	n
+link	PROMO	n
+subscribe	PROMO	n
+
+# --- from the Dec 4-10 journals
+Now start booking Profit ✅	EXIT	n
+loss bok karo	EXIT	n
+Again focus 52 above	ENTRY_MODIFY	n
+Above 50 again focus	ENTRY_MODIFY	n
+Again Take Entry above 203	ENTRY_MODIFY	n
+again entry 120 above	ENTRY_MODIFY	n
+re entry 140	ENTRY_MODIFY	n
+reentry above 90	ENTRY_MODIFY	n
+First Target!	TARGET_STEP	n
+wait for confirmation	WAIT	y
+confirmation ka wait karo	WAIT	y
+555 hit	RESULT	n
+400-415 hit	RESULT	n
+558 hit target done	RESULT,RESULT	n
+170-200 hit kara diya bhai	RESULT	n
+hit kara diya	RESULT	n
+Boom 💥	RESULT	n
+booom blast btst	RESULT,RESULT	n
+90-110 hit dhamaka level bhai	RESULT,RESULT	n
+Aaya na mja 💪💪	RESULT	n
+Single trade capital double bhai log	RESULT	n
+Money 3x times ✅✅	RESULT	n
+460-730 hit proof ap ke samne hai karo check	RESULT,RESULT	n
+jeckpot	RESULT	n
+Next advance Level will be in our Premium Group only	PROMO	n
+premium	PROMO	n
+OFFER WILL CLOSE AT 12	PROMO	n
+LAST BIGGEST COMBO SALES	PROMO	n
+YEARLY TRY karke dekh lo	PROMO	n
+use kam hamari fees hai	PROMO	n
+ajao jaldi seat bok kar lo	PROMO	n
+Share screenshot everyone	PROMO	n
+12 pm new challenge start ho jayega miss mt krna	PROMO	n
+NEXT ZERO TO HERO	PROMO	n
+focus above 120	ENTRY_MODIFY	n

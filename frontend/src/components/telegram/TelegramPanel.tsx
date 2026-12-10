@@ -14,7 +14,7 @@ import { ChannelManager } from './ChannelManager';
 import { GroupList } from './GroupList';
 import { GroupScreen } from './GroupScreen';
 import { buildGroups, buildTrades } from './groups';
-import { Field, StatePill, VERDICT, ago, has, kTokens, queueSize, queueText, time } from './shared';
+import { Field, StatePill, VERDICT, ago, has, kTokens, learnText, queueSize, queueText, time } from './shared';
 
 const POLL_MS = 10_000;
 
@@ -136,6 +136,8 @@ export function TelegramPanel() {
                         {st?.images && (st.images.ocr_today > 0 || st.images.dropped_today > 0 || st.images.queue > 0) && <Field label="Images today"
                             value={`OCR ${st.images.ocr_today} · model ${Object.values(st.images.vision_today ?? {}).reduce((a, b) => a + b, 0)}${st.images.queue ? ` · waiting ${st.images.queue}` : ''}${st.images.dropped_today ? ` · not read (queue full) ${st.images.dropped_today}` : ''}`}
                             tone={st.images.dropped_today ? 'text-sg-warn' : undefined} />}
+                        {st?.learn && <Field label="Learnt phrases" value={learnText(st.learn)}
+                            tone={st.learn.rejected ? 'text-sg-warn' : undefined} />}
                         {has(tg?.last_flood_at) && <Field label="Last FLOOD_WAIT" value={`${tg?.last_flood_sec ?? 0}s · ${ago(tg?.last_flood_at)}`} tone="text-sg-warn" />}
                     </div>
                 </Card>

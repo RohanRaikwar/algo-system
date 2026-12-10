@@ -59,7 +59,9 @@ func TestLocalFormats(t *testing.T) {
 			t.Errorf("%s %q = %v, want %v", c.re, c.text, got, c.want)
 		}
 	}
-	for text, want := range map[string]int64{"sl 112 par le aao": 11200, "SL 195 pe kar lena": 19500, "sl 112": 0, "sl 112 par le aao bhai sab log": 0} {
+	for text, want := range map[string]int64{"sl 112 par le aao": 11200, "SL 195 pe kar lena": 19500, "sl 112": 0,
+		"sl 112 par le aao bhai sab log":     11200, // fillers only (lexicon)
+		"sl 112 par le aao, market weak hai": 0, "sl 112 par mat lao": 0} {
 		if got := localSLAt(text); got != want {
 			t.Errorf("localSLAt(%q) = %d, want %d", text, got, want)
 		}
@@ -149,9 +151,16 @@ func TestLocalActiveLatestCall(t *testing.T) {
 	h.onMessage(context.Background(), msg(1, realCall), tNow)
 	r.res = llmCall(22800, "PE", "191", "182")
 	h.onMessage(context.Background(), msg(5, strings.Replace(realCall, "22750", "22800", 1)), tNow)
+	// Both calls wait for "Active": the latest is only a guess, so the
+	// regex does not activate it; the LLM must say it is about that call.
 	r.res = LLMResult{Kind: "noise", Action: "none", Confidence: "high"}
 	h.onMessage(context.Background(), inMsg{ChatID: 42, MsgID: 6, Text: "Active", Sent: tNow}, tNow.Add(time.Second))
-	if got := activates(s); len(got) != 1 || got[0] != "42:6→42:5" {
+	if got := activates(s); len(got) != 0 {
+		t.Fatalf("guess activated on the regex: %v", got)
+	}
+	r.res = LLMResult{Kind: "follow_up", Action: "activate", Confidence: "high", AboutCall: true, Reason: "active"}
+	h.onMessage(context.Background(), inMsg{ChatID: 42, MsgID: 7, Text: "Active", Sent: tNow}, tNow.Add(2*time.Second))
+	if got := activates(s); len(got) != 1 || got[0] != "42:7→42:5" {
 		t.Fatalf("activates %v", got)
 	}
 }

@@ -18,6 +18,38 @@ type TGStatus struct {
 	Reads map[string]TGReadCount `json:"reads,omitempty"`
 	// Images is the image read of "Calls as images" channels.
 	Images *TGImageStatus `json:"images,omitempty"`
+	// Learn counts the lexicon shapes learnt from the LLM's reads.
+	Learn *TGLearnStatus `json:"learn,omitempty"`
+}
+
+// TGLearnStatus counts learnt shapes by state.
+type TGLearnStatus struct {
+	Learned    int `json:"learned"`
+	Candidates int `json:"candidates"`
+	Rejected   int `json:"rejected"`
+}
+
+// TGLexShape is one post shape tgsignal learns from the LLM's reads
+// (canonical words, numbers as "#"): how often the LLM read it as Kind,
+// on which IST days, and its state (candidate, learned, rejected).
+type TGLexShape struct {
+	Shape    string    `json:"shape"`
+	Kind     string    `json:"kind"`
+	Agree    int       `json:"agree"`
+	Disagree int       `json:"disagree"`
+	Days     []string  `json:"days"`
+	Chats    []int64   `json:"chats"`
+	Texts    []string  `json:"texts"` // last 3
+	State    string    `json:"state"`
+	Why      string    `json:"why,omitempty"` // why rejected
+	Updated  time.Time `json:"updated"`
+}
+
+// TGLexLearnCmd is the dashboard's veto of a learnt shape: Action
+// "reject" (never act on it) or "reset" (count again from zero).
+type TGLexLearnCmd struct {
+	Shape  string `json:"shape"`
+	Action string `json:"action"`
 }
 
 // TGImageStatus counts today's image reads: local OCR runs, images not
@@ -161,7 +193,7 @@ func TGChatMessagesKey(chat int64) string {
 // or disputed. Noise, skipped and old messages do not.
 func TGTradeVerdict(v string) bool {
 	switch v {
-	case "SENT", "FOLLOW_UP", "CONTEXT", "REFUSED", "DISAGREE", "AUDIT_DISAGREE", "LLM_STALE", "ERROR":
+	case "SENT", "FOLLOW_UP", "CONTEXT", "REFUSED", "DISAGREE", "AUDIT_DISAGREE", "AMBIGUOUS_EXIT", "LLM_STALE", "ERROR":
 		return true
 	}
 	return false

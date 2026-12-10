@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"trading-systemv1/internal/tgsignal/lexicon"
 
 	"trading-systemv1/internal/model"
 )
@@ -312,9 +313,9 @@ func (r *router) editRead(tc *tradeCtx, it *item, res LLMResult, err error) {
 func (r *router) editInTrade(tc *tradeCtx, it *item) {
 	h := r.h
 	switch {
-	case reLocalCancel.MatchString(it.m.Text):
+	case saysCancel(it.m.Text):
 		r.localAct(tc, it, model.TGFollowUp{Action: model.TGCancel}, "call edited to cancel")
-	case reFastExit.MatchString(it.m.Text):
+	case saysExit(it.m.Text):
 		r.fastExit(tc, it)
 	case h.sched == nil || it.call:
 		r.finishEditInTrade(tc, it, LLMResult{}, nil, "")
@@ -472,7 +473,8 @@ func (r *router) route(it *item) {
 	}
 	// A message in a call's trade context needs nothing else: check it
 	// before the journal read below.
-	if tc, link := r.h.ctxs.link(m, it.now); tc != nil && !it.call {
+	if tc, link, label := r.h.ctxs.linkLabel(m, it.now); tc != nil && !it.call {
+		it.entry.Link = label
 		r.mu.Unlock()
 		if m.Edited {
 			it.prevRead = r.h.ctxs.lastReadOf(tc, m.MsgID)
@@ -536,7 +538,7 @@ func (r *router) release(m inMsg) {
 func (r *router) chatPath(it *item, replyCall bool) chatPath {
 	h := r.h
 	switch {
-	case reActive.MatchString(it.m.Text) && replyCall:
+	case saysActive(it.m.Text) && replyCall:
 		return pathActive
 	case h.sched == nil:
 		return pathRegex
@@ -751,9 +753,6 @@ var reFastExit = regexp.MustCompile(`(?i)^[^\pL\d]*(exit( now| kar ?do| karo)?|c
 // at market at once.
 var reExitAt = regexp.MustCompile(`(?i)^[^\pL\d]*exit\s*(?:at|@|near|around|on)?\s*\d+(?:\.\d+)?(?:\s*(?:-|–|/|to|or)\s*\d+(?:\.\d+)?)?[^\pL\d]*$`)
 
-// saysExit reports whether text only says to get out of the trade.
-func saysExit(text string) bool { return reFastExit.MatchString(text) || reExitAt.MatchString(text) }
-
 // callPrice reports whether price, posted without a reply, can be a
 // premium of tc's call: from its stop up to twice its entry. An index
 // level or a strike ("25950") is not.
@@ -778,6 +777,9 @@ func fastExitAction(text string) model.TGFollowUpAction {
 		return model.TGSLHit
 	case reSaysTgtHit.MatchString(text):
 		return model.TGTargetHit
+	}
+	if a := lexExitAction(text); a != "" {
+		return a
 	}
 	return model.TGExit
 }
@@ -811,7 +813,7 @@ var (
 func localSLAt(text string) int64 {
 	sm := reLocalSLAt.FindStringSubmatch(text)
 	if sm == nil {
-		return 0
+		return lexSLAt(text)
 	}
 	return toPaise(sm[1])
 }
@@ -892,6 +894,17 @@ func (r *router) inContext(tc *tradeCtx, link ctxLink, it *item) {
 			})
 		})
 		return
+	case link == linkGuess && h.sched == nil && exitLike(m.Text, LLMResult{}):
+		r.ambiguousExit(it, "no LLM to say which call", "")
+		return
+	case link == linkGuess && (h.sched == nil || !needsLLM(m.Text, true)):
+		// Several open calls and nothing in the post picks one: no local
+		// read acts on a guess, and a post without words is not read.
+		log.Printf("[tgsignal] ⚠️ %d:%d unreplied post fits several open calls, not linked: %q", m.ChatID, m.MsgID, clip(m.Text, 80))
+		r.finish(it, decision{verdict: VerdictSkipped, reason: "several open calls, post names none of them"}, "")
+		return
+	case link == linkGuess:
+		// Read by the LLM below, shown the other open calls.
 	case price > 0 && (link == linkReply || callPrice(tc, price)):
 		// A bare price post: in the call's thread, or, posted without a
 		// reply, while it is the chat's latest open call and the price is
@@ -903,10 +916,10 @@ func (r *router) inContext(tc *tradeCtx, link ctxLink, it *item) {
 		}
 		r.finish(it, decision{verdict: VerdictContext, reason: "caller's price " + rupees(price), callMsgID: callID}, "")
 		return
-	case (link == linkReply || link == linkLatest) && (reActive.MatchString(m.Text) || reActivePrice.MatchString(m.Text)):
+	case (link == linkReply || link == linkLatest || link == linkScored) && saysActive(m.Text):
 		// "Active", "Active 215" (Dec 10 #193218): in the call's thread,
-		// or posted without a reply while it is the chat's only open
-		// call (a chat never has two calls open at once).
+		// or posted without a reply on the chat's only open call or the
+		// one call it picks (linkScored: the only call waiting for it).
 		if !h.ctxs.claimActivate(tc) {
 			h.ctxs.add(tc, m, "active (already confirmed)")
 			r.finish(it, decision{verdict: VerdictContext, reason: "Active: call already confirmed, held or closed", callMsgID: callID}, "")
@@ -915,7 +928,7 @@ func (r *router) inContext(tc *tradeCtx, link ctxLink, it *item) {
 		h.ctxs.add(tc, m, "activate")
 		r.activate(tc, it, "caller says Active")
 		return
-	case reWaitPrice.MatchString(m.Text):
+	case saysWait(m.Text):
 		// "Wait for price", in the thread or on the chat's latest open call:
 		// not at this price. stratengine makes a call not bought wait for
 		// the caller's Active, and sells a trade bought on price that the
@@ -933,7 +946,7 @@ func (r *router) inContext(tc *tradeCtx, link ctxLink, it *item) {
 		// more (a resting entry order is cancelled by stratengine).
 		r.localAct(tc, it, model.TGFollowUp{Action: model.TGCancel}, "caller says exit before our entry: cancel")
 		return
-	case link == linkReply && h.ctxs.isConfirmed(tc) && reLocalCTC.MatchString(m.Text):
+	case link == linkReply && h.ctxs.isConfirmed(tc) && saysCTC(m.Text):
 		r.localAct(tc, it, model.TGFollowUp{Action: model.TGMoveSL, NewSLPaise: tc.call.TriggerPaise}, "stop to cost")
 		return
 	case link == linkReply && h.ctxs.isConfirmed(tc) && localSLAt(m.Text) > 0:
@@ -955,10 +968,10 @@ func (r *router) inContext(tc *tradeCtx, link ctxLink, it *item) {
 		t := localTargets(m.Text, tc.call.TriggerPaise)
 		r.localAct(tc, it, model.TGFollowUp{Action: model.TGSetTargets, Targets: t}, fmt.Sprintf("caller's targets %v", t))
 		return
-	case link == linkReply && !h.ctxs.isHeld(tc) && reLocalCancel.MatchString(m.Text):
+	case link == linkReply && !h.ctxs.isHeld(tc) && saysCancel(m.Text):
 		r.localAct(tc, it, model.TGFollowUp{Action: model.TGCancel}, "cancel")
 		return
-	case reTargetStep.MatchString(m.Text):
+	case saysTargetStep(m.Text):
 		// "FIRST TG DONE ✅": one target reached. Our own price ladder
 		// sells at T1 and raises the stop; the caller's note never closes
 		// the rest (only "all targets done" or an exit does).
@@ -968,7 +981,7 @@ func (r *router) inContext(tc *tradeCtx, link ctxLink, it *item) {
 	case h.sched == nil:
 		r.finish(it, r.publish(it, decideRegex(it.rx, it.rxErr)), "")
 		return
-	case link == linkLatest && !needsLLM(m.Text, true):
+	case link.unreplied() && !needsLLM(m.Text, true):
 		// Unreplied, fewer than 3 letters and no local read (an emoji,
 		// a number off the call's premiums): chat.
 		r.finish(it, decision{verdict: VerdictSkipped, reason: "no words"}, "")
@@ -986,7 +999,7 @@ func (r *router) inContext(tc *tradeCtx, link ctxLink, it *item) {
 	}
 	seq := tc.w.nextSeq
 	tc.w.nextSeq++
-	ctxText := h.ctxs.prompt(tc, link)
+	ctxText := h.ctxs.prompt(tc, link) + h.learn.hint(m.Text)
 	apply := func(res LLMResult, err error) {
 		tc.w.box.push(func() {
 			tc.w.apply(seq, func() { r.contextRead(tc, link, it, res, err) })
@@ -1035,6 +1048,17 @@ func (r *router) contextRead(tc *tradeCtx, link ctxLink, it *item, res LLMResult
 	h := r.h
 	callID := tc.call.MsgID
 	english := r.readDone(it, res, err)
+	if err == nil {
+		h.learn.observe(it.m.Text, res, link, it.m.ChatID, it.now, h.ctxs.stateOf(tc))
+	}
+	if link == linkGuess && (err != nil || !res.AboutCall) && exitLike(it.m.Text, res) {
+		why := "the LLM says it is not clearly about the latest call: " + res.Reason
+		if err != nil {
+			why = "the LLM read failed: " + err.Error()
+		}
+		r.ambiguousExit(it, why, english)
+		return
+	}
 	d := decide(it.rx, it.rxErr, llmWithDefaultSL(res, h.defs), err)
 	if err == ErrLLMStale {
 		d = decision{verdict: VerdictStale, reason: err.Error()}
@@ -1042,7 +1066,7 @@ func (r *router) contextRead(tc *tradeCtx, link ctxLink, it *item, res LLMResult
 	activate := false
 	if f := d.followUp; f != nil {
 		switch {
-		case link == linkLatest && !res.AboutCall:
+		case link.unreplied() && !res.AboutCall:
 			d = decision{verdict: VerdictNoise, reason: fmt.Sprintf("not about call %d: %s", callID, res.Reason)}
 		case f.Action == model.TGActivate && !h.ctxs.claimActivate(tc):
 			d = decision{verdict: VerdictContext, reason: "activate: call already confirmed, held or closed: " + res.Reason}
@@ -1085,7 +1109,13 @@ func (r *router) contextRead(tc *tradeCtx, link ctxLink, it *item, res LLMResult
 // activate sends the call's confirmation at once, or holds it until the
 // LLM has verified the call.
 func (r *router) activate(tc *tradeCtx, it *item, why string) {
+	// A learned Active is checked by the LLM like a local act.
+	_, learned := learnedShapeOf(it.m.Text)
+	audit := learned && lexStrict(it.m.Text, lexicon.KindActive) && r.auditBegin()
 	r.activateAs(tc, it, confirmed(tc.call.MsgID, why), "")
+	if audit {
+		r.audit(tc, it, string(model.TGActivate))
+	}
 }
 
 func (r *router) activateAs(tc *tradeCtx, it *item, d decision, english string) {
@@ -1129,14 +1159,31 @@ func (r *router) localAct(tc *tradeCtx, it *item, f model.TGFollowUp, what strin
 	h := r.h
 	d := decision{verdict: VerdictFollowUp, reason: what + " (local, LLM audits)", callMsgID: tc.call.MsgID, followUp: &f}
 	h.ctxs.add(tc, it.m, string(f.Action)+" (local)")
+	audit := r.auditBegin()
 	d = r.publish(it, d)
 	r.finish(it, d, "")
-	if h.sched == nil {
-		return
+	if audit {
+		r.audit(tc, it, string(f.Action))
 	}
-	want := string(f.Action)
-	m := it.m
+}
+
+// auditBegin counts an audit as busy before its item finishes, so
+// waitIdle never returns between the two; false without an LLM.
+func (r *router) auditBegin() bool {
+	if r.h.sched == nil {
+		return false
+	}
 	r.add(1)
+	return true
+}
+
+// audit has the LLM read a message the code acted on locally, for the log;
+// a different reading is reported as AUDIT_DISAGREE, and a learned shape
+// that read it is demoted. The caller took the busy count (auditBegin).
+func (r *router) audit(tc *tradeCtx, it *item, want string) {
+	h := r.h
+	m := it.m
+	_, learned := learnedShapeOf(m.Text)
 	h.sched.submit(&llmJob{prio: prioAudit, text: m.Text, ctxText: h.ctxs.prompt(tc, linkReply), deadline: time.Now().Add(5 * time.Minute),
 		done: func(res LLMResult, err error) {
 			defer r.add(-1)
@@ -1145,6 +1192,9 @@ func (r *router) localAct(tc *tradeCtx, it *item, f model.TGFollowUp, what strin
 			}
 			if err != nil {
 				return
+			}
+			if learned {
+				h.learn.audit(m.Text, res.Kind == "follow_up" && auditAgrees(want, res.Action), res, time.Now())
 			}
 			switch {
 			case res.Kind == "follow_up" && auditAgrees(want, res.Action):

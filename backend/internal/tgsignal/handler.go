@@ -65,6 +65,10 @@ type handler struct {
 	img *imageTools
 	// note adds an outcome line to a message on the dashboard; nil = none.
 	note func(msgKey, line string)
+	// alert tells the operator something needs a look (webhook or log).
+	alert func(msg string)
+	// learn turns the LLM's reads into lexicon shapes (nil: off).
+	learn *learner
 	// stage adds the same note as a timeline step; nil = none.
 	stage func(msgKey string, st model.TGStage)
 
