@@ -265,13 +265,6 @@ func TestParseLevelFeeds(t *testing.T) {
 	if err != nil || tok != "99926000" || len(ls) != 1 || ls[0].Type != "ANALYST:HORIZONTAL" || ls[0].Since.IsZero() {
 		t.Fatalf("analyst: %v %s %+v", err, tok, ls)
 	}
-	tok, ls, adx, err := parseOurSRLevels([]byte(`{"key":"NSE:99926000","adx":31.5,"levels":[{"price":2405000,"touches":3,"source":"swing"}]}`))
-	if err != nil || tok != "99926000" || len(ls) != 1 || ls[0].Type != "OUR_SR:swing" || !ls[0].Since.IsZero() || ls[0].Touches != 3 || adx != 31.5 {
-		t.Fatalf("our sr: %v %s %+v adx=%v", err, tok, ls, adx)
-	}
-	if _, _, _, err := parseOurSRLevels([]byte(`{"levels":[]}`)); err == nil {
-		t.Fatal("missing key must error")
-	}
 	if _, _, err := parseAnalystLevels([]byte(`nope`)); err == nil {
 		t.Fatal("bad json must error")
 	}

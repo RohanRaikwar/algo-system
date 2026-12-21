@@ -1,14 +1,11 @@
 package stratengine
 
 import (
-	"context"
-	"errors"
 	"sync"
 	"testing"
 	"time"
 
 	"trading-systemv1/internal/instruments"
-	"trading-systemv1/internal/strategy"
 )
 
 // gatedGreeks blocks LoadOptionChain until gate is closed, like a slow
@@ -59,41 +56,6 @@ func TestEntryChainDoesNotWaitOnLoad(t *testing.T) {
 	<-loaded
 	if chain, err := svc.entryChain(now); err != nil || len(chain) != 1 {
 		t.Fatalf("after load: chain=%d err=%v", len(chain), err)
-	}
-}
-
-// A cold cache buys the strategy's ATM strike without greek checks,
-// starts one background refresh, and the next signal picks by greeks.
-func TestEntryColdChainTakesATMThenRefreshes(t *testing.T) {
-	c := srContract(24050, "CE", 0.52, 0.001, -3, 0, testExpiry)
-	g := &fakeGreeks{chain: []instruments.OptionContract{c}}
-	svc := deltaSvc(g, 2400000, "CE24050", "CE24000")
-	svc.cfg.SRDeltaMin, svc.cfg.SRDeltaMax, svc.cfg.SRThetaMaxGainPct = 0.45, 0.60, 25
-	svc.srStrategy = strategy.NewNifty50SR(65, strategy.DefaultNifty50SRConfig())
-	now := time.Date(2026, 9, 30, 10, 0, 0, 0, istSR)
-
-	sig := buyCall(24000)
-	sig.StrategyName = "NIFTY50_SR"
-	if err := svc.resolveEntryStrike(context.Background(), &sig, now); err != nil {
-		t.Fatalf("cold chain: err=%v, want ATM entry", err)
-	}
-	if sig.FNOToken != "CE24000" {
-		t.Fatalf("cold chain bought %s, want ATM CE24000", sig.FNOToken)
-	}
-	waitUntil(t, "background refresh", func() bool { return g.n() == 1 && !svc.chainRefreshing.Load() })
-
-	// The refresh stamps the cache with wall-clock time; move the stamp to
-	// the test's clock.
-	svc.chainMu.Lock()
-	svc.chainAt = now
-	svc.chainMu.Unlock()
-	sig = buyCall(24000)
-	sig.StrategyName = "NIFTY50_SR"
-	if err := svc.resolveEntryStrike(context.Background(), &sig, now); err != nil {
-		t.Fatal(err)
-	}
-	if sig.FNOToken != "CE24050" || g.n() != 1 {
-		t.Fatalf("bought %s, chain loads %d", sig.FNOToken, g.n())
 	}
 }
 
@@ -178,23 +140,3 @@ func TestResolveEntryContractNoBrokerOnSignalPath(t *testing.T) {
 	}
 }
 
-// SENSEX: a stale chain with a working source refuses the entry instead of
-// falling back to the ATM strike without greek checks.
-func TestResolveExtraEntry_StaleChainRefuses(t *testing.T) {
-	svc, ex := sensexService(t)
-	res := &fakeExtraRes{}
-	ex.res = res
-	ex.greeks = &fakeGreeks{chain: []instruments.OptionContract{
-		srContract(81200, "CE", 0.52, 0.001, -20, 400, testExpiry),
-	}}
-	now := time.Date(2026, 9, 30, 10, 0, 0, 0, istSR)
-	sig := strategy.Signal{StrategyName: "SENSEX_SR", Action: strategy.ActionBuy, Side: strategy.SideCall, Strike: 81100}
-	err := svc.resolveExtraEntry(context.Background(), ex, &sig, now)
-	if !errors.Is(err, errChainStale) {
-		t.Fatalf("err = %v, want errChainStale", err)
-	}
-	if sig.FNOToken != "" {
-		t.Fatalf("stale chain bought %s", sig.FNOToken)
-	}
-	waitUntil(t, "background refresh", func() bool { return !ex.chainRefreshing.Load() })
-}

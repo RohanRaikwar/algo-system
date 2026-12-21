@@ -3,7 +3,6 @@ package stratengine
 import (
 	"encoding/json"
 	"errors"
-	"strings"
 	"testing"
 	"time"
 
@@ -30,7 +29,7 @@ func cmdPayload(c model.PositionCommand) string {
 
 func TestPositionCommandRefusals(t *testing.T) {
 	now := time.Now()
-	svc := &Service{cfg: Config{}, srStrategy: strategy.NewNifty50SR(65, strategy.DefaultNifty50SRConfig())}
+	svc := &Service{cfg: Config{}}
 	cases := map[string]model.PositionCommand{
 		"real orders":   {Strategy: model.RealOrderStrategy, Side: "CALL", Action: model.PositionExit, TS: now},
 		"unknown":       {Strategy: "OTHER_SR", Side: "CALL", Action: model.PositionExit, TS: now},
@@ -49,19 +48,6 @@ func TestPositionCommandRefusals(t *testing.T) {
 	}
 	if _, err := svc.positionCommand("{", now); err == nil {
 		t.Error("bad JSON accepted")
-	}
-}
-
-func TestPositionCommandRoutesSensex(t *testing.T) {
-	now := time.Now()
-	cfg := strategy.DefaultNifty50SRConfig()
-	cfg.NameOverride = "SENSEX_SR"
-	svc := &Service{srStrategy: strategy.NewNifty50SR(65, strategy.DefaultNifty50SRConfig()),
-		srExtras: []*srExtra{{strat: strategy.NewNifty50SR(20, cfg)}}}
-	c := model.PositionCommand{Strategy: "SENSEX_SR", Side: "PUT", Action: model.PositionExit, TS: now}
-	// Reaches SENSEX_SR, which has no open position.
-	if _, err := svc.positionCommand(cmdPayload(c), now); err == nil || !strings.Contains(err.Error(), "no open SENSEX_SR") {
-		t.Fatalf("err = %v", err)
 	}
 }
 
@@ -88,13 +74,3 @@ func TestPositionCommandVia(t *testing.T) {
 	}
 }
 
-func TestPaperTargetOffForRealStrategy(t *testing.T) {
-	c := strategy.DefaultNifty50SRConfig()
-	c.FNOTargetPct = 40
-	if got := paperTarget(c, "NIFTY50_SR", []string{"NIFTY50_FNO"}); got.FNOTargetPct != 40 {
-		t.Errorf("paper target %d", got.FNOTargetPct)
-	}
-	if got := paperTarget(c, "NIFTY50_SR", []string{"NIFTY50_SR"}); got.FNOTargetPct != 0 {
-		t.Errorf("real strategy target %d", got.FNOTargetPct)
-	}
-}

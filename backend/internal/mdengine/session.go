@@ -10,7 +10,6 @@ import (
 
 	"trading-systemv1/internal/marketdata/closedetector"
 	"trading-systemv1/internal/marketdata/ws"
-	"trading-systemv1/internal/marketdata/wssim"
 	"trading-systemv1/internal/markethours"
 	smartconnect "trading-systemv1/pkg/smartconnect"
 )
@@ -27,54 +26,6 @@ const (
 	feedRetryDelay    = 5 * time.Second
 	feedRetryMaxDelay = 60 * time.Second
 )
-
-// runStagingSession connects to the tickserver via wssim.
-func (s *Service) runStagingSession(ctx context.Context) {
-	log.Printf("[mdengine] staging tick source: %s", s.cfg.SimWSURL)
-
-	ingest, err := s.newStagingIngest()
-	if err != nil {
-		log.Fatalf("[mdengine] wssim init failed: %v", err)
-	}
-
-	go func() {
-		if err := ingest.Start(ctx, s.tickCh); err != nil {
-			log.Printf("[mdengine] wssim error: %v", err)
-			s.health.SetWSConnected(false)
-		}
-	}()
-
-	log.Println("[mdengine] ╔════════════════════════════════════════════════════════════════╗")
-	log.Println("[mdengine] ║  Market Data Engine (MS1) — STAGING MODE                      ║")
-	log.Println("[mdengine] ║                                                               ║")
-	log.Println("[mdengine] ║  [TickServer WS] → [1s Agg] → [TF Builder] → [Redis/SQLite]   ║")
-	log.Printf("[mdengine] ║  TFs: %-56v ║", s.cfg.EnabledTFs)
-	log.Printf("[mdengine] ║  Source: %-52s ║", s.cfg.SimWSURL)
-	log.Println("[mdengine] ║  No Angel One credentials required                             ║")
-	log.Println("[mdengine] ╚════════════════════════════════════════════════════════════════╝")
-}
-
-// newStagingIngest builds the sim ingest with the same metric hooks as production
-// (TicksTotal, E2E latency, ws_tick drops). The sim feed has no sequence numbers,
-// so there is no seq-gap hook.
-func (s *Service) newStagingIngest() (*wssim.Ingest, error) {
-	ingest, err := wssim.New(wssim.Config{
-		URL:               s.cfg.SimWSURL,
-		ReconnectDelay:    2 * time.Second,
-		MaxReconnectDelay: 30 * time.Second,
-	})
-	if err != nil {
-		return nil, err
-	}
-	ingest.OnReconnect = func() {
-		s.prom.WSReconnects.Inc()
-	}
-	ingest.OnIngested = s.recordIngest
-	ingest.OnDrop = s.ctr.dropWSTick.Inc
-	ingest.OnClockSkew = s.ctr.clockSkew.Inc
-	ingest.OnConnState = s.health.SetWSConnected
-	return ingest, nil
-}
 
 // feedLostMidSession reports whether the WS session ended because the feed
 // was lost (connect failed or the socket gave up) on a trading day before the

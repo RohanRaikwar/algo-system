@@ -25,8 +25,6 @@ type Options struct {
 	// in a recording don't stall a replay. 0 = no cap.
 	MaxGap time.Duration
 
-	// MarketCloseGate mirrors mdengine production (true) vs staging (false).
-	MarketCloseGate bool
 	// IncludeForming also emits forming TF snapshots (the live-preview stream).
 	IncludeForming bool
 	// Sort buffers all output and writes it in a canonical order at the end.
@@ -108,7 +106,6 @@ func Replay(ctx context.Context, ticks []model.Tick, w io.Writer, opt Options) (
 	}
 
 	a := agg.New()
-	a.MarketCloseGate = opt.MarketCloseGate
 	a.OnDroppedTick = func() { st.DroppedAgg++ }
 	a.OnLateTick = func() { st.LateTicks++ } // called from the aggregator goroutine only
 

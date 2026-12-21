@@ -150,12 +150,9 @@ func TestAttachLiveStatePrefersHubLatest(t *testing.T) {
 	if snap.LiveSeqs["pub:orders"] != 2 || snap.LiveSeqs["pub:pnl"] != 0 {
 		t.Fatalf("liveSeqs: got %v", snap.LiveSeqs)
 	}
-	// orders came from the hub; pnl, sr, srx, refused and strikesel were missing, so only they fall back.
-	if len(asked) != 6 || asked[0] != "pnl:summary" || asked[1] != "sr:state" || asked[2] != "srx:state" || asked[3] != "refused:state" || asked[4] != "strikesel:state" || asked[5] != "strikeselx:state" {
+	// orders came from the hub; pnl and refused were missing, so only they fall back.
+	if len(asked) != 2 || asked[0] != "pnl:summary" || asked[1] != "refused:state" {
 		t.Fatalf("fallback should only be used for missing state, asked %v", asked)
-	}
-	if snap.SR != nil {
-		t.Fatalf("sr: fallback failed, want nil, got %s", *snap.SR)
 	}
 }
 
@@ -285,50 +282,3 @@ func TestAttachLiveStateIncludesRefused(t *testing.T) {
 	}
 }
 
-func TestStrikeSelIsForwardedFullState(t *testing.T) {
-	h := newTestHub()
-	snap := &SnapshotResponse{}
-	h.attachLiveState(snap, func(key string) ([]byte, error) {
-		if key == "strikesel:state" {
-			return []byte(`{"strategy":"NIFTY50_SR"}`), nil
-		}
-		return nil, errors.New("nil")
-	})
-	if snap.StrikeSel == nil || string(*snap.StrikeSel) != `{"strategy":"NIFTY50_SR"}` {
-		t.Fatalf("strikesel not attached: %v", snap.StrikeSel)
-	}
-	if !isStickyChannel("pub:strikesel") || !isLatestWins("pub:strikesel") {
-		t.Fatal("pub:strikesel must be sticky and latest-wins")
-	}
-	found := false
-	for _, p := range dynamicPubSubPatterns {
-		found = found || p == "pub:strikesel"
-	}
-	if !found {
-		t.Fatal("pub:strikesel not forwarded to the browser")
-	}
-}
-
-func TestSRStateIsForwardedFullState(t *testing.T) {
-	h := newTestHub()
-	snap := &SnapshotResponse{}
-	h.attachLiveState(snap, func(key string) ([]byte, error) {
-		if key == "sr:state" {
-			return []byte(`{"strategy":"NIFTY50_SR"}`), nil
-		}
-		return nil, errors.New("nil")
-	})
-	if snap.SR == nil || string(*snap.SR) != `{"strategy":"NIFTY50_SR"}` {
-		t.Fatalf("sr not attached: %v", snap.SR)
-	}
-	if !isStickyChannel("pub:sr") || !isLatestWins("pub:sr") {
-		t.Fatal("pub:sr must be sticky and latest-wins")
-	}
-	found := false
-	for _, p := range dynamicPubSubPatterns {
-		found = found || p == "pub:sr"
-	}
-	if !found {
-		t.Fatal("pub:sr not forwarded to the browser")
-	}
-}

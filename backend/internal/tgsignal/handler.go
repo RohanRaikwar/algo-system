@@ -310,6 +310,7 @@ func decide(rx model.TGSignal, rxErr error, llm LLMResult, llmErr error) decisio
 				return decision{verdict: VerdictDisagree, reason: "regex and LLM differ: " + diff}
 			}
 			rx.Source = "AGREE"
+			rx.ForNextDay = rx.ForNextDay || lc.ForNextDay // LLM's "tomorrow" wins even if regex missed it
 			return decision{verdict: VerdictSent, reason: "regex + LLM agree: " + llm.Reason, call: &rx}
 		}
 		if !supported[lc.Underlying] {

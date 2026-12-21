@@ -107,7 +107,7 @@ describe('epoch ordering', () => {
 
 describe('channelKind', () => {
     it('classifies full-state channels', () => {
-        for (const ch of ['pub:orders', 'pub:pnl', 'pub:strike', 'pub:analyst:state', 'pub:analyst:levels']) {
+        for (const ch of ['pub:orders', 'pub:pnl', 'pub:analyst:state', 'pub:analyst:levels']) {
             expect(channelKind(ch)).toBe('full_state');
         }
     });
@@ -124,7 +124,7 @@ describe('channelKind', () => {
 describe('shouldApplyBackfill', () => {
     it('skips full-state envelopes not newer than the latest applied', () => {
         expect(shouldApplyBackfill('pub:orders', 5, 9)).toBe(false);
-        expect(shouldApplyBackfill('pub:strike', 9, 9)).toBe(false);
+        expect(shouldApplyBackfill('pub:pnl', 9, 9)).toBe(false);
         expect(shouldApplyBackfill('pub:analyst:state', 10, 9)).toBe(true);
     });
     it('always applies stream envelopes', () => {

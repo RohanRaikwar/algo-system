@@ -74,8 +74,6 @@ export function SettingsModal({ open, onClose }: Props) {
     const selectedTF = useAppStore(s => s.selectedTF);
     const activeIndicators = useAppStore(s => s.activeIndicators);
     const setActiveIndicators = useAppStore(s => s.setActiveIndicators);
-    const srOverlay = useAppStore(s => s.overlays.srSituation);
-    const setOverlay = useAppStore(s => s.setOverlay);
     const chartTF = selectedTF || 60;
 
     const [draft, setDraft] = useState<IndicatorEntry[]>([]);
@@ -251,20 +249,6 @@ export function SettingsModal({ open, onClose }: Props) {
         </section>
     );
 
-    const overlaysSection = (
-        <section>
-            <h3 className={sectionTitle}>Overlays</h3>
-            <label className={cn(rowCls, 'portrait-640:flex-row-reverse portrait-640:justify-between portrait-640:py-[10px] portrait-640:px-0 portrait-640:cursor-pointer')}>
-                {isPhone ? (
-                    <Switch checked={srOverlay} onCheckedChange={(on) => setOverlay('srSituation', on)} />
-                ) : (
-                    <Checkbox checked={srOverlay} onCheckedChange={(on) => setOverlay('srSituation', on)} />
-                )}
-                <span className={rowName}>SR situation: supports/resistances, day lines, sideways box</span>
-            </label>
-        </section>
-    );
-
     const presetsBlock = presets.length > 0 && (
         <div className="flex items-center flex-wrap gap-[6px] mt-[12px] portrait-640:mt-0">
             <span className="mr-[4px] text-sg-faint text-[0.8rem]">Quick add on {tfLabel(indTF)}</span>
@@ -386,7 +370,6 @@ export function SettingsModal({ open, onClose }: Props) {
                         {listSection}
                         {presetsBlock && <section>{presetsBlock}</section>}
                         {addSection}
-                        {overlaysSection}
                     </DrawerBody>
                     <DrawerFooter className="items-center">
                         {footerButtons}
@@ -408,7 +391,6 @@ export function SettingsModal({ open, onClose }: Props) {
                 </DialogHeader>
                 <DialogBody>
                     {listSection}
-                    {overlaysSection}
                     {addSection}
                 </DialogBody>
                 <DialogFooter>

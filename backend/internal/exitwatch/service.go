@@ -26,10 +26,6 @@ const (
 	posContextKey     = model.PosContextKey
 	analystLevelsChan = model.AnalystLevelsChannel
 	analystLevelsKey  = model.AnalystLevelsKey
-	ourSRChannel      = model.SRStateChannel
-	ourSRKey          = model.SRStateKey
-	ourSRXChannel     = model.SRXStateChannel // extra underlyings' SR views (SENSEX_SR, …)
-	ourSRXKey         = model.SRXStateKey
 	signalChannel     = model.SignalChannel
 
 	evalEvery   = 250 * time.Millisecond // stall keeps growing between ticks
@@ -62,9 +58,7 @@ type Service struct {
 
 type levelUpdate struct {
 	token  string
-	ourSR  bool // false: analyst levels
 	levels []Level
-	adx    float64 // our SR's 15m ADX
 }
 
 // New connects to Redis and opens the recorder.
@@ -165,12 +159,7 @@ func (svc *Service) loop(ctx context.Context) {
 		case c := <-svc.candleCh:
 			svc.engine.OnCandle(c)
 		case u := <-svc.levelCh:
-			if u.ourSR {
-				svc.engine.SetOurSRLevels(u.token, u.levels)
-				svc.engine.SetTrendADX(u.token, u.adx)
-			} else {
-				svc.engine.SetAnalystLevels(u.token, u.levels)
-			}
+			svc.engine.SetAnalystLevels(u.token, u.levels)
 		case m := <-svc.reloadCh:
 			svc.engine.SetModel(m)
 		case now := <-t.C:
@@ -448,7 +437,7 @@ func (svc *Service) startHTTP(ctx context.Context) {
 // ── S/R level feeds ──
 
 func (svc *Service) subscribeLevels(ctx context.Context) {
-	ch, closeSub := svc.bus.Subscribe(ctx, analystLevelsChan, ourSRChannel, ourSRXChannel)
+	ch, closeSub := svc.bus.Subscribe(ctx, analystLevelsChan)
 	defer closeSub()
 	for {
 		select {
@@ -458,71 +447,29 @@ func (svc *Service) subscribeLevels(ctx context.Context) {
 			if !ok {
 				return
 			}
-			if msg.Channel == ourSRXChannel {
-				svc.handleSRXLevels(ctx, []byte(msg.Payload))
-				continue
-			}
-			svc.handleLevels(ctx, msg.Channel == ourSRChannel, []byte(msg.Payload))
+			svc.handleLevels(ctx, []byte(msg.Payload))
 		}
 	}
 }
 
 func (svc *Service) loadInitialLevels(ctx context.Context) {
-	for _, src := range []struct {
-		key   string
-		ourSR bool
-	}{{analystLevelsKey, false}, {ourSRKey, true}} {
-		b, ok, err := svc.bus.Get(ctx, src.key)
-		if err != nil {
-			log.Printf("[exitwatch] read %s: %v", src.key, err)
-		}
-		if ok {
-			svc.handleLevels(ctx, src.ourSR, b)
-		}
-	}
-	b, ok, err := svc.bus.Get(ctx, ourSRXKey)
+	b, ok, err := svc.bus.Get(ctx, analystLevelsKey)
 	if err != nil {
-		log.Printf("[exitwatch] read %s: %v", ourSRXKey, err)
+		log.Printf("[exitwatch] read %s: %v", analystLevelsKey, err)
 	}
 	if ok {
-		svc.handleSRXLevels(ctx, b)
+		svc.handleLevels(ctx, b)
 	}
 }
 
-// handleSRXLevels feeds each extra underlying's SR levels to its book.
-func (svc *Service) handleSRXLevels(ctx context.Context, b []byte) {
-	sets, err := parseOurSRXLevels(b)
-	if err != nil {
-		log.Printf("[exitwatch] %v", err)
-		return
-	}
-	for tok, set := range sets {
-		select {
-		case svc.levelCh <- levelUpdate{token: tok, ourSR: true, levels: set.levels, adx: set.adx}:
-		case <-ctx.Done():
-			return
-		}
-	}
-}
-
-func (svc *Service) handleLevels(ctx context.Context, ourSR bool, b []byte) {
-	var (
-		tok string
-		ls  []Level
-		adx float64
-		err error
-	)
-	if ourSR {
-		tok, ls, adx, err = parseOurSRLevels(b)
-	} else {
-		tok, ls, err = parseAnalystLevels(b)
-	}
+func (svc *Service) handleLevels(ctx context.Context, b []byte) {
+	tok, ls, err := parseAnalystLevels(b)
 	if err != nil {
 		log.Printf("[exitwatch] %v", err)
 		return
 	}
 	select {
-	case svc.levelCh <- levelUpdate{token: tok, ourSR: ourSR, levels: ls, adx: adx}:
+	case svc.levelCh <- levelUpdate{token: tok, levels: ls}:
 	case <-ctx.Done():
 	}
 }

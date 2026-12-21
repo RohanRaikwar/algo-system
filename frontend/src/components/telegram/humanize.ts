@@ -64,6 +64,7 @@ export const STEP: Record<string, string> = {
     LEVELS_SET: 'Levels set',
     DROPPED: 'Cancelled',
     REFUSED: 'Refused',
+    PARKED: 'Parked for next session',
     ENTRY_REFUSED: 'Entry refused',
     EDIT_IGNORED: 'Edit ignored',
     FOLLOW_UP_IGNORED: 'Follow-up ignored',

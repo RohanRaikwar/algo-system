@@ -14,15 +14,10 @@ var dynamicPubSubPatterns = []string{
 	model.IndChannelPrefix + "*",
 	model.TickChannelPattern,
 	model.AnalystChannelPref + "*",
-	model.StrikeChannel,
 	model.OrdersChannel,
 	model.SignalChannel,
 	model.PnLChannel,
-	model.SRStateChannel,
-	model.SRXStateChannel,
 	model.RefusedChannel,
-	model.StrikeSelChannel,
-	model.StrikeSelXChannel,
 }
 
 // PubSubRouter manages Redis PubSub subscriptions and routes messages

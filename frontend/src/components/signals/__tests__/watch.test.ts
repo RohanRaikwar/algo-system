@@ -88,14 +88,8 @@ describe('entry advice (WATCH_BUY)', () => {
         expect(buildCompletedEvents([x, advice])).toHaveLength(0);
     });
 
-    it('draws an advice card without qty or P&L', () => {
+    it('WATCH_BUY advice opens no chart marker', () => {
         const markers = buildChartMarkers([advice], [], 'NSE:99926000', 60, false);
-        expect(markers).toHaveLength(1);
-        expect(markers[0].kind).toBe('watch');
-        expect(markers[0].label).toBe('ADVICE BUY CALL');
-        expect(markers[0].pnl).toBeUndefined();
-        expect(markers[0].lines[0]).toContain('advice');
-        expect(markers[0].lines.some(l => l.startsWith('qty '))).toBe(false);
-        expect(markers[0].lines.some(l => l.includes('NIFTY13OCT2622500CE'))).toBe(true);
+        expect(markers).toHaveLength(0);
     });
 });

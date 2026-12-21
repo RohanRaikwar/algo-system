@@ -2,7 +2,7 @@
 # ═══════════════════════════════════════════════════════
 #  Start PRODUCTION stack with Air (live-reload)
 #  Services: api_gateway + indengine + mdengine + stratengine
-#  Env: .env (STAGING_MODE=false)
+#  Env: .env
 #  Usage: ./scripts/air_production.sh
 # ═══════════════════════════════════════════════════════
 set -euo pipefail
@@ -16,9 +16,6 @@ if [ -f .env.prod ]; then
     source .env.prod
     set +a
 fi
-
-# Force production mode
-export STAGING_MODE=false
 
 echo ""
 echo "╔═══════════════════════════════════════════════════╗"

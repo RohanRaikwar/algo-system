@@ -2,7 +2,7 @@
 # ═══════════════════════════════════════════════════════
 #  PRODUCTION runner — called by Air (.air.production.toml)
 #  Services: mdengine, api_gateway, stratengine, analyst
-#  Uses real Angel One feed (STAGING_MODE=false)
+#  Uses the real Angel One feed
 # ═══════════════════════════════════════════════════════
 
 # Load env vars from repo root: base .env first, then .env.prod overrides

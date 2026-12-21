@@ -13,7 +13,7 @@ import (
 )
 
 // Refused entries: entry signals a strategy produced that stratengine
-// blocked before any order (kill switch, market closed, EOD cutoff, strike
+// blocked before any order (kill switch, market closed, strike
 // not resolvable, no greeks, ...). Same pattern as publishRangeState: today's
 // full list is written to a Redis key (SNAPSHOT fallback after a gateway
 // restart) and published on a full-state channel, so the dashboard can mark

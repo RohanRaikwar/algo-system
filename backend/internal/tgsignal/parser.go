@@ -115,6 +115,7 @@ func Parse(text string) (model.TGSignal, error) {
 		sig.Targets = numbersAfter(rest, reTarget)
 	}
 	sig.Text = text
+	sig.ForNextDay = saysNextDay(text)
 	if sig.SLPaise == 0 {
 		// Complete but for the stop: ErrNoSL, else the real problem.
 		withSL := sig

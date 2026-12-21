@@ -14,7 +14,7 @@ type Tick struct {
 	Qty      int64  `json:"qty"`   // last traded quantity
 	// DayVolume is the exchange's cumulative traded volume for the day
 	// (Angel Quote/SnapQuote volume_trade_for_the_day); 0 when the feed
-	// doesn't provide it (LTP mode, staging sim).
+	// doesn't provide it (LTP mode).
 	DayVolume int64 `json:"day_volume,omitempty"`
 	// DayHigh is the exchange's high of the day (paise, Quote/SnapQuote
 	// high_price_of_the_day; 0 otherwise). A rise between two snapshots

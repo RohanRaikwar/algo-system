@@ -46,6 +46,35 @@ func TestParse(t *testing.T) {
 	}
 }
 
+func TestParseNextDay(t *testing.T) {
+	// BTST / "for tomorrow" calls are flagged for next-day arming.
+	btst := "BTST TRADE FOR TOMORROW\nNIFTY 25600 CALL\nBUY ABOVE 66\nTG 100/150/190\nSL 56"
+	s, err := Parse(btst)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if !s.ForNextDay {
+		t.Fatalf("BTST call: ForNextDay = false, want true")
+	}
+	// Hindi "kal" (next day) is caught via the lexicon, not a hardcoded
+	// English regex.
+	s, err = Parse("NIFTY 25600 CE kal ke liye\nBUY ABOVE 66\nSL 56\nTGT 100")
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if !s.ForNextDay {
+		t.Fatalf("kal call: ForNextDay = false, want true")
+	}
+	// A normal intraday call is not flagged.
+	s, err = Parse("BUY NIFTY 24500 CE ABOVE 120 SL 100 TGT 150")
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if s.ForNextDay {
+		t.Fatalf("intraday call: ForNextDay = true, want false")
+	}
+}
+
 func TestParseRejects(t *testing.T) {
 	notCalls := []string{
 		"Good morning traders",

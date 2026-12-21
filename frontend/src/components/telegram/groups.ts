@@ -95,6 +95,9 @@ export function tradeStatus(events: TradeEvent[], verdict = 'SENT'): TradeStatus
             case 'ENTRY_REFUSED':
                 st = { label: 'Refused', tone: 'loss', open: false };
                 break;
+            case 'PARKED':
+                st = { label: 'Parked for next session', tone: 'accent', open: true };
+                break;
         }
     }
     if (st) return st;

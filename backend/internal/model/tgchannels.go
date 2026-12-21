@@ -29,6 +29,10 @@ type TGChannel struct {
 	// Paused: keep following (open trades still get their follow-ups) but
 	// take no new calls.
 	Paused bool `json:"paused,omitempty"`
+	// BTST: trade this channel's next-day / BTST / "for tomorrow" calls
+	// (park them and arm at the next session's open). Default off: a
+	// next-day call on a channel without this is refused, not traded.
+	BTST bool `json:"btst,omitempty"`
 }
 
 // TGDialog is a channel or group the Telegram account has joined.

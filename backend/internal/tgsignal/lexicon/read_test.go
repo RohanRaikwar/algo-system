@@ -111,7 +111,8 @@ var hindiWords = map[string]bool{"karo": true, "kar": true, "lo": true, "lena": 
 	"niklo": true, "nikalo": true, "nikal": true, "bahar": true, "jao": true, "aao": true, "gaya": true, "gya": true, "gyi": true,
 	"pe": true, "par": true, "mat": true, "nahi": true, "nhi": true, "aadha": true, "pehla": true, "dusra": true, "teesra": true,
 	"sab": true, "saare": true, "lag": true, "badlo": true, "chhod": true, "chodo": true, "pakad": true, "pakdo": true, "rakho": true,
-	"aur": true, "kharido": true, "ruko": true, "ka": true, "lelo": true, "le": true, "hai": true, "h": true, "zabardast": true, "ke": true}
+	"aur": true, "kharido": true, "ruko": true, "ka": true, "lelo": true, "le": true, "hai": true, "h": true, "zabardast": true, "ke": true,
+	"kal": true, "liye": true}
 
 func hindi(text string) bool {
 	for _, w := range strings.FieldsFunc(strings.ToLower(text), func(r rune) bool { return !(r >= 'a' && r <= 'z') }) {

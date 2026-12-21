@@ -186,12 +186,6 @@ func (svc *Service) reportLoop(ctx context.Context) {
 // returns false when the signal stops here (advice, refused or cancelled
 // entry). Exits always pass.
 func (svc *Service) admitSignal(ctx context.Context, sig *strategy.Signal, now time.Time) bool {
-	// Entry advice is published only: it never reaches the order path.
-	if sig.Action == strategy.ActionWatchBuy {
-		svc.publishAdvice(ctx, *sig, now)
-		return false
-	}
-
 	// Kill switch: block new entries but allow exits
 	if svc.killSwitchActive() && sig.Action == strategy.ActionBuy {
 		log.Printf("[stratengine] KILL SWITCH: blocked entry signal %s %s:%s",
@@ -201,21 +195,11 @@ func (svc *Service) admitSignal(ctx context.Context, sig *strategy.Signal, now t
 	}
 
 	// Never open fresh positions once the live market session is closed.
-	// This prevents delayed 15:29/15:30 signals from re-entering after the
-	// EOD auto-exit loop has already flattened the book.
+	// This prevents delayed 15:29/15:30 signals from entering after the close.
 	if sig.Action == strategy.ActionBuy && !markethours.IsMarketOpen(now) {
 		log.Printf("[stratengine] MARKET CLOSED: blocked entry signal %s %s:%s at %s",
 			sig.StrategyName, sig.Exchange, sig.Token, now.In(markethours.IST).Format("15:04:05"))
 		svc.cancelStrategyEntry(ctx, *sig, "market closed", now)
-		return false
-	}
-
-	// Nor after the EOD auto-exit cutoff: the book is being (or has
-	// been) flattened for the day.
-	if sig.Action == strategy.ActionBuy && svc.pastEODCutoff(now) {
-		log.Printf("[stratengine] EOD CUTOFF: blocked entry signal %s %s:%s at %s",
-			sig.StrategyName, sig.Exchange, sig.Token, now.In(markethours.IST).Format("15:04:05"))
-		svc.cancelStrategyEntry(ctx, *sig, "past EOD entry cutoff", now)
 		return false
 	}
 
@@ -228,49 +212,22 @@ func (svc *Service) admitSignal(ctx context.Context, sig *strategy.Signal, now t
 			svc.cancelStrategyEntry(ctx, *sig, err.Error(), now)
 			return false
 		}
-	} else if sig.Action == strategy.ActionBuy && !strategy.IsTelegramStrategy(sig.StrategyName) {
-		// A Telegram call names its own contract; it must not move the
-		// shared picker's tokens.
-		svc.applyOptionAutomation(ctx, sig, now)
 	}
 	return true
 }
 
-// signalContract is the option token for sig: the entry's own contract,
-// else the ATM picker's (or static) token for its side. ok is false when
-// an entry has nothing to buy; exits always pass.
+// signalContract is the option token for sig: the entry resolves its own
+// contract (Telegram calls arrive with FNOToken set). ok is false when an
+// entry has nothing to buy; exits always pass.
 func (svc *Service) signalContract(ctx context.Context, sig strategy.Signal, now time.Time) (string, bool) {
-	var fnoToken string
-	sp := svc.strikePicker.Load()
-	switch sig.Side {
-	case strategy.SideCall:
-		if sp != nil && sp.Resolved() {
-			fnoToken = sp.GetCallToken().Token
-		} else {
-			fnoToken = svc.cfg.CallFNOToken
-		}
-	case strategy.SidePut:
-		if sp != nil && sp.Resolved() {
-			fnoToken = sp.GetPutToken().Token
-		} else {
-			fnoToken = svc.cfg.PutFNOToken
-		}
-	}
-
-	if sig.Action == strategy.ActionBuy && sig.FNOToken != "" {
-		fnoToken = sig.FNOToken
-	}
-	// Another underlying's entry buys only its own resolved
-	// contract, never the NIFTY ATM pair above.
-	if sig.Action == strategy.ActionBuy && sig.FNOToken == "" && svc.srExtraFor(sig.StrategyName) != nil {
-		svc.cancelStrategyEntry(ctx, sig, "no contract resolved for "+sig.StrategyName, now)
-		return "", false
-	}
-
-	// No strike picked yet and no static token: nothing to buy.
-	// Exits still go through so an open position can always close.
+	fnoToken := sig.FNOToken
+	// An entry that resolved no contract buys nothing.
 	if sig.Action == strategy.ActionBuy && fnoToken == "" {
-		log.Printf("[stratengine] NO STRIKE: blocked entry signal %s:%s — strike not resolved yet",
+		if svc.isExtraIndex(sig.Token, sig.Exchange) {
+			svc.cancelStrategyEntry(ctx, sig, "no contract resolved for "+sig.StrategyName, now)
+			return "", false
+		}
+		log.Printf("[stratengine] NO STRIKE: blocked entry signal %s:%s — no contract resolved",
 			sig.StrategyName, sig.Side)
 		return "", false
 	}
@@ -306,7 +263,7 @@ func (svc *Service) bookEntry(book *signalBook, sig strategy.Signal, posKey, fno
 	book.marketStates[posKey] = sig.MarketState
 	book.instruments[posKey] = trackedInstrument{token: sig.Token, exchange: sig.Exchange}
 	if ps := svc.positionTokenSetterFor(sig.StrategyName); ps != nil && sig.FNOToken != "" {
-		ps.SetPositionToken(svc.qualifyFNOTokenFor(sig.StrategyName, sig.FNOToken))
+		ps.SetPositionToken(svc.qualifyFNOTokenFor(sig, sig.FNOToken))
 	}
 	svc.setStrategyFNOEntryPrice(sig.StrategyName, fnoPrice)
 	svc.upsertLiveOrder(sig.StrategyName, sig.Side, fnoToken, fnoPrice)

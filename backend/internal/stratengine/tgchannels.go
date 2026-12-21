@@ -31,6 +31,14 @@ func (svc *Service) tgIsPaused(chat int64) bool {
 	return svc.tgPaused[chat]
 }
 
+// tgAllowsBTST reports whether chat's next-day / BTST calls are traded
+// (dashboard opt-in, default off).
+func (svc *Service) tgAllowsBTST(chat int64) bool {
+	svc.tgMu.RLock()
+	defer svc.tgMu.RUnlock()
+	return svc.tgBTST[chat]
+}
+
 // applyTGChannels makes the routing follow the dashboard's channel list:
 // a strategy per channel (created and registered when new), its wait-for-
 // Active setting, and paused chats. A channel removed from the list keeps
@@ -41,6 +49,7 @@ func (svc *Service) applyTGChannels(ctx context.Context, list []model.TGChannel,
 	var created []*strategy.TelegramSignal
 	chats := make(map[int64]*strategy.TelegramSignal, len(list))
 	paused := make(map[int64]bool)
+	btst := make(map[int64]bool)
 	for _, c := range list {
 		// Every call needs the caller's confirmation with CONFIRM_ALL,
 		// except on a channel the dashboard marks buy-on-price.
@@ -75,8 +84,11 @@ func (svc *Service) applyTGChannels(ctx context.Context, list []model.TGChannel,
 		if c.Paused {
 			paused[c.ChatID] = true
 		}
+		if c.BTST {
+			btst[c.ChatID] = true
+		}
 	}
-	svc.tgChats, svc.tgPaused = chats, paused
+	svc.tgChats, svc.tgPaused, svc.tgBTST = chats, paused, btst
 	svc.tgMu.Unlock()
 	log.Printf("[stratengine] 📡 Telegram channels: %d followed, %d paused, %d new strategies", len(list), len(paused), len(created))
 	if restore {

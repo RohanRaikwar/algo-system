@@ -11,7 +11,6 @@ fi
 export GATEWAY_ADDR="${GATEWAY_ADDR:-:9090}"
 # mdengine's metrics default is :9090, which collides with the gateway.
 export METRICS_ADDR="${METRICS_ADDR:-:9091}"
-export STAGING_MODE="${STAGING_MODE:-false}"
 
 pids=()
 start() {

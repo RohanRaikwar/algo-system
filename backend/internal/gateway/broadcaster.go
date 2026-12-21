@@ -117,14 +117,9 @@ func (b *Broadcaster) Broadcast(channel string, data []byte) {
 // pub:orders on every option tick while a position is open, so disconnecting
 // on overflow here would flap slow clients at tick rate.
 var latestWinsChannels = map[string]bool{
-	model.OrdersChannel:     true,
-	model.PnLChannel:        true,
-	model.StrikeChannel:     true,
-	model.SRStateChannel:    true,
-	model.SRXStateChannel:   true,
-	model.RefusedChannel:    true,
-	model.StrikeSelChannel:  true,
-	model.StrikeSelXChannel: true,
+	model.OrdersChannel:  true,
+	model.PnLChannel:     true,
+	model.RefusedChannel: true,
 }
 
 // isLatestWins also covers pub:analyst:* — each frame is the full analyst

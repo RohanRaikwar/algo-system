@@ -375,7 +375,6 @@ func (s *Service) setupPipeline(ctx context.Context) {
 
 	// ── Aggregator (1s OHLC builder) ──
 	s.aggregator = agg.New()
-	s.aggregator.MarketCloseGate = !s.cfg.StagingMode
 	s.aggregator.OnDroppedTick = func() {
 		s.prom.DroppedTicks.Inc()
 	}

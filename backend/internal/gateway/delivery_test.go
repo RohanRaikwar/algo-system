@@ -24,7 +24,7 @@ func envelopeSeq(t *testing.T, raw []byte) (string, int64) {
 // only the newest pending frame per channel is kept and delivered once the
 // queue has room, behind anything already queued.
 func TestFullStateChannelKeepsLatestWhenQueueFull(t *testing.T) {
-	for _, ch := range []string{"pub:orders", "pub:pnl", "pub:strike", "pub:analyst:NSE:99926000"} {
+	for _, ch := range []string{"pub:orders", "pub:pnl", "pub:analyst:NSE:99926000"} {
 		h := newTestHub()
 		c := addTestClient(h, 1)
 		c.SafeSend([]byte("filler"))

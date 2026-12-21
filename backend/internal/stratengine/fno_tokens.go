@@ -34,22 +34,18 @@ func (svc *Service) qualifyFNOToken(token string) string {
 	return exchange + ":" + token
 }
 
-func (svc *Service) syncStrategyFNOTokens(callToken, putToken string) {
-	callToken = svc.qualifyFNOToken(callToken)
-	putToken = svc.qualifyFNOToken(putToken)
+func (svc *Service) setStrategyFNOEntryPrice(strategyName string, price int64) {}
 
-	if svc.srStrategy != nil {
-		svc.srStrategy.SetFNOTokens(callToken, putToken)
+// qualifyFNOTokenFor qualifies an option token with the segment of the
+// signal's underlying (BFO for SENSEX, NFO for NIFTY/BANKNIFTY), so a
+// non-NIFTY position token carries its own segment.
+func (svc *Service) qualifyFNOTokenFor(sig strategy.Signal, token string) string {
+	if token != "" && !strings.Contains(token, ":") {
+		if ex := svc.extraByIndex(sig.Token, sig.Exchange); ex != nil {
+			return ex.prof.FNOExchange + ":" + strings.TrimSpace(token)
+		}
 	}
-}
-
-func (svc *Service) setStrategyFNOEntryPrice(strategyName string, price int64) {
-	if price <= 0 {
-		return
-	}
-	if sr := svc.srByName(strategyName); sr != nil {
-		sr.SetFNOEntryPrice(price)
-	}
+	return svc.qualifyFNOToken(token)
 }
 
 func (svc *Service) normalizeExitInstrument(sig *strategy.Signal, entries map[string]trackedInstrument, posKey string) {
@@ -76,7 +72,7 @@ func (svc *Service) fnoSymbolFor(token string) string {
 	if name := im.SymbolForToken(exch, svc.unqualifyToken(token)); name != "" {
 		return name
 	}
-	for _, ex := range svc.srExtras {
+	for _, ex := range svc.extras {
 		if name := im.SymbolForToken(ex.prof.FNOExchange, svc.unqualifyToken(token)); name != "" {
 			return name
 		}
@@ -137,14 +133,10 @@ func (svc *Service) publishFNOSubscription(ctx context.Context, tokens ...string
 	svc.publishFNOSubscriptionMode(ctx, svc.fnoSubscribeMode(), tokens...)
 }
 
-// fnoSubscribeMode is the feed mode publishFNOSubscription uses: SnapQuote
-// while the global option picker is running (every option needs a two-sided
-// quote), else Quote as before. A small, Redis-free seam so the mode
-// selection itself is unit-tested without a broker or Redis.
+// fnoSubscribeMode is the feed mode publishFNOSubscription uses: Quote (LTP
+// + a snapshot quote), which is all the Telegram path needs for premium
+// stops and target fills.
 func (svc *Service) fnoSubscribeMode() int {
-	if svc.picker != nil {
-		return smartSnapQuote
-	}
 	return smartconnect.ModeQuote
 }
 

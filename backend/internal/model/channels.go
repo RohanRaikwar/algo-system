@@ -34,25 +34,8 @@ const (
 	PnLChannel = "pub:pnl"
 	PnLKey     = "pnl:summary"
 
-	StrikeChannel = "pub:strike"
-	StrikeKey     = "strike:info"
-
-	SRStateChannel = "pub:sr"
-	SRStateKey     = "sr:state"
-
-	// Extra underlyings' SR views (SENSEX_SR, …), one map by index key.
-	SRXStateChannel = "pub:srx"
-	SRXStateKey     = "srx:state"
-
 	RefusedChannel = "pub:refused"
 	RefusedKey     = "refused:state"
-
-	StrikeSelChannel = "pub:strikesel"
-	StrikeSelKey     = "strikesel:state"
-
-	// Extra underlyings' strike selection views, one map by index key.
-	StrikeSelXChannel = "pub:strikeselx"
-	StrikeSelXKey     = "strikeselx:state"
 
 	// OptChainContractsKey lists each index's option chain contracts
 	// (nearest expiry, ATM ± N strikes) by index key, written by stratengine
@@ -138,6 +121,10 @@ const (
 	// ([]strategy.TGArm), so a restart keeps a call waiting for Active.
 	// A channel strategy uses TGArmsKeyFor.
 	TGArmsKey = "tgsignal:arms"
+	// TGNextDayKey holds BTST / "for tomorrow" calls parked until the next
+	// trading session's open (hash keyed by call.Key(), value the TGSignal
+	// JSON), so a restart keeps them and they arm next morning.
+	TGNextDayKey = "tgsignal:nextday"
 	// TGChannelsKey holds the followed Telegram channels ([]TGChannel,
 	// JSON), edited from the dashboard; TGChannelsChannel announces a
 	// change (gateway → tgsignal, stratengine), payload the same list.

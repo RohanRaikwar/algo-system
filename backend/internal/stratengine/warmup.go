@@ -6,7 +6,6 @@ import (
 
 	"trading-systemv1/config"
 	"trading-systemv1/internal/model"
-	"trading-systemv1/internal/store/sqlite"
 )
 
 // rangeWarmer is a strategy whose range context is rebuilt from history.
@@ -19,23 +18,7 @@ type rangeWarmer interface {
 // so 15m ADX and support/resistance are ready at the open.
 // Strategies dedupe on candle time, so candles a restored snapshot
 // already holds are skipped. A missing store means a cold start.
-func (svc *Service) warmupRangeStrategies() {
-	var warmers []rangeWarmer
-	if svc.cfg.SREnabled && svc.srStrategy != nil {
-		warmers = append(warmers, svc.srStrategy)
-	}
-	if len(warmers) == 0 {
-		return
-	}
-	reader, err := sqlite.NewReader(svc.cfg.SQLitePath)
-	if err != nil {
-		log.Printf("[stratengine] range warmup skipped (%s): %v — cold start", svc.cfg.SQLitePath, err)
-		return
-	}
-	defer reader.Close()
-	warmRange(reader, warmers, svc.cfg.WarmupDays, time.Now())
-	warmupExtras(reader, svc.srExtras, svc.cfg.WarmupDays, time.Now())
-}
+func (svc *Service) warmupRangeStrategies() {}
 
 func warmRange(reader model.CandleReader, warmers []rangeWarmer, days int, now time.Time) {
 	if days <= 0 {

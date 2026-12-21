@@ -2,9 +2,18 @@ package mdengine
 
 import "testing"
 
-func TestConfigValidate_ProductionRequiresCredentials(t *testing.T) {
+// setAngelCreds sets the four Angel One env vars so LoadConfig's production
+// validation passes in tests that only care about token derivation.
+func setAngelCreds(t *testing.T) {
+	t.Helper()
+	t.Setenv("ANGEL_API_KEY", "key")
+	t.Setenv("ANGEL_CLIENT_CODE", "code")
+	t.Setenv("ANGEL_PASSWORD", "pass")
+	t.Setenv("ANGEL_TOTP_SECRET", "totp")
+}
+
+func TestConfigValidate_RequiresCredentials(t *testing.T) {
 	cfg := Config{
-		StagingMode:     false,
 		AngelAPIKey:     "",
 		AngelClientCode: "",
 		EnabledTFs:      []int{60},
@@ -17,32 +26,23 @@ func TestConfigValidate_ProductionRequiresCredentials(t *testing.T) {
 	}
 
 	if err := cfg.Validate(); err == nil {
-		t.Fatalf("expected validation error for missing production credentials")
+		t.Fatalf("expected validation error for missing credentials")
 	}
 }
 
 func TestConfigValidate_RequiresAtLeastOneTF(t *testing.T) {
 	cfg := Config{
-		StagingMode: true,
-		EnabledTFs:  nil,
+		AngelAPIKey:     "key",
+		AngelClientCode: "code",
+		EnabledTFs:      nil,
 	}
 	if err := cfg.Validate(); err == nil {
 		t.Fatalf("expected validation error for empty TF list")
 	}
 }
 
-func TestConfigValidate_StagingAllowsMissingCredentials(t *testing.T) {
-	cfg := Config{
-		StagingMode: true,
-		EnabledTFs:  []int{60, 120},
-	}
-	if err := cfg.Validate(); err != nil {
-		t.Fatalf("unexpected validation error: %v", err)
-	}
-}
-
 func TestLoadConfig_Persist1sTokensAreTheIndexes(t *testing.T) {
-	t.Setenv("STAGING_MODE", "true")
+	setAngelCreds(t)
 	t.Setenv("INDEX_TOKEN", "")
 	t.Setenv("UNDERLYINGS", "NIFTY,SENSEX")
 	got := LoadConfig().Persist1sTokens
@@ -53,7 +53,7 @@ func TestLoadConfig_Persist1sTokensAreTheIndexes(t *testing.T) {
 
 // Only the indexes build candles by default: no option data is stored.
 func TestLoadConfig_CandleTokensAreTheIndexes(t *testing.T) {
-	t.Setenv("STAGING_MODE", "true")
+	setAngelCreds(t)
 	t.Setenv("INDEX_TOKEN", "")
 	t.Setenv("UNDERLYINGS", "NIFTY,SENSEX")
 	t.Setenv("CANDLE_TOKENS", "")
@@ -69,7 +69,7 @@ func TestLoadConfig_CandleTokensAreTheIndexes(t *testing.T) {
 
 // A third index (BANKNIFTY) builds and persists candles like the others.
 func TestLoadConfig_CandleTokensWithBankNifty(t *testing.T) {
-	t.Setenv("STAGING_MODE", "true")
+	setAngelCreds(t)
 	t.Setenv("UNDERLYINGS", "")
 	t.Setenv("INDEX_TOKEN", "NSE:99926000,BSE:99919000,NSE:99926009")
 	t.Setenv("CANDLE_TOKENS", "")

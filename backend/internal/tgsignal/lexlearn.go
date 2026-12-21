@@ -245,7 +245,7 @@ func learnedShapeOf(text string) (string, bool) {
 // while the LLM read an exit): never learned.
 func conflicts(text, kind string) bool {
 	for _, in := range lexicon.Read(text).Intents {
-		if in.Kind != kind && in.Kind != lexicon.KindResult && in.Kind != lexicon.KindPromo {
+		if in.Kind != kind && in.Kind != lexicon.KindResult && in.Kind != lexicon.KindPromo && in.Kind != lexicon.KindNextDay {
 			return true
 		}
 	}

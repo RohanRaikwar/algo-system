@@ -50,9 +50,6 @@ func (svc *Service) greeksFor() (greeksSource, error) {
 	if svc.greeks != nil {
 		return svc.greeks, nil
 	}
-	if sp := svc.strikePicker.Load(); sp != nil {
-		return sp, nil
-	}
 	if r, ok := svc.resolverForLegs().(greeksSource); ok {
 		return r, nil
 	}
@@ -127,13 +124,12 @@ func (svc *Service) entryChain(now time.Time) ([]instruments.OptionContract, err
 }
 
 // chainWarmEvery is how often chainWarmLoop asks for the chain; with
-// deltaChainTTL it reloads at most once a minute, and it shares the cache
-// with strikeSelLoop and the picker, so it adds no broker calls when they run.
+// deltaChainTTL it reloads at most once a minute.
 const chainWarmEvery = 30 * time.Second
 
 // needsEntryChain reports whether any entry path reads the chain.
 func (svc *Service) needsEntryChain() bool {
-	return svc.cfg.SREnabled || svc.cfg.RangeDeltaGuard || svc.cfg.OptionAutomation
+	return svc.cfg.RangeDeltaGuard
 }
 
 // chainWarmLoop keeps the chain cache fresh in market hours, off the

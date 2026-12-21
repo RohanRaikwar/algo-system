@@ -265,7 +265,7 @@ confirmation ka wait karo	WAIT	y
 170-200 hit kara diya bhai	RESULT	n
 hit kara diya	RESULT	n
 Boom 💥	RESULT	n
-booom blast btst	RESULT,RESULT	n
+booom blast btst	RESULT,RESULT,NEXT_DAY	n
 90-110 hit dhamaka level bhai	RESULT,RESULT	n
 Aaya na mja 💪💪	RESULT	n
 Single trade capital double bhai log	RESULT	n
@@ -283,3 +283,9 @@ Share screenshot everyone	PROMO	n
 12 pm new challenge start ho jayega miss mt krna	PROMO	n
 NEXT ZERO TO HERO	PROMO	n
 focus above 120	ENTRY_MODIFY	n
+# NEXT_DAY
+btst	NEXT_DAY	n
+tomorrow	NEXT_DAY	n
+next day	NEXT_DAY	n
+next session	NEXT_DAY	n
+kal ke liye	NEXT_DAY	n

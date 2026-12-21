@@ -3,6 +3,7 @@ package tgsignal
 import (
 	"encoding/json"
 	"sort"
+	"strconv"
 	"time"
 
 	"trading-systemv1/internal/tgsignal/lexicon"
@@ -91,6 +92,70 @@ var lexAction = map[string]string{
 	lexicon.KindActive: "activate", lexicon.KindWait: "wait_price", lexicon.KindCTC: "move_sl",
 	lexicon.KindSLMove: "move_sl", lexicon.KindCancel: "cancel", lexicon.KindSetTargets: "set_targets",
 	lexicon.KindEntryModify: "modify_entry",
+}
+
+// NextDayMiss is a next-day call shape the lexicon's NEXT_DAY rules did
+// not catch: add a word to words.tsv or a phrase to lexicon.tsv.
+type NextDayMiss struct {
+	ChatID int64
+	Shape  string // numbers masked
+	Count  int
+	Text   string    // the latest one
+	SentAt time.Time // the latest one
+}
+
+// NextDayReport: calls the LLM marked for the next session, split into
+// the ones the lexicon's NEXT_DAY rules caught and the ones it missed
+// (cmd/tools/tgmisses -nextday). The missed shapes and their unknown
+// words are the next NEXT_DAY lexicon entries.
+type NextDayReport struct {
+	Caught int           // LLM timing=tomorrow AND lexicon read NEXT_DAY
+	Missed []NextDayMiss // most frequent first
+	Words  []WordCount   // unknown words in the missed calls, most frequent first
+}
+
+// NextDayMisses finds new-call rows the LLM read as timing=tomorrow and
+// reports which the lexicon's NEXT_DAY rules missed.
+func NextDayMisses(rows []LexRow) NextDayReport {
+	var rep NextDayReport
+	idx := map[string]int{} // chat+shape to Missed index
+	words := map[string]int{}
+	for _, row := range rows {
+		if row.LLM == "" {
+			continue
+		}
+		var llm LLMResult
+		if json.Unmarshal([]byte(row.LLM), &llm) != nil || llm.Kind != "new_call" || llm.Timing != "tomorrow" {
+			continue
+		}
+		if saysNextDay(row.Text) {
+			rep.Caught++
+			continue
+		}
+		shape := Shape(row.Text)
+		k := strconv.FormatInt(row.ChatID, 10) + "\x00" + shape
+		if i, ok := idx[k]; ok {
+			rep.Missed[i].Count++
+			rep.Missed[i].Text, rep.Missed[i].SentAt = row.Text, row.SentAt
+		} else {
+			idx[k] = len(rep.Missed)
+			rep.Missed = append(rep.Missed, NextDayMiss{ChatID: row.ChatID, Shape: shape, Count: 1, Text: row.Text, SentAt: row.SentAt})
+		}
+		for _, w := range lexicon.Read(row.Text).Unknown {
+			words[w]++
+		}
+	}
+	sort.SliceStable(rep.Missed, func(a, b int) bool { return rep.Missed[a].Count > rep.Missed[b].Count })
+	for w, n := range words {
+		rep.Words = append(rep.Words, WordCount{w, n})
+	}
+	sort.Slice(rep.Words, func(a, b int) bool {
+		if rep.Words[a].Count != rep.Words[b].Count {
+			return rep.Words[a].Count > rep.Words[b].Count
+		}
+		return rep.Words[a].Word < rep.Words[b].Word
+	})
+	return rep
 }
 
 // LexCoverage reads every row with the lexicon and compares it with the

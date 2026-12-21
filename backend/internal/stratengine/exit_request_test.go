@@ -32,18 +32,19 @@ func exitPayload(r model.ExitRequest) string {
 
 func TestExitRequestClosesAllowedStrategy(t *testing.T) {
 	now := time.Now()
-	svc := &Service{cfg: Config{ExitWatchAuto: []string{"NIFTY50_SR"}}, srStrategy: strategy.NewNifty50SR(65, strategy.DefaultNifty50SRConfig())}
+	f := &fakeExiter{open: false} // allowed strategy, but no position open
+	svc := &Service{cfg: Config{ExitWatchAuto: []string{"NIFTY50_SR"}}}
 	req := model.ExitRequest{Strategy: "NIFTY50_SR", Side: "CALL", FNOToken: "NFO:45001", Reason: "EXITWATCH REVERSAL", TS: now}
 
-	// No position open in a fresh strategy: ignored with a reason.
-	if _, err := svc.exitRequestSignal(exitPayload(req), now); err == nil || !strings.Contains(err.Error(), "no open") {
+	// No position open: ignored with a reason.
+	if _, err := svc.exitRequestVia(f, exitPayload(req), now); err == nil || !strings.Contains(err.Error(), "no open") {
 		t.Fatalf("err = %v", err)
 	}
 }
 
 func TestExitRequestRefusals(t *testing.T) {
 	now := time.Now()
-	svc := &Service{cfg: Config{ExitWatchAuto: []string{"NIFTY50_SR", "NIFTY50_FNO"}}, srStrategy: strategy.NewNifty50SR(65, strategy.DefaultNifty50SRConfig())}
+	svc := &Service{cfg: Config{ExitWatchAuto: []string{"NIFTY50_SR", "NIFTY50_FNO"}}}
 	cases := map[string]model.ExitRequest{
 		"real orders":  {Strategy: "NIFTY50_FNO", Side: "CALL", TS: now},
 		"not allowed":  {Strategy: "PAPER_OTHER", Side: "CALL", TS: now},

@@ -31,9 +31,9 @@ type Signal struct {
 	Strike    int64     `json:"strike,omitempty"`     // strike in index points
 	Short     bool      `json:"short,omitempty"`      // leg is sold to open
 
-	// Pick names the picker that chose the traded contract: "old"
-	// (pickSRStrike path) or "new" (optionpicker). PickAlt is the other
-	// picker's contract when it differs (shadow mode). Display only.
+	// Pick/PickAlt recorded which strike picker chose the traded contract.
+	// Unused since the SR strike picker was removed; kept for the signal
+	// journal's column layout. Display only.
 	Pick    string `json:"pick,omitempty"`
 	PickAlt string `json:"pick_alt,omitempty"`
 

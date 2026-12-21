@@ -16,15 +16,12 @@ import (
 	"trading-systemv1/internal/markethours"
 	"trading-systemv1/internal/model"
 	"trading-systemv1/internal/notification"
-	"trading-systemv1/internal/optionpicker"
 	"trading-systemv1/internal/orderexec"
 	"trading-systemv1/internal/pnlstore"
 	"trading-systemv1/internal/portfolio"
 	redisstore "trading-systemv1/internal/store/redis"
 	"trading-systemv1/internal/strategy"
 	"trading-systemv1/pkg/smartconnect"
-
-	"github.com/pquerna/otp/totp"
 )
 
 // getEnvInt reads an integer from environment variable with a default fallback
@@ -42,16 +39,16 @@ func getEnvInt(key string, defaultVal int) int {
 type Service struct {
 	cfg Config
 
-	tfEngine   *strategy.TFEngine
-	srStrategy *strategy.Nifty50SR
-	srExtras   []*srExtra // SR on underlyings beyond NIFTY (INDEX_TOKEN list)
+	tfEngine *strategy.TFEngine
+	extras   []*extraUnderlying // per-underlying resolver beyond NIFTY, for Telegram calls (tg_underlyings.go)
 	// Telegram call strategies: TELEGRAM_SIGNAL first, then one per
 	// STRAT_TG_CHANNELS chat (tgChats routes those chats).
 	tgStrategies []*strategy.TelegramSignal
 	tgChats      map[int64]*strategy.TelegramSignal
 	tgPaused     map[int64]bool // chats paused on the dashboard: no new calls
-	// tgMu guards tgStrategies, tgChats and tgPaused: dashboard channel
-	// edits (tgChannelsLoop) change them while calls are routed.
+	tgBTST       map[int64]bool // chats whose next-day/BTST calls are traded (default off)
+	// tgMu guards tgStrategies, tgChats, tgPaused and tgBTST: dashboard
+	// channel edits (tgChannelsLoop) change them while calls are routed.
 	tgMu sync.RWMutex
 	// tgArmsSaveMu orders saves of the waiting Telegram calls, so an
 	// older list never overwrites a newer one.
@@ -64,17 +61,11 @@ type Service struct {
 	journal       *strategy.SignalJournal
 	pnlLedger     *pnlLedger      // closed-trade ledger (pnl_ledger.go); nil when off
 	pnlStore      *pnlstore.Store // its SQLite store
-	sweeps        *sweepWriter    // SR liquidity sweeps into journal (sweeps.go)
 	notifier      notification.Notifier
 	orderExecutor *orderexec.OrderExecutor
-	strikePicker  atomic.Pointer[instruments.StrikePicker] // swapped by the ATM goroutine
-
-	// Global option picker (picker_wiring.go); nil when STRAT_PICKER_MODE=off.
-	picker    *optionpicker.Picker
-	pickerDec pickerDecisions
 
 	// Contract resolution (option_select.go). legResolver is a test hook;
-	// legPicker is built lazily when no ATM picker exists.
+	// legPicker is built lazily from the instrument master.
 	legResolver   legResolver
 	legPicker     *instruments.StrikePicker
 	legPickerOnce sync.Once
@@ -83,17 +74,10 @@ type Service struct {
 	deltaState                 // entry quality guard (delta_guard.go)
 	futures     futureResolver // test hook; nil = instrument master
 
-	srPublishHook         func(payload string) // test hook for publishSRState
-	srxPublishHook        func(payload string) // test hook for publishSRXState
-	strikeSelXPublishHook func(payload string) // test hook for publishExtraStrikeSels
-
 	refused            refusedLog           // today's blocked entries (refused.go)
 	refusedPublishHook func(payload string) // test hook for recordRefusedEntry
 
 	exitPol exitPolicyState // unified exit layer (exit_policy.go)
-
-	strikeSel            strikeSelState       // NIFTY50_SR strike selection view (sr_strike_view.go)
-	strikeSelPublishHook func(payload string) // test hook for publishStrikeSel
 
 	// Portfolio & P&L tracking
 	pnlTracker *portfolio.PnLTracker
@@ -109,11 +93,6 @@ type Service struct {
 	streams    []string
 	tfCandleCh chan model.TFCandle
 	tickCh     chan model.Tick // raw ticks for live stoploss checking
-
-	// Atomic flags for strike resolution (shared between tickRouterLoop and eodAutoExitLoop)
-	strikeResolved     int32 // 0 = not resolved, 1 = resolved
-	strikeResolving    int32 // 0 = idle, 1 = resolution in progress
-	strikeRetryAfterNS int64 // unix nanos; cooldown: don't retry until after this time
 
 	// Dashboard kill switch (cmd:config_update); see killSwitchActive.
 	uiKillSwitch atomic.Bool
@@ -136,6 +115,10 @@ type Service struct {
 	orderQueuesMu sync.Mutex
 	orderQueues   map[string]chan strategy.Signal
 	orderRunner   func(context.Context, strategy.Signal) // nil = executeAndPersist
+
+	// parkHook, when set (tests), captures a BTST/next-day call instead of
+	// the Redis park store; nil uses Redis (model.TGNextDayKey).
+	parkHook func(model.TGSignal) error
 
 	liveOrdersView // dashboard pub:orders state (liveorders.go)
 }
@@ -183,20 +166,6 @@ func New(cfg Config) (*Service, error) {
 	svc.buildStrategies(cfg)
 	svc.buildExecution(cfg)
 
-	// ── Dynamic Strike Picker ──
-	if cfg.DynamicStrikes {
-		log.Println("[stratengine] 🎯 dynamic strike selection ENABLED")
-		// StrikePicker will be created after the OrderExecutor has a SmartConnect session.
-		// The actual resolution happens on the first NIFTY tick (see tickRouterLoop).
-	}
-	if cfg.OptionAutomation {
-		if cfg.DynamicStrikes {
-			log.Println("[stratengine] 🤖 signal-time option automation ENABLED")
-		} else {
-			log.Println("[stratengine] ⚠️  option automation requested but dynamic strikes are disabled")
-		}
-	}
-
 	return svc, nil
 }
 
@@ -237,46 +206,18 @@ func (svc *Service) openIO(cfg Config) error {
 	return nil
 }
 
-// buildStrategies builds NIFTY50_SR (and one SR per extra underlying) and
-// registers them on the TF engine when SR is enabled.
+// buildStrategies initialises the exit policy and the TF engine. Telegram
+// strategies register per channel; no static strategies are built.
 func (svc *Service) buildStrategies(cfg Config) {
-	// ── Strategies ──
-	// NIFTY50_SR: regime-aware support/resistance (fade, breakout-retest,
-	// trend pullback); strike picked from the live chain by greeks.
-	srCfg := strategy.DefaultNifty50SRConfig()
-	srCfg.IndexToken = "NSE:99926000"
-	srCfg.MaxDayLossPts = cfg.SRMaxDayLossPts
-	srCfg.DayExtremePct, srCfg.DayRunPts, srCfg.DayExtremePuts = cfg.SRDayExtremePct, cfg.SRDayRunPts, cfg.SRDayExtremePuts
-	srCfg.DayExtremeFromMin = cfg.SRDayExtremeFrom
-	srCfg.BoxBars, srCfg.BoxATRPct, srCfg.GateMode = cfg.SRBoxBars, cfg.SRBoxATRPct, cfg.SRGateMode
-	srCfg.AdvicePullFastEMA, srCfg.AdviceContinueMin = cfg.SRAdvicePullFastEMA, cfg.SRAdviceContinueMin
-	srCfg.AdviceMaxRiskATRPct, srCfg.StrongTrendADX = cfg.SRAdviceMaxRiskATRPct, cfg.SRStrongTrendADX
-	srCfg.SupportStopMode, srCfg.SupportStopTouches = cfg.SRSupportStopMode, cfg.SRSupportStopTouches
-	srCfg.SupportStopZonePts = cfg.SRSupportStopZonePts
-	srCfg.SweepEnabled = cfg.SRSweepMinWickPts > 0
-	srCfg.SweepMinWickPts, srCfg.SweepCooldownMin, srCfg.SweepWarnMin = cfg.SRSweepMinWickPts, cfg.SRSweepCooldownMin, cfg.SRSweepWarnMin
-	srCfg.FNOTargetPct = cfg.FNOTargetPct
-	svc.srStrategy = strategy.NewNifty50SR(cfg.Qty, paperTarget(srCfg, "NIFTY50_SR", cfg.LiveStrategies))
-	svc.srStrategy.SetExpiry(instruments.NewStrikePicker(nil).NextExpiry(time.Now()))
-
-	svc.syncStrategyFNOTokens(cfg.CallFNOToken, cfg.PutFNOToken)
 	svc.initExitPolicy()
 
 	svc.tfEngine = strategy.NewTFEngine(1000)
 
-	// NIFTY50_SR is paper unless STRAT_LIVE_STRATEGIES names it.
 	registered := 0
-	if cfg.SREnabled {
-		svc.tfEngine.Register(svc.srStrategy)
-		registered++
-		log.Println("[stratengine] 🟢 registered NIFTY50_SR (S/R fade + breakout-retest + trend pullback, greeks strike, paper)")
-		for _, ex := range svc.buildSRExtras(srCfg) {
-			svc.tfEngine.Register(ex.strat)
-			registered++
-			log.Printf("[stratengine] 🟢 registered %s on %s (options %s, %s)", ex.strat.Name(), ex.prof.IndexKey(), ex.prof.FNOExchange, ex.prof)
-		}
-	}
 	if cfg.TGEnabled {
+		// Per-underlying contract resolution for Telegram calls on indices
+		// beyond NIFTY (SENSEX, BANKNIFTY), independent of any strategy.
+		svc.buildTGExtras()
 		for _, s := range svc.buildTGStrategies(cfg) {
 			svc.wireTGStrategy(s)
 			registered++
@@ -351,11 +292,6 @@ func (svc *Service) buildExecution(cfg Config) {
 	svc.orderExecutor.SetPnLTracker(svc.pnlTracker)
 	svc.attachOrderJournal()
 	svc.attachPNLLedger()
-
-	// ── Global option picker (off | shadow | on) ──
-	svc.picker = svc.newPicker()
-	svc.buildExtraPickers()
-
 }
 
 // Run starts all subsystems and blocks until ctx is cancelled.
@@ -438,14 +374,6 @@ func (svc *Service) Run(ctx context.Context) error {
 	go svc.signalLoop(ctx)
 	go svc.reportLoop(ctx)
 
-	// ── Global option picker: chain refresh + streamed universe ──
-	go svc.runPicker(ctx)
-
-	// ── NIFTY50_SR strategy dashboard state (pub:sr) ──
-	if svc.cfg.SREnabled {
-		go svc.srStateLoop(ctx)
-	}
-
 	// ── Open-position context for exitwatch (pub:poscontext, internal) ──
 	go svc.posContextLoop(ctx)
 
@@ -455,7 +383,7 @@ func (svc *Service) Run(ctx context.Context) error {
 	}
 
 	// ── Dashboard position commands (cmd:position): paper SL/target/exit ──
-	if svc.cfg.SREnabled || len(svc.tgAll()) > 0 {
+	if len(svc.tgAll()) > 0 {
 		go svc.positionCommandLoop(ctx)
 	}
 
@@ -469,11 +397,6 @@ func (svc *Service) Run(ctx context.Context) error {
 	// ── Unified exit layer: minute evaluation + config reload ──
 	go svc.exitPolicyLoop(ctx)
 	go svc.exitPolicyReloadLoop(ctx)
-
-	// ── NIFTY50_SR strike selection view (pub:strikesel) ──
-	if svc.cfg.SREnabled || svc.picker != nil {
-		go svc.strikeSelLoop(ctx)
-	}
 
 	// ── Dashboard option chain contract list (no subscription) ──
 	go svc.optChainLoop(ctx)
@@ -492,8 +415,11 @@ func (svc *Service) Run(ctx context.Context) error {
 	svc.clearStalePositions()
 	svc.publishLiveOrders(ctx)
 
-	// ── EOD auto-exit: close all positions at STRAT_EOD_EXIT_TIME (default 15:15 IST) ──
+	// ── EOD flatten: cut all positions at 15:29:30 IST (just before the 15:30 close) ──
 	go svc.eodAutoExitLoop(ctx)
+
+	// ── BTST / next-day calls: arm parked calls at each session open (09:15 IST) ──
+	go svc.nextDayArmLoop(ctx)
 
 	// ── Daily PnL reset at 00:00 IST so the profit cap, win/loss tallies,
 	// and trade counters do not leak yesterday's values into today.
@@ -523,11 +449,7 @@ func (svc *Service) Run(ctx context.Context) error {
 // tickRouterLoop reads raw ticks and fans them out to:
 // 1. tfTickCh — for strategy index SL checks (RunTicks)
 // 2. orderExecutor.UpdateLTP — for FNO price tracking
-// 3. strikePicker resolution — resolve ATM on first NIFTY tick of the day
 func (svc *Service) tickRouterLoop(ctx context.Context, tfTickCh chan<- model.Tick) {
-	// niftyToken is the NIFTY50 index token used to detect spot price
-	niftyToken := "99926000" // NIFTY 50 index token
-
 	for {
 		select {
 		case <-ctx.Done():
@@ -538,121 +460,8 @@ func (svc *Service) tickRouterLoop(ctx context.Context, tfTickCh chan<- model.Ti
 			}
 			// Update FNO LTP tracker
 			svc.orderExecutor.UpdateLTP(tick)
-			if svc.picker != nil {
-				svc.picker.OnTick(tick)
-			}
-			for _, ex := range svc.srExtras {
-				if ex.optPicker != nil {
-					ex.optPicker.OnTick(tick)
-				}
-			}
 			svc.updateLiveOrdersFromTick(ctx, tick)
 			svc.exitPolicyTick(tick)
-			if tick.Token == niftyToken && svc.cfg.SREnabled {
-				svc.refreshStrikeLadder(ctx, tick.Price)
-			}
-			if svc.cfg.SREnabled {
-				svc.extraIndexTick(ctx, tick)
-			}
-
-			// Dynamic strike resolution: retry on every NIFTY tick until successful.
-			// Uses atomic flags to prevent concurrent goroutines and track success.
-			now := time.Now()
-			if tick.Token == niftyToken && tick.Price > 0 &&
-				svc.cfg.DynamicStrikes &&
-				atomic.LoadInt32(&svc.strikeResolved) == 0 &&
-				atomic.LoadInt32(&svc.strikeResolving) == 0 &&
-				now.UnixNano() > atomic.LoadInt64(&svc.strikeRetryAfterNS) {
-
-				// Mark as resolving to prevent concurrent goroutines
-				atomic.StoreInt32(&svc.strikeResolving, 1)
-
-				go func(spotPrice int64) {
-					defer atomic.StoreInt32(&svc.strikeResolving, 0) // allow retry on failure
-
-					// Try to get SmartConnect session from OrderExecutor first.
-					// If unavailable (e.g. LiveOrders=false / dry-run), create a
-					// standalone session using the Angel credentials from config.
-					sc := svc.orderExecutor.GetSmartConnect()
-					if sc == nil {
-						if svc.cfg.AngelAPIKey == "" || svc.cfg.AngelClientID == "" {
-							log.Println("[stratengine] ⚠️  cannot resolve strikes: no Angel credentials configured")
-							return
-						}
-						log.Println("[stratengine] 🔑 creating standalone SmartConnect session for strike resolution...")
-						standaloneSC := smartconnect.NewSmartConnect(smartconnect.Config{
-							APIKey: svc.cfg.AngelAPIKey,
-						})
-						totpCode, err := totp.GenerateCode(svc.cfg.AngelTOTP, time.Now())
-						if err != nil {
-							log.Printf("[stratengine] ⚠️  TOTP generation failed for strike picker: %v (will retry)", err)
-							return
-						}
-						if _, err := standaloneSC.GenerateSession(svc.cfg.AngelClientID, svc.cfg.AngelPassword, totpCode); err != nil {
-							log.Printf("[stratengine] ⚠️  standalone SmartConnect login failed: %v (will retry)", err)
-							return
-						}
-						sc = standaloneSC
-						log.Println("[stratengine] ✅ standalone SmartConnect session established for strike resolution")
-					}
-					picker := instruments.NewStrikePicker(sc)
-					svc.attachGreekRefresh(picker)
-					if !picker.ResolveATM(spotPrice) {
-						atomic.StoreInt64(&svc.strikeRetryAfterNS, time.Now().Add(60*time.Second).UnixNano())
-						log.Println("[stratengine] ⚠️  strike resolution failed (will retry in 60s)")
-						return
-					}
-
-					svc.strikePicker.Store(picker)
-					svc.orderExecutor.SetStrikePicker(picker)
-					if svc.srStrategy != nil {
-						svc.srStrategy.SetExpiry(picker.NextExpiry(time.Now()))
-					}
-
-					ce := picker.GetCallToken()
-					pe := picker.GetPutToken()
-					svc.syncStrategyFNOTokens(ce.Token, pe.Token)
-					log.Printf("[stratengine] 🎯 ATM resolved: CE=%s (token=%s) PE=%s (token=%s)",
-						ce.Symbol, ce.Token, pe.Symbol, pe.Token)
-
-					// Notify about dynamic strike selection
-					svc.notifier.Send(ctx, notification.Alert{
-						Level:   notification.AlertInfo,
-						Title:   "Dynamic Strike Selected",
-						Message: fmt.Sprintf("ATM resolved: CE=%s PE=%s", ce.Symbol, pe.Symbol),
-					})
-
-					// Publish resolved FNO tokens to mdengine for WS subscription
-					// (SnapQuote when the picker runs, so the ATM pair has
-					// bid/ask like every other picker-tracked contract).
-					svc.publishFNOSubscription(ctx, ce.Token, pe.Token)
-
-					// Publish strike info for frontend FNO Instruments tab
-					// Use lot size from StrikeInfo (fetched from Angel One), fallback to env/default
-					lotSize := ce.LotSize
-					if lotSize <= 0 {
-						lotSize = int64(getEnvInt("NIFTY_LOT_SIZE", 65))
-					}
-					strikePayload, _ := json.Marshal(map[string]interface{}{
-						"resolved":    true,
-						"spot_price":  spotPrice,
-						"atm_strike":  ce.Strike,
-						"call":        map[string]string{"token": ce.Token, "symbol": ce.Symbol},
-						"put":         map[string]string{"token": pe.Token, "symbol": pe.Symbol},
-						"resolved_at": time.Now().UTC().Format(time.RFC3339),
-						"lot_size":    lotSize,
-						"qty":         svc.cfg.Qty,
-						"call_ltp":    svc.orderExecutor.GetLTP(ce.Token),
-						"put_ltp":     svc.orderExecutor.GetLTP(pe.Token),
-					})
-					svc.redisWriter.Client().Set(ctx, model.StrikeKey, strikePayload, 24*time.Hour)
-					svc.redisWriter.Client().Publish(ctx, model.StrikeChannel, string(strikePayload))
-					log.Println("[stratengine] 📡 published strike info to Redis")
-
-					// ✅ Only mark as resolved AFTER everything succeeded
-					atomic.StoreInt32(&svc.strikeResolved, 1)
-				}(tick.Price)
-			}
 
 			// Forward to strategy engine for index SL checks
 			select {
@@ -662,41 +471,6 @@ func (svc *Service) tickRouterLoop(ctx context.Context, tfTickCh chan<- model.Ti
 			}
 		}
 	}
-}
-
-func (svc *Service) publishStrikeInfo(ctx context.Context, spotPrice int64) {
-	sp := svc.strikePicker.Load()
-	if sp == nil || !sp.Resolved() {
-		return
-	}
-
-	ce := sp.GetCallToken()
-	pe := sp.GetPutToken()
-	atmStrike := ce.Strike
-	if atmStrike == 0 {
-		atmStrike = pe.Strike
-	}
-
-	// Use lot size from StrikeInfo (fetched from Angel One), fallback to env/default
-	lotSize := ce.LotSize
-	if lotSize <= 0 {
-		lotSize = int64(getEnvInt("NIFTY_LOT_SIZE", 65))
-	}
-
-	strikePayload, _ := json.Marshal(map[string]interface{}{
-		"resolved":    true,
-		"spot_price":  spotPrice,
-		"atm_strike":  atmStrike,
-		"call":        map[string]string{"token": ce.Token, "symbol": ce.Symbol},
-		"put":         map[string]string{"token": pe.Token, "symbol": pe.Symbol},
-		"resolved_at": time.Now().UTC().Format(time.RFC3339),
-		"lot_size":    lotSize,
-		"qty":         svc.cfg.Qty,
-		"call_ltp":    svc.orderExecutor.GetLTP(ce.Token),
-		"put_ltp":     svc.orderExecutor.GetLTP(pe.Token),
-	})
-	svc.redisWriter.Client().Set(ctx, model.StrikeKey, strikePayload, 24*time.Hour)
-	svc.redisWriter.Client().Publish(ctx, model.StrikeChannel, string(strikePayload))
 }
 
 // publishSessionHealth publishes session health to Redis every 30 seconds

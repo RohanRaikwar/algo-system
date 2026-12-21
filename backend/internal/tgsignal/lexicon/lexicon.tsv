@@ -239,3 +239,11 @@ PROMO	seat book	tag
 PROMO	screenshot	tag
 PROMO	miss	tag
 PROMO	zero to hero	tag
+
+# NEXT_DAY: BTST / "for tomorrow" / next-session call. Tag only (never
+# strict): a modifier read on the new-call path, not a follow-up action.
+NEXT_DAY	btst	tag
+NEXT_DAY	tomorrow	tag
+NEXT_DAY	kal	tag
+NEXT_DAY	next day	tag
+NEXT_DAY	next session	tag

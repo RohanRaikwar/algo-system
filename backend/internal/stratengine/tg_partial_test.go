@@ -67,14 +67,6 @@ func TestTGEntryCapDefault(t *testing.T) {
 	}
 }
 
-// Only the Telegram strategies trade by default: SR is off.
-func TestSRDisabledByDefault(t *testing.T) {
-	t.Setenv("STRAT_SR_ENABLED", "")
-	if LoadConfig().SREnabled {
-		t.Fatal("SR enabled by default")
-	}
-}
-
 // The entry cap is per option underlying: NIFTY 5 premium points, SENSEX
 // and BANKNIFTY 10; every channel waits for the caller's confirmation.
 func TestTGEntryCapPointsDefault(t *testing.T) {

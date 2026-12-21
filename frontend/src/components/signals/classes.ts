@@ -1,5 +1,5 @@
 import { cn } from '@/lib/utils';
-import { TONE_CLASS } from '../sr/srClasses';
+import { TONE_CLASS } from '@/utils/tone';
 import { badgeVariants, type BadgeTone } from '@/components/ui/badge';
 
 /** Utility class strings shared by the Signals tabs (desktop and phone). */

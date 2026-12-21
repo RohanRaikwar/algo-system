@@ -2,7 +2,6 @@ package stratengine
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log"
 	"sync/atomic"
@@ -61,9 +60,6 @@ func optionTypeFor(side strategy.PositionSide) string {
 }
 
 func (svc *Service) entryCancellerFor(name string) entryCanceller {
-	if sr := svc.srByName(name); sr != nil {
-		return sr
-	}
 	if tg := svc.tgByName(name); tg != nil {
 		return tg
 	}
@@ -71,54 +67,15 @@ func (svc *Service) entryCancellerFor(name string) entryCanceller {
 }
 
 func (svc *Service) positionTokenSetterFor(name string) positionTokenSetter {
-	if sr := svc.srByName(name); sr != nil {
-		return sr
-	}
 	return nil
 }
 
-// resolveEntryStrike turns sig.Strike into the exact contract to buy.
-// It refuses a contract with no premium yet (and subscribes it, so a
-// later signal can use it).
-// NIFTY50_SR entries pick their strike from the chain by greeks first
-// (see sr_strike.go); with no chain they take the ATM strike on the
-// nearest expiry at least SRMinDTE days out.
+// resolveEntryStrike turns sig.Strike into the exact contract to buy for
+// an entry that names a strike but no contract. It refuses a contract with
+// no premium yet (and subscribes it, so a later signal can use it).
+// Telegram calls carry their own contract and never reach here.
 func (svc *Service) resolveEntryStrike(ctx context.Context, sig *strategy.Signal, now time.Time) error {
-	if ex := svc.srExtraFor(sig.StrategyName); ex != nil {
-		return svc.resolveExtraEntry(ctx, ex, sig, now)
-	}
-	// STRAT_PICKER_MODE=on: the picker's contract (quoted, streamed) or a
-	// refusal. Off/shadow fall through to the selection below unchanged.
-	if decided, err := svc.pickEntry(sig, now); decided {
-		if err == nil {
-			sig.Pick = "new"
-		}
-		return err
-	}
-	sr := svc.isSRSignal(sig)
-	var expiry time.Time // zero = nearest expiry
-	noGreeks := false
-	if sr {
-		c, err := svc.pickSRStrike(sig, now)
-		switch {
-		case err == nil:
-			expiry = c.Expiry
-		case errors.Is(err, errNoGreeks):
-			// No chain: buy the strategy's ATM strike rather than refuse.
-			noGreeks = true
-			log.Printf("[stratengine] ⚠️  %s: %v — entry takes ATM strike %d%s, %d+ days out, without greek checks",
-				sig.StrategyName, err, sig.Strike, optionTypeFor(sig.Side), svc.cfg.SRMinDTE)
-		default:
-			return err
-		}
-	}
-	var info instruments.StrikeInfo
-	var err error
-	if noGreeks {
-		info, err = svc.resolveATMEntryContract(now, sig.Strike, optionTypeFor(sig.Side))
-	} else {
-		info, err = svc.resolveEntryContract(now, expiry, sig.Strike, optionTypeFor(sig.Side))
-	}
+	info, err := svc.resolveEntryContract(now, time.Time{}, sig.Strike, optionTypeFor(sig.Side))
 	if err != nil {
 		return fmt.Errorf("strike %d%s not resolvable: %w", sig.Strike, optionTypeFor(sig.Side), err)
 	}
@@ -126,31 +83,14 @@ func (svc *Service) resolveEntryStrike(ctx context.Context, sig *strategy.Signal
 		svc.subscribeTokens(ctx, info.Token)
 		return fmt.Errorf("no premium yet for %s (%s)", info.Symbol, info.Token)
 	}
-	if svc.cfg.RangeDeltaGuard && !noGreeks {
+	if svc.cfg.RangeDeltaGuard {
 		if err := svc.entryQualityCheck(sig, info, now); err != nil {
 			return err
 		}
 	}
 	sig.Strike = info.Strike
 	sig.FNOToken, sig.FNOSymbol = info.Token, info.Symbol
-	// Shadow mode: record what this old path chose against the picker's
-	// decision (recorded earlier in pickEntry), for the go/no-go review.
-	// No-op when there's no picker decision to attach it to (mode "off").
-	svc.recordOldChoice(sig.StrategyName, sig.FNOSymbol)
-	sig.Pick, sig.PickAlt = "old", svc.altPick(sig.StrategyName, sig.FNOSymbol, now)
 	return nil
-}
-
-// altPick returns the new picker's contract for strategyName when it picked
-// one different from symbol (shadow mode disagreement), else "". Only a
-// decision made for this entry counts (pickEntry stamps it with now); an
-// older one belongs to an earlier signal.
-func (svc *Service) altPick(strategyName, symbol string, now time.Time) string {
-	d := svc.lastPickerDecision(strategyName)
-	if d.TS != now.UTC().Format(time.RFC3339) || d.Result != "picked" || d.Symbol == "" || d.Symbol == symbol {
-		return ""
-	}
-	return d.Symbol
 }
 
 func (svc *Service) cancelStrategyEntry(ctx context.Context, sig strategy.Signal, reason string, now time.Time) {
@@ -248,9 +188,6 @@ type legResolver interface {
 func (svc *Service) resolverForLegs() legResolver {
 	if svc.legResolver != nil {
 		return svc.legResolver
-	}
-	if sp := svc.strikePicker.Load(); sp != nil {
-		return sp
 	}
 	svc.legPickerOnce.Do(func() {
 		// Offline instrument master first; SearchScrip only with a session.

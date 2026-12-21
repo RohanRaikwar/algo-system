@@ -15,7 +15,7 @@ fi
 
 trap 'kill $(jobs -p) 2>/dev/null; exit 0' SIGINT SIGTERM
 
-echo "LOCAL (.env only): STAGING_MODE=${STAGING_MODE:-} STRAT_LIVE_ORDERS=${STRAT_LIVE_ORDERS:-}"
+echo "LOCAL (.env only): STRAT_LIVE_ORDERS=${STRAT_LIVE_ORDERS:-}"
 
 ./tmp/mdengine    2>&1 | sed 's/^/[mdengine]    /' &
 ./tmp/indengine   2>&1 | sed 's/^/[indengine]   /' &

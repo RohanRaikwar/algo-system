@@ -35,6 +35,7 @@ type LLMResult struct {
 	// AboutCall: with a trade context, the message is about that call.
 	AboutCall  bool   `json:"about_call"`
 	Confidence string `json:"confidence"` // high | medium | low
+	Timing     string `json:"timing"`     // today | tomorrow (BTST / next-day entry)
 	Reason     string `json:"reason"`
 	// Usage is the request's token count (set by the reader, not the model).
 	Usage Usage `json:"-"`
@@ -95,6 +96,7 @@ func (r LLMResult) Call() model.TGSignal {
 		TriggerPaise: toPaise(cleanPrice(r.Trigger)),
 		SLPaise:      toPaise(cleanPrice(r.SL)),
 		SLDefault:    r.slDefault,
+		ForNextDay:   r.Timing == "tomorrow",
 	}
 	for _, t := range r.Targets {
 		if p := toPaise(cleanPrice(t)); p > 0 {
@@ -146,7 +148,7 @@ const (
 	promptHead = `Extract trade instructions from an Indian options Telegram group (Hinglish) as JSON.
 First write "english": the message in plain English, at most 15 words. Then decide every other field from that English meaning.`
 
-	promptNewCall = `kind new_call: a NEW option buy, even if it also says "Wait for entry", "Candle closing ka wait karna" or has a disclaimer. "BUY NIFTY PE 22750" = strike 22750, PE (CALL=CE, PUT=PE). "Near Above 191"/"above 191"/"@191" -> trigger "191". "Stop Loss ₹182"/"SL 182" -> sl "182"; "SL 15 point" -> sl = trigger-15. targets: all target prices in order, skip 1st/2nd words. Prices are premiums, never the strike. "ENTRY PRICE ➖ 50" -> trigger "50" (a call even without the word BUY). "Range 175-80"/"Range 175-180" (buy between 175 and 180) -> trigger "175", the low end. "Watch Above 390" -> a call, trigger "390". "Stoploss : PAID"/"SL paid"/"SL VIP" (stop kept for paid or VIP members) -> sl "" and does not lower confidence; "TGT VIP"/"Target paid" -> targets [] and does not lower confidence; numbered "Target 1 60, Target 2 80" -> targets ["60","80"]. Two different contracts, levels for tomorrow, or a missing entry -> confidence "low".`
+	promptNewCall = `kind new_call: a NEW option buy, even if it also says "Wait for entry", "Candle closing ka wait karna" or has a disclaimer. "BUY NIFTY PE 22750" = strike 22750, PE (CALL=CE, PUT=PE). "Near Above 191"/"above 191"/"@191" -> trigger "191". "Stop Loss ₹182"/"SL 182" -> sl "182"; "SL 15 point" -> sl = trigger-15. targets: all target prices in order, skip 1st/2nd words. Prices are premiums, never the strike. "ENTRY PRICE ➖ 50" -> trigger "50" (a call even without the word BUY). "Range 175-80"/"Range 175-180" (buy between 175 and 180) -> trigger "175", the low end. "Watch Above 390" -> a call, trigger "390". "Stoploss : PAID"/"SL paid"/"SL VIP" (stop kept for paid or VIP members) -> sl "" and does not lower confidence; "TGT VIP"/"Target paid" -> targets [] and does not lower confidence; numbered "Target 1 60, Target 2 80" -> targets ["60","80"]. Two different contracts, levels for tomorrow, or a missing entry -> confidence "low". timing: "tomorrow" when the call is BTST / "for tomorrow" / a next-day entry (not to be bought today), else "today".`
 
 	// promptNewCallShort stands in for promptNewCall where a new call is
 	// unlikely (a message in a call's thread).
@@ -241,7 +243,7 @@ func systemPromptFor(text, contextText string) string {
 var llmSchema = map[string]any{
 	"type":                 "object",
 	"additionalProperties": false,
-	"required":             []string{"english", "kind", "underlying", "strike", "option_type", "trigger", "sl", "targets", "action", "new_sl", "about_call", "confidence", "reason"},
+	"required":             []string{"english", "kind", "underlying", "strike", "option_type", "trigger", "sl", "targets", "action", "new_sl", "about_call", "confidence", "timing", "reason"},
 	"properties": map[string]any{
 		"english":     map[string]any{"type": "string"},
 		"kind":        map[string]any{"type": "string", "enum": []string{"new_call", "follow_up", "noise"}},
@@ -255,6 +257,7 @@ var llmSchema = map[string]any{
 		"new_sl":      map[string]any{"type": "string"},
 		"about_call":  map[string]any{"type": "boolean"},
 		"confidence":  map[string]any{"type": "string", "enum": []string{"high", "medium", "low"}},
+		"timing":      map[string]any{"type": "string", "enum": []string{"today", "tomorrow"}},
 		"reason":      map[string]any{"type": "string"},
 	},
 }
@@ -515,6 +518,9 @@ func (r *LLMResult) normalize() {
 		r.Action = ""
 	}
 	r.Confidence = norm(r.Confidence)
+	if r.Timing = norm(r.Timing); r.Timing != "tomorrow" {
+		r.Timing = "today" // unknown/blank defaults to today
+	}
 	r.OptionType = strings.ToUpper(strings.TrimSpace(r.OptionType))
 	if o, ok := optionTypeSynonyms[r.OptionType]; ok {
 		r.OptionType = o

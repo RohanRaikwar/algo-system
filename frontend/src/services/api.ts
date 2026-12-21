@@ -75,18 +75,6 @@ export async function fetchSignals(limit = 50, strategy?: string): Promise<impor
     return Array.isArray(data) ? data : [];
 }
 
-export async function fetchStrikeInfo(): Promise<import('../store/useStrikeStore').StrikeInfo | null> {
-    const res = await fetch(`${BASE}/api/strike`);
-    if (!res.ok) return null;
-    return res.json();
-}
-
-export async function fetchStrikeSel(): Promise<import('../types/strikesel').StrikeSelView | null> {
-    const res = await fetch(`${BASE}/api/strikesel`);
-    if (!res.ok) return null;
-    return res.json();
-}
-
 export interface PnLSummary {
     realized_pnl: number;
     total_trades: number;
@@ -458,6 +446,8 @@ export interface TelegramChannel {
     no_trail?: boolean;
     /** Keep following, take no new calls. */
     paused?: boolean;
+    /** Trade next-day / BTST / "for tomorrow" calls; absent = off (refused). */
+    btst?: boolean;
 }
 
 /** A channel or group the Telegram account has joined. */

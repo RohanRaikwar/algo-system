@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"trading-systemv1/internal/model"
-	"trading-systemv1/internal/strategy"
 )
 
 // Open-position context for exitwatch: entry, target, stop and held option
@@ -34,17 +33,11 @@ func (svc *Service) posContextLoop(ctx context.Context) {
 	}
 }
 
-// collectPosContexts gathers contexts from every strategy that reports them.
+// collectPosContexts gathers contexts from every strategy that reports
+// them. Only SR reported position context (for exitwatch); with SR gone
+// there is none.
 func (svc *Service) collectPosContexts() []model.PositionContext {
-	var srcs []strategy.PositionContexter
-	for _, sr := range svc.srAll() {
-		srcs = append(srcs, sr)
-	}
-	out := []model.PositionContext{}
-	for _, s := range srcs {
-		out = append(out, s.PositionContexts()...)
-	}
-	return out
+	return []model.PositionContext{}
 }
 
 // publishPosContext publishes when the set differs from last and returns the

@@ -43,14 +43,10 @@ func DefaultThetaConfig() ThetaConfig {
 	return ThetaConfig{MaxFlatMin: 75, DecayPctOfGain: 25, FlatProgressPct: 30, FallbackFlatPremPct: 10, ConfirmMin: 2}
 }
 
-// DefaultConfig: SR acts (paper only), on NIFTY, SENSEX and BANKNIFTY (the theta
-// rules are percentages and minutes, so they need no rescaling).
+// DefaultConfig: no strategy acts by default. Entries come from the policy
+// file (STRAT_EXITPOLICY_FILE).
 func DefaultConfig() Config {
-	return Config{Strategies: map[string]StrategyConfig{
-		"NIFTY50_SR":   {Mode: ModeAct, Theta: DefaultThetaConfig()},
-		"SENSEX_SR":    {Mode: ModeAct, Theta: DefaultThetaConfig()},
-		"BANKNIFTY_SR": {Mode: ModeAct, Theta: DefaultThetaConfig()},
-	}}
+	return Config{Strategies: map[string]StrategyConfig{}}
 }
 
 // LoadConfig reads path over the defaults. A strategy in the file keeps

@@ -44,10 +44,6 @@ type TelegramSignalConfig struct {
 	// and real: no partial exit, no ride to later targets (they still
 	// drive the stop ladder). Overrides T1ExitLots.
 	ExitAllAtT1 bool
-	// TargetEarlyPaise sells this much below a target, so a price that
-	// only touches the target still fills (paper and real; the sale is a
-	// LIMIT there, never below our entry). 0 = at the target.
-	TargetEarlyPaise int64
 	// MaxChasePct refuses an entry whose premium is already more than this
 	// % above the call's trigger. Unused when EntryCapPaise is set.
 	MaxChasePct int64
@@ -230,6 +226,7 @@ const (
 	TGSLRaised    = "SL_RAISED"    // edit of the held call raised its stop
 	TGEditIgnored = "EDIT_IGNORED" // edit of the held call that would add risk
 	TGLevelsSet   = "LEVELS_SET"   // stop/target set by hand (dashboard)
+	TGParked      = "PARKED"       // BTST/next-day call held for the next session open
 )
 
 // TGWaitPriceEvent: the caller's "Wait for price" on a call not bought:
@@ -923,8 +920,8 @@ func (s *TelegramSignal) OnTick(tick model.Tick) *Signal {
 			return nil
 		case s.partialDue(p, high):
 			return s.partialExit(p, high)
-		case p.Target > 0 && high >= s.sellAt(p, p.Target):
-			at, kind = s.sellAt(p, p.Target), ExitAtTarget
+		case p.Target > 0 && high >= p.Target:
+			at, kind = p.Target, ExitAtTarget
 			reason = fmt.Sprintf("TG TARGET premium=%d target=%d sell=%d entry=%d", high, p.Target, at, p.Entry)
 		default:
 			return nil
@@ -1397,7 +1394,7 @@ func (s *TelegramSignal) rebaseLevels(a *TGArm, price int64) {
 // still to be sold there. Needs a later target for the rest.
 func (s *TelegramSignal) partialDue(p *TGPosition, price int64) bool {
 	n := s.cfg.T1ExitLots
-	return s.cfg.CallTargets && !s.exitAllAtT1(p) && !p.T1Done && n > 0 && p.LotsLeft > n && len(p.Targets) > 1 && price >= s.sellAt(p, p.Targets[0])
+	return s.cfg.CallTargets && !s.exitAllAtT1(p) && !p.T1Done && n > 0 && p.LotsLeft > n && len(p.Targets) > 1 && price >= p.Targets[0]
 }
 
 // partialExit sells T1ExitLots at the first target and keeps the rest
@@ -1414,7 +1411,7 @@ func (s *TelegramSignal) partialExit(p *TGPosition, price int64) *Signal {
 	s.event(p.Arm.Call.Key(), TGPartialExit, reason)
 	sig := s.exitSignal(p, reason)
 	sig.ExitLots = n
-	sig.ExitAtPaise, sig.ExitKind = s.sellAt(p, p.Targets[0]), ExitAtTarget
+	sig.ExitAtPaise, sig.ExitKind = p.Targets[0], ExitAtTarget
 	return sig
 }
 
@@ -1427,27 +1424,15 @@ func (s *TelegramSignal) orderTarget(p *TGPosition) int64 {
 		return 0
 	}
 	if s.cfg.CallTargets && !s.exitAllAtT1(p) && len(p.Targets) > 1 {
-		return s.sellAt(p, p.Targets[len(p.Targets)-1])
+		return p.Targets[len(p.Targets)-1]
 	}
-	return s.sellAt(p, p.Target)
+	return p.Target
 }
 
 // exitAllAtT1: p sells whole at its first target (ExitAllAtT1, or a
 // one-lot trade, which cannot be split).
 func (s *TelegramSignal) exitAllAtT1(p *TGPosition) bool {
 	return s.cfg.ExitAllAtT1 || p.Lots == 1
-}
-
-// sellAt is the price p sells at for target: TargetEarlyPaise below it,
-// never at or below our entry (then the target itself). 0 stays 0.
-func (s *TelegramSignal) sellAt(p *TGPosition, target int64) int64 {
-	if target <= 0 || s.cfg.TargetEarlyPaise <= 0 {
-		return target
-	}
-	if at := target - s.cfg.TargetEarlyPaise; at > p.Entry {
-		return at
-	}
-	return target
 }
 
 // dropTargetsAtOrBelowEntry removes the targets at or below the trade's

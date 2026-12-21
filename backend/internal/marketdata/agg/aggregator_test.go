@@ -8,6 +8,11 @@ import (
 	"trading-systemv1/internal/model"
 )
 
+// marketOpenBase is a fixed in-market instant (2026-09-23 is a Wednesday;
+// 04:00 UTC = 09:30 IST, inside 09:15–15:30), so candles form under the
+// aggregator's always-on market-close gate. Tests bucket relative to it.
+var marketOpenBase = time.Date(2026, 9, 23, 4, 0, 0, 0, time.UTC)
+
 func TestAggregator_BasicCandle(t *testing.T) {
 	agg := New()
 	tickCh := make(chan model.Tick, 100)
@@ -20,7 +25,7 @@ func TestAggregator_BasicCandle(t *testing.T) {
 		close(done)
 	}()
 
-	now := time.Now().UTC().Truncate(time.Second)
+	now := marketOpenBase
 
 	// Send 3 ticks in the same second
 	tickCh <- model.Tick{Token: "3045", Exchange: "NSE", Price: 50000, Qty: 10, TickTS: now}
@@ -84,7 +89,7 @@ func TestAggregator_MultipleTokens(t *testing.T) {
 		close(done)
 	}()
 
-	now := time.Now().UTC().Truncate(time.Second)
+	now := marketOpenBase
 
 	// Two different tokens in the same second
 	tickCh <- model.Tick{Token: "3045", Exchange: "NSE", Price: 50000, Qty: 10, TickTS: now}
@@ -132,7 +137,7 @@ func TestAggregator_LateTick(t *testing.T) {
 		close(done)
 	}()
 
-	now := time.Now().UTC().Truncate(time.Second)
+	now := marketOpenBase
 
 	// Current second tick
 	tickCh <- model.Tick{Token: "3045", Exchange: "NSE", Price: 50000, Qty: 10, TickTS: now}
@@ -171,7 +176,7 @@ func TestAggregator_ReorderBuffer(t *testing.T) {
 		close(done)
 	}()
 
-	base := time.Now().UTC().Truncate(time.Second)
+	base := marketOpenBase
 
 	// Send ticks out of order — all within the same second bucket
 	// Tick 3 arrives first (at T+500ms), then tick 1 (at T+100ms), then tick 2 (at T+300ms)
@@ -251,7 +256,7 @@ func TestAggregator_WatermarkLateDrop(t *testing.T) {
 		close(done)
 	}()
 
-	base := time.Now().UTC().Truncate(time.Second)
+	base := marketOpenBase
 
 	// Advance the watermark to base+5 (watermark = base+4 with 1s buffer)
 	tickCh <- model.Tick{Token: "3045", Exchange: "NSE", Price: 50000, Qty: 10, TickTS: base.Add(5 * time.Second)}
@@ -290,7 +295,7 @@ func TestAggregator_EventTS(t *testing.T) {
 		close(done)
 	}()
 
-	arrivalTime := time.Now().UTC().Truncate(time.Second)
+	arrivalTime := marketOpenBase
 	eventTime := arrivalTime.Add(-2 * time.Second) // exchange says this happened 2s ago
 
 	tickCh <- model.Tick{
@@ -336,12 +341,11 @@ done3:
 	}
 }
 
-// TestAggregator_MarketCloseGate verifies that when MarketCloseGate is enabled,
-// ticks arriving at/after 15:30 IST merge into the last candle instead of
-// starting a new bucket. This prevents the spurious 15:30 candle.
+// TestAggregator_MarketCloseGate verifies that ticks arriving at/after 15:30 IST
+// merge into the last candle instead of starting a new bucket. This prevents the
+// spurious 15:30 candle.
 func TestAggregator_MarketCloseGate(t *testing.T) {
 	agg := New()
-	agg.MarketCloseGate = true
 	agg.ReorderBuffer = 2 * time.Second
 
 	tickCh := make(chan model.Tick, 100)
@@ -421,7 +425,7 @@ func TestAggregator_OnCandle(t *testing.T) {
 	agg.OnDroppedTick = func() { dropped++ }
 
 	candleCh := make(chan model.Candle, 1)
-	base := time.Now().UTC().Truncate(time.Second)
+	base := marketOpenBase
 	agg.processTick(model.Tick{Token: "A", Exchange: "NSE", Price: 1, Qty: 1, TickTS: base}, candleCh)
 	agg.processTick(model.Tick{Token: "B", Exchange: "NSE", Price: 1, Qty: 1, TickTS: base}, candleCh)
 	agg.flushAll(candleCh)
