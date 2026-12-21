@@ -1,7 +1,11 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, type ReactNode } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { useAppStore } from './store/useAppStore';
+import { useAuthStore } from './store/useAuthStore';
+import { renewSession } from './services/api';
+import { LoginScreen } from './components/auth/LoginScreen';
+import { FingerprintEnroll } from './components/auth/FingerprintEnroll';
 import { useWebSocket } from './hooks/useWebSocket';
 import { useSignalStore } from './store/useSignalStore';
 import { fetchSignals } from './services/api';
@@ -39,6 +43,26 @@ function AppShell() {
 
     // Connect WebSocket
     useWebSocket();
+
+    // Sliding session: renew while the tab is active so an in-use session never
+    // expires mid-use (server slides on every request; this covers an idle tab
+    // within the 30-min window). On a failed renew, drop back to the login.
+    const logout = useAuthStore(s => s.logout);
+    useEffect(() => {
+        let alive = true;
+        const ping = async () => {
+            if (document.visibilityState !== 'visible') return;
+            const ok = await renewSession();
+            if (alive && !ok) logout();
+        };
+        const id = window.setInterval(ping, 5 * 60 * 1000);
+        document.addEventListener('visibilitychange', ping);
+        return () => {
+            alive = false;
+            window.clearInterval(id);
+            document.removeEventListener('visibilitychange', ping);
+        };
+    }, [logout]);
 
     // One market-status poller for every status display.
     useEffect(() => startMarketStatusPoll(), []);
@@ -131,14 +155,52 @@ function AppShell() {
             <MobileNav />
             <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
             <AlertSetupDialog />
+            <FingerprintEnroll />
         </div>
     );
 }
 
+/** Blocks app routes until a session exists. While the startup check runs it
+ *  shows a splash; when locked it redirects to /login, remembering the target. */
+function RequireAuth({ children }: { children: ReactNode }) {
+    const status = useAuthStore(s => s.status);
+    const loc = useLocation();
+    if (status === 'checking') {
+        return (
+            <div className="flex h-screen items-center justify-center font-sans text-sg-muted">
+                Loading…
+            </div>
+        );
+    }
+    if (status === 'locked') {
+        return <Navigate to="/login" replace state={{ from: loc.pathname + loc.search }} />;
+    }
+    return <>{children}</>;
+}
+
 export default function App() {
+    const init = useAuthStore(s => s.init);
+    const status = useAuthStore(s => s.status);
+    useEffect(() => {
+        init();
+    }, [init]);
+
     return (
         <QueryClientProvider client={queryClient}>
-            <AppShell />
+            <Routes>
+                <Route
+                    path="/login"
+                    element={status === 'authed' ? <Navigate to="/" replace /> : <LoginScreen />}
+                />
+                <Route
+                    path="/*"
+                    element={
+                        <RequireAuth>
+                            <AppShell />
+                        </RequireAuth>
+                    }
+                />
+            </Routes>
         </QueryClientProvider>
     );
 }

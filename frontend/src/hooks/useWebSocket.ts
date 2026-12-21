@@ -21,6 +21,7 @@ import type { LiveOrdersPayload, SignalPayload } from '../types/signal';
 import { useOptionLTPStore } from '../store/useOptionLTPStore';
 import { useRefusedStore, parseRefusedView } from '../store/useRefusedStore';
 import { listPaneSubs } from '../services/paneSubscriptions';
+import { getToken } from '../services/authFetch';
 
 /**
  * Convert an IndicatorEntry to an IndicatorSpec for SUBSCRIBE.
@@ -458,9 +459,13 @@ export function useWebSocket() {
                 url = `${proto}//${location.host}/ws`;
             }
             const currentLastTS = useWSStore.getState().lastMsgTS;
-            if (currentLastTS) {
-                url += `?last_ts=${encodeURIComponent(currentLastTS)}`;
-            }
+            const params = new URLSearchParams();
+            if (currentLastTS) params.set('last_ts', currentLastTS);
+            // Session token for the auth gate (browsers can't set WS headers).
+            const sid = getToken();
+            if (sid) params.set('sid', sid);
+            const qs = params.toString();
+            if (qs) url += `?${qs}`;
 
             const ws = new WebSocket(url);
             localWsRef.current = ws;

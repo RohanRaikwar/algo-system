@@ -40,6 +40,9 @@ type Service struct {
 	chatsChanged chan struct{}
 	// api is the logged-in Telegram client (photo downloads); nil before.
 	api atomic.Pointer[tg.Client]
+	// backup mirrors the followed-channel list to durable cross-VM storage
+	// (MEGA) and restores it on a fresh Redis; nil without MEGA credentials.
+	backup channelStore
 }
 
 // New builds the service. The session file must exist (tglogin).
@@ -57,6 +60,10 @@ func New(cfg Config) (*Service, error) {
 		return nil, fmt.Errorf("journal %s: %w", cfg.JournalPath, err)
 	}
 	svc := &Service{cfg: cfg, rdb: redis.NewClient(&redis.Options{Addr: cfg.RedisAddr, Password: cfg.RedisPassword}), journal: journal}
+	svc.backup = newMegaChannelStore(cfg.MegaEmail, cfg.MegaPassword, cfg.MegaRootDir)
+	if svc.backup != nil {
+		log.Printf("[tgsignal] ☁️ channel list backed up to MEGA (mega:/%s/state/%s)", cfg.MegaRootDir, channelBackupName)
+	}
 
 	var reader CallReader
 	if cfg.LLM {

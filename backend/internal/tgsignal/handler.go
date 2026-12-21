@@ -79,7 +79,10 @@ type handler struct {
 
 func newHandler(cfg Config, reader CallReader, journal *Journal, publishCall func(model.TGSignal) error, publishFollowUp func(model.TGFollowUp) error) *handler {
 	h := &handler{
-		chats: newChatSet(cfg.ChatIDs), maxAge: cfg.MaxAge, defs: cfg.Defaults(), targetMaxR: cfg.LLMTargetMaxR, reader: reader, journal: journal,
+		// Followed chats come only from the dashboard list (loadChannels →
+		// applyChannels), never the env: start empty so a stale TG_CHAT_IDS
+		// never makes the service follow a channel on its own.
+		chats: newChatSet(nil), maxAge: cfg.MaxAge, defs: cfg.Defaults(), targetMaxR: cfg.LLMTargetMaxR, reader: reader, journal: journal,
 		publishCall: publishCall, publishFollowUp: publishFollowUp, seen: make(map[string]time.Time), ctxs: newContexts(),
 	}
 	if cfg.FragmentWindow > 0 {

@@ -1,9 +1,9 @@
 package tgsignal
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"log"
 	"slices"
 	"strings"
@@ -14,7 +14,6 @@ import (
 	"github.com/gotd/td/telegram/query/dialogs"
 	"github.com/gotd/td/tg"
 
-	"trading-systemv1/config"
 	"trading-systemv1/internal/model"
 )
 
@@ -78,53 +77,131 @@ func (c *chatSet) ids() []int64 {
 	return out
 }
 
-// envChannels is the channel list the env gave before the dashboard owned
-// it: TG_CHAT_IDS, with names from STRAT_TG_CHANNELS and the wait setting
-// from STRAT_TG_WAIT_ACTIVE (both read by stratengine too).
-func envChannels(ids []int64) []model.TGChannel {
-	names := map[int64]string{}
-	for _, pair := range strings.Split(config.GetEnv("STRAT_TG_CHANNELS", ""), ",") {
-		k, v, ok := strings.Cut(strings.TrimSpace(pair), "=")
-		if !ok {
-			continue
-		}
-		if id, ok := normalizeChatID(k); ok {
-			names[id] = strings.ToUpper(strings.TrimSpace(v))
-		}
-	}
-	wait := map[string]bool{}
-	for _, n := range strings.Split(strings.ToUpper(config.GetEnv("STRAT_TG_WAIT_ACTIVE", "")), ",") {
-		wait[strings.TrimSpace(n)] = true
-	}
-	out := make([]model.TGChannel, 0, len(ids))
-	for _, id := range ids {
-		name := names[id]
-		if name == "" {
-			name = fmt.Sprintf("%s%d", model.TGChannelPrefix, id)
-		}
-		out = append(out, model.TGChannel{ChatID: id, Strategy: name, WaitActive: wait[name] || (names[id] == "" && wait["TELEGRAM_SIGNAL"])})
-	}
-	return out
-}
-
-// loadChannels reads the dashboard's channel list, seeding it once from
-// the env when Redis has none, and follows it.
+// loadChannels reads the dashboard's channel list and follows it. The list is
+// managed entirely on the dashboard: Redis is the source of truth, and on a
+// fresh Redis (a VM move leaves it empty) it is restored from the MEGA backup.
+// There is no env seed — nothing is followed until the dashboard holds a list.
+// A list already in Redis stays authoritative and is mirrored to MEGA.
 func (svc *Service) loadChannels(ctx context.Context) {
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	// MEGA login can be slow on a fresh volume; keep the restore bounded but
+	// generous. A plain Redis GET returns well within this.
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	if seed, err := json.Marshal(envChannels(svc.cfg.ChatIDs)); err == nil && len(svc.cfg.ChatIDs) > 0 {
-		if ok, err := svc.rdb.SetNX(ctx, model.TGChannelsKey, seed, 0).Result(); err == nil && ok {
-			log.Printf("[tgsignal] 📡 channel list seeded from TG_CHAT_IDS %v; edit it on the dashboard from now on", svc.cfg.ChatIDs)
-		}
+
+	redisRaw, redisErr := svc.rdb.Get(ctx, model.TGChannelsKey).Result()
+
+	var restore func() ([]byte, error)
+	if svc.backup != nil {
+		restore = func() ([]byte, error) { return svc.backup.loadRaw(ctx) }
 	}
-	raw, err := svc.rdb.Get(ctx, model.TGChannelsKey).Result()
-	if err != nil {
-		if err != redis.Nil {
-			log.Printf("[tgsignal] ⚠️ channel list: %v (following TG_CHAT_IDS)", err)
+
+	raw, source := chooseChannelSource(redisRaw, redisErr, restore)
+	if raw == nil {
+		if redisErr != nil && redisErr != redis.Nil {
+			log.Printf("[tgsignal] ⚠️ channel list: %v", redisErr)
+		} else {
+			log.Printf("[tgsignal] 📡 no channel list yet; add channels on the dashboard (Telegram → Manage)")
 		}
 		return
 	}
-	svc.applyChannels(raw)
+
+	if source == "mega" {
+		// Write the restored list back into Redis and announce it so the
+		// gateway and stratengine converge on it live, not just on their
+		// own startup reads.
+		if err := svc.rdb.Set(ctx, model.TGChannelsKey, raw, 0).Err(); err != nil {
+			log.Printf("[tgsignal] channel list: could not write restored list to Redis: %v", err)
+		} else {
+			_ = svc.rdb.Publish(ctx, model.TGChannelsChannel, raw).Err()
+		}
+		log.Printf("[tgsignal] 📡 channel list restored from MEGA (%d channels); edit it on the dashboard", countChannels(raw))
+	}
+	svc.applyChannels(string(raw))
+
+	// A list that was already in Redis (this VM kept it) may never have been
+	// backed up; ensure MEGA holds the current copy so the next VM move keeps it.
+	if source == "redis" {
+		go svc.ensureBackup(string(raw))
+	}
+}
+
+// chooseChannelSource decides, at startup, where the followed-channel list
+// comes from. redisRaw/redisErr are the result of GET TGChannelsKey; restore
+// reads the MEGA backup (nil when no backup is configured). It returns the
+// chosen JSON and a short source label ("redis", "mega", or "" when none is
+// available). There is no env fallback: the list is dashboard-managed.
+func chooseChannelSource(redisRaw string, redisErr error,
+	restore func() ([]byte, error)) (raw []byte, source string) {
+
+	if redisErr == nil && strings.TrimSpace(redisRaw) != "" {
+		return []byte(redisRaw), "redis"
+	}
+	if restore != nil {
+		if b, err := restore(); err != nil {
+			log.Printf("[tgsignal] channel backup restore failed: %v", err)
+		} else if validChannelList(b) {
+			return b, "mega"
+		}
+	}
+	return nil, ""
+}
+
+// validChannelList reports a non-empty, parseable channel list.
+func validChannelList(raw []byte) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var list []model.TGChannel
+	if err := json.Unmarshal(raw, &list); err != nil {
+		return false
+	}
+	list, err := model.ValidateTGChannels(list)
+	return err == nil && len(list) > 0
+}
+
+// countChannels is the number of channels in a list, or 0 on bad JSON.
+func countChannels(raw []byte) int {
+	var list []model.TGChannel
+	if json.Unmarshal(raw, &list) != nil {
+		return 0
+	}
+	return len(list)
+}
+
+// ensureBackup uploads raw to MEGA when the stored copy is missing or differs,
+// so a list that only ever lived in this VM's Redis becomes durable. Best
+// effort; runs off the startup path.
+func (svc *Service) ensureBackup(raw string) {
+	if svc.backup == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	if cur, err := svc.backup.loadRaw(ctx); err == nil &&
+		bytes.Equal(bytes.TrimSpace(cur), bytes.TrimSpace([]byte(raw))) {
+		return // already backed up
+	}
+	if err := svc.backup.saveRaw(ctx, []byte(raw)); err != nil {
+		log.Printf("[tgsignal] channel backup: %v", err)
+		return
+	}
+	log.Printf("[tgsignal] ☁️ channel list backed up to MEGA (%d channels)", countChannels([]byte(raw)))
+}
+
+// backupChannels mirrors an edited channel list to MEGA, off the follow path.
+func (svc *Service) backupChannels(raw string) {
+	if svc.backup == nil {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		if err := svc.backup.saveRaw(ctx, []byte(raw)); err != nil {
+			log.Printf("[tgsignal] channel backup: %v", err)
+			return
+		}
+		log.Printf("[tgsignal] ☁️ channel list backed up to MEGA (%d channels)", countChannels([]byte(raw)))
+	}()
 }
 
 // applyChannels follows the chats of a channel list (JSON []TGChannel).
@@ -171,6 +248,7 @@ func (svc *Service) channelsLoop(ctx context.Context) {
 		sub := svc.rdb.Subscribe(ctx, model.TGChannelsChannel)
 		for msg := range sub.Channel() {
 			svc.applyChannels(msg.Payload)
+			svc.backupChannels(msg.Payload)
 		}
 		_ = sub.Close()
 		select {

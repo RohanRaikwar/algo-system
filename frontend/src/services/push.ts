@@ -2,6 +2,7 @@
 // subscription in the gateway (backend/internal/push).
 
 const BASE = import.meta.env.VITE_API_URL || '';
+import { authFetch } from './authFetch';
 
 export type PushState =
     | 'unsupported'   // no service worker / PushManager (or iOS outside the installed app)
@@ -41,7 +42,7 @@ export function registerServiceWorker(): Promise<ServiceWorkerRegistration | nul
 }
 
 async function fetchVapidKey(): Promise<string | null> {
-    const res = await fetch(`${BASE}/api/push/vapid-public-key`);
+    const res = await authFetch(`${BASE}/api/push/vapid-public-key`);
     if (res.status === 503) return null;
     if (!res.ok) throw new Error(`VAPID key fetch failed: ${res.status}`);
     const { key } = await res.json() as { key: string };
@@ -49,7 +50,7 @@ async function fetchVapidKey(): Promise<string | null> {
 }
 
 async function postJSON(path: string, body: unknown): Promise<Response> {
-    const res = await fetch(`${BASE}${path}`, {
+    const res = await authFetch(`${BASE}${path}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
@@ -171,7 +172,7 @@ export async function sendTestPush(): Promise<number> {
         const reg = await navigator.serviceWorker.getRegistration('/');
         const sub = await reg?.pushManager.getSubscription();
         if (!sub) throw new Error('Alerts are off on this device');
-        return fetch(`${BASE}/api/push/test`, {
+        return authFetch(`${BASE}/api/push/test`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ endpoint: sub.endpoint }),

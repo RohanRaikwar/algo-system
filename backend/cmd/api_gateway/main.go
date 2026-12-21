@@ -138,7 +138,16 @@ func main() {
 	gateway.RegisterPushRoutes(mux, pushSender)
 	go push.NewService(pushSender, rdb).Run(ctx)
 
-	srv := &http.Server{Addr: listenAddr, Handler: mux}
+	// Dashboard auth: a session minted from TG_ADMIN_PIN gates all /api and /ws.
+	// With no PIN set, AuthGate passes everything through (auth disabled).
+	authPIN := strings.TrimSpace(os.Getenv("TG_ADMIN_PIN"))
+	authStore := gateway.NewRedisSessionStore(rdb)
+	gateway.RegisterAuthRoutes(mux, authStore, authPIN)
+	// Fingerprint (WebAuthn) unlock: registration is gated, unlock is public and
+	// mints the same session. No-op unless WEBAUTHN_RP_ID/ORIGINS are set.
+	gateway.RegisterWebAuthnRoutes(mux, rdb, authStore)
+
+	srv := &http.Server{Addr: listenAddr, Handler: gateway.AuthGate(mux, authStore, authPIN)}
 
 	// Start heartbeat publisher for api_gateway itself
 	go heartbeat.NewPublisher("api_gateway", rdb).Run(ctx)

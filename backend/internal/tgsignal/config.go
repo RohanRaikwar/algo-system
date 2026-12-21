@@ -118,6 +118,13 @@ type Config struct {
 	// default 8). Hot channels go first; cold ones share the rest. A
 	// FLOOD_WAIT halves it for a while.
 	PollRPS float64
+	// MEGA credentials (shared with the archiver). When set, the followed-
+	// channel list is mirrored to MEGA on every edit and restored into Redis
+	// on a fresh volume, so a new VM with an empty Redis keeps the dashboard's
+	// channels instead of falling back to the thinner env seed. Empty = off.
+	MegaEmail    string // MEGA_EMAIL
+	MegaPassword string // MEGA_PASSWORD
+	MegaRootDir  string // MEGA_ROOT_DIR, default "algo-archive"
 }
 
 // LoadConfig reads all environment variables and returns a Config.
@@ -149,6 +156,9 @@ func LoadConfig() Config {
 		ChatIDs:        ids,
 		MaxAge:         maxAge,
 		JournalPath:    config.GetEnv("TG_JOURNAL_PATH", "data/tgsignal.db"),
+		MegaEmail:      config.GetEnv("MEGA_EMAIL", ""),
+		MegaPassword:   config.GetEnv("MEGA_PASSWORD", ""),
+		MegaRootDir:    config.GetEnv("MEGA_ROOT_DIR", "algo-archive"),
 		LLM:            strings.EqualFold(config.GetEnv("TG_LLM", "off"), "on"),
 		LLMBaseURL:     config.GetEnv("TG_LLM_BASE_URL", "https://api.groq.com/openai/v1"),
 		LLMAPIKey:      config.GetEnv("TG_LLM_API_KEY", ""),
