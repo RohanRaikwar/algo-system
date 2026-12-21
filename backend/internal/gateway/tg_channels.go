@@ -2,11 +2,9 @@ package gateway
 
 import (
 	"context"
-	"crypto/subtle"
 	"encoding/json"
 	"log"
 	"net/http"
-	"strings"
 	"time"
 
 	goredis "github.com/go-redis/redis/v8"
@@ -48,8 +46,10 @@ func (s redisTGChannelStore) save(ctx context.Context, list string) error {
 }
 
 // makeTGChannelsHandler serves GET (list) and POST (replace the list)
-// /api/telegram/channels. POST needs "Authorization: Bearer <TG_ADMIN_PIN>";
-// with no PIN set, editing is off.
+// /api/telegram/channels. Edit authorization is the dashboard session:
+// AuthGate (TG_ADMIN_PIN) already guards every /api request, so reaching POST
+// means the caller is logged in. With no PIN set, auth is off and the whole
+// dashboard is open — editing stays off so an open instance is read-only.
 func makeTGChannelsHandler(store tgChannelStore, pin string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		SetCORS(w, r)
@@ -73,12 +73,8 @@ func makeTGChannelsHandler(store tgChannelStore, pin string) http.HandlerFunc {
 				http.Error(w, "editing is off: set TG_ADMIN_PIN on the gateway", http.StatusForbidden)
 				return
 			}
-			got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-			if subtle.ConstantTimeCompare([]byte(got), []byte(pin)) != 1 {
-				time.Sleep(500 * time.Millisecond) // slow down guessing
-				http.Error(w, "wrong PIN", http.StatusUnauthorized)
-				return
-			}
+			// Logged in already (AuthGate validated the session token on the
+			// Authorization header); no separate PIN check here.
 			var list []model.TGChannel
 			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&list); err != nil {
 				http.Error(w, "invalid JSON", http.StatusBadRequest)

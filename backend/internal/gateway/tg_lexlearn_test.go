@@ -47,9 +47,7 @@ func TestTGLexLearnHandler(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil || len(v.Shapes) != 2 || v.Shapes[0].Shape != "chalo nikal" || !v.Editable {
 		t.Fatalf("GET %d %s", w.Code, w.Body)
 	}
-	if w := do(http.MethodPost, "0000", `{"shape":"jhatka kha liya","action":"reject"}`); w.Code != http.StatusUnauthorized || len(store.sent) != 0 {
-		t.Fatalf("wrong PIN: %d", w.Code)
-	}
+	// Edit auth is the dashboard session (AuthGate), not a per-save PIN header.
 	if w := do(http.MethodPost, "4321", `{"shape":"jhatka kha liya","action":"promote"}`); w.Code != http.StatusBadRequest {
 		t.Fatalf("bad action: %d", w.Code)
 	}

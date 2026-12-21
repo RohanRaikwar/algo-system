@@ -23,8 +23,12 @@ type channelStore interface {
 	saveRaw(ctx context.Context, raw []byte) error
 }
 
-// channelBackupName is the single MEGA file holding the channel list.
-const channelBackupName = "tgsignal-channels.json"
+// MEGA state files under <rootDir>/state/. Each is one JSON blob mirrored on
+// every dashboard edit and restored into a fresh Redis.
+const (
+	channelBackupName = "tgsignal-channels.json" // followed-channel list
+	lexBackupName     = "tgsignal-lexlearn.json" // learnt lexicon shapes
+)
 
 // megaChannelStore keeps the channel list as one JSON file at
 // <rootDir>/state/tgsignal-channels.json in MEGA. go-mega holds its session
@@ -34,22 +38,23 @@ const channelBackupName = "tgsignal-channels.json"
 type megaChannelStore struct {
 	email, password string
 	dir             []string // folder path under the MEGA root
+	name            string   // the state file this store reads/writes
 
 	mu sync.Mutex
 	m  *mega.Mega
 }
 
-// newMegaChannelStore returns a MEGA-backed channel store, or nil when no
-// MEGA credentials are set (the backup/restore feature is then a no-op and
-// behaviour is unchanged).
-func newMegaChannelStore(email, password, rootDir string) channelStore {
+// newMegaChannelStore returns a MEGA-backed store for one state file (name),
+// or nil when no MEGA credentials are set (the backup/restore feature is then
+// a no-op and behaviour is unchanged).
+func newMegaChannelStore(email, password, rootDir, name string) channelStore {
 	if email == "" || password == "" {
 		return nil
 	}
 	if rootDir == "" {
 		rootDir = "algo-archive"
 	}
-	return &megaChannelStore{email: email, password: password, dir: []string{rootDir, "state"}}
+	return &megaChannelStore{email: email, password: password, dir: []string{rootDir, "state"}, name: name}
 }
 
 func (s *megaChannelStore) client() (*mega.Mega, error) {
@@ -86,7 +91,7 @@ func (s *megaChannelStore) loadRaw(ctx context.Context) ([]byte, error) {
 	if parent == nil {
 		return nil, nil // state folder not created yet
 	}
-	node, err := megaChildFile(m, parent, channelBackupName)
+	node, err := megaChildFile(m, parent, s.name)
 	if err != nil {
 		s.m = nil
 		return nil, err
@@ -103,7 +108,7 @@ func (s *megaChannelStore) loadRaw(ctx context.Context) ([]byte, error) {
 	defer os.Remove(path)
 	if err := m.DownloadFile(node, path, nil); err != nil {
 		s.m = nil
-		return nil, fmt.Errorf("mega download %s: %w", channelBackupName, err)
+		return nil, fmt.Errorf("mega download %s: %w", s.name, err)
 	}
 	return os.ReadFile(path)
 }
@@ -139,14 +144,14 @@ func (s *megaChannelStore) saveRaw(ctx context.Context, raw []byte) error {
 		s.m = nil
 		return err
 	}
-	old, err := megaChildFile(m, parent, channelBackupName)
+	old, err := megaChildFile(m, parent, s.name)
 	if err != nil {
 		s.m = nil
 		return err
 	}
-	if _, err := m.UploadFile(path, parent, channelBackupName, nil); err != nil {
+	if _, err := m.UploadFile(path, parent, s.name, nil); err != nil {
 		s.m = nil
-		return fmt.Errorf("mega upload %s: %w", channelBackupName, err)
+		return fmt.Errorf("mega upload %s: %w", s.name, err)
 	}
 	// MEGA allows duplicate names; drop the previous copy so one file remains.
 	if old != nil {
