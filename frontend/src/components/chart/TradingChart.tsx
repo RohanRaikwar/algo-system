@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { MouseEventParams } from 'lightweight-charts';
-import { ChevronDown, ListTree, PanelRight, SlidersHorizontal } from 'lucide-react';
+import { ChevronDown, ListTree, SlidersHorizontal } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import { useCandleStore } from '../../store/useCandleStore';
 import { tfLabel, entryKey, getEntryColor, tokenLabel, tokenCaption } from '../../utils/helpers';
@@ -11,11 +11,6 @@ import { useChartInteraction } from './hooks/useChartInteraction';
 import { useChartSubscription, usePaneSubscription } from './hooks/useChartSubscription';
 import { useChartLazyLoad } from './hooks/useChartLazyLoad';
 import { useChartMarkers } from './hooks/useChartMarkers';
-import { useSRLines } from './hooks/useSRLines';
-import { useSRBox } from './hooks/useSRBox';
-import { useTradeLineDrag } from './hooks/useTradeLineDrag';
-import { OrderLineOverlay } from './OrderLineOverlay';
-import { SRSituationCard } from './SRSituationCard';
 import { ChartLegend } from './ChartLegend';
 import { MarkerDetails } from './MarkerDetails';
 import type { TradeMarker } from './tradeMarkersPrimitive';
@@ -47,10 +42,6 @@ interface TradingChartProps {
     compact?: boolean;
     paneTF?: number;
     onPaneTFChange?: (tf: number) => void;
-    /** Phone: tapping the SR situation chip opens the SR sheet. */
-    onOpenSR?: () => void;
-    /** Desktop: opens the side sheet (S/R strategy, F&O instruments). */
-    onOpenStrategy?: () => void;
     /** Desktop: opens the selected index's option chain in the side sheet. */
     onOpenOptionChain?: () => void;
 }
@@ -88,7 +79,7 @@ export function TimeframeSelect({ value, tfs, onChange, className }: {
     );
 }
 
-export function TradingChart({ onOpenIndicators, compact = false, paneTF, onPaneTFChange, onOpenSR, onOpenStrategy, onOpenOptionChain }: TradingChartProps) {
+export function TradingChart({ onOpenIndicators, compact = false, paneTF, onPaneTFChange, onOpenOptionChain }: TradingChartProps) {
     // App state (atomic selectors)
     const config = useAppStore(s => s.config);
     const selectedToken = useAppStore(s => s.selectedToken);
@@ -99,7 +90,6 @@ export function TradingChart({ onOpenIndicators, compact = false, paneTF, onPane
     const selectedTF = compact ? (paneTF || 60) : globalTF;
     const setSelectedTF = compact ? (tf: number) => onPaneTFChange?.(tf) : setGlobalTF;
     const activeIndicators = compact ? NO_INDICATORS : globalIndicators;
-    const srOverlay = useAppStore(s => s.overlays.srSituation) && !compact;
     // Phone portrait: one top bar (status, instrument, TF chip, price, indicators).
     const phoneBar = useMediaQuery(PHONE_PORTRAIT_QUERY) && !compact;
 
@@ -174,9 +164,6 @@ export function TradingChart({ onOpenIndicators, compact = false, paneTF, onPane
         return () => chart.unsubscribeClick(onClick);
     }, [chartApi, markerPrim]);
     const lastPaise = quote ? Math.round(quote.price * 100) : null;
-    const lineDrag = useTradeLineDrag(chartApi, candleSeries, chartContainer, selectedToken, srOverlay);
-    useSRLines(candleSeries, selectedToken, lastPaise, srOverlay, lineDrag.override);
-    useSRBox(candleSeries, selectedToken, srOverlay);
 
     const tone = !quote || quote.change === 0 ? 'text-sg-muted' : quote.change > 0 ? up : down;
     const sign = !quote ? '' : quote.change > 0 ? '+' : quote.change < 0 ? '−' : '';
@@ -200,23 +187,11 @@ export function TradingChart({ onOpenIndicators, compact = false, paneTF, onPane
                         <span className={symbolCaption} aria-hidden>{tokenCaption(selectedToken)}</span>
                     </div>
                     <TimeframeSelect value={selectedTF} tfs={config.tfs} onChange={(tf) => { haptic(); setSelectedTF(tf); }} />
-                    {onOpenStrategy && (
-                        <Button
-                            variant="ghost-tool"
-                            size="icon-40"
-                            className="ml-auto"
-                            onClick={onOpenStrategy}
-                            aria-label="S/R strategy and F&O instruments"
-                            aria-controls="sr-sheet"
-                        >
-                            <PanelRight size={16} />
-                        </Button>
-                    )}
                     {onOpenOptionChain && (
                         <Button
                             variant="ghost-tool"
                             size="icon-40"
-                            className={onOpenStrategy ? 'ml-0' : 'ml-auto'}
+                            className="ml-auto"
                             onClick={onOpenOptionChain}
                             aria-label={`${tokenLabel(selectedToken)} option chain`}
                         >
@@ -227,7 +202,7 @@ export function TradingChart({ onOpenIndicators, compact = false, paneTF, onPane
                         <Button
                             variant="ghost-tool"
                             size="icon-40"
-                            className={onOpenOptionChain || onOpenStrategy ? 'ml-0' : 'ml-auto'}
+                            className={onOpenOptionChain ? 'ml-0' : 'ml-auto'}
                             onClick={onOpenIndicators}
                             aria-label={`Indicators${activeEntries.length ? `, ${activeEntries.length} active` : ''}`}
                         >
@@ -288,12 +263,6 @@ export function TradingChart({ onOpenIndicators, compact = false, paneTF, onPane
                     />
 
                     <div className="flex items-center gap-[6px] ml-auto min-w-0 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden lte-900:order-3 lte-900:w-full lte-900:ml-0 lte-640:[grid-area:ind] lte-640:order-[0] lte-640:w-auto lte-640:m-0 lte-640:overflow-visible phone-land:order-[0] phone-land:w-auto phone-land:ml-auto">
-                        {onOpenStrategy && !compact && (
-                            <Button variant="outline" size="sm" onClick={onOpenStrategy} title="S/R strategy and F&O instruments">
-                                <PanelRight size={14} />
-                                <span>S/R · F&amp;O</span>
-                            </Button>
-                        )}
                         {onOpenIndicators && !compact && (
                             <Button
                                 variant="outline"
@@ -316,16 +285,6 @@ export function TradingChart({ onOpenIndicators, compact = false, paneTF, onPane
 
             <div className="relative flex-[1_1_auto] min-h-0">
                 <div ref={chartContainer} className="absolute inset-0" />
-                <OrderLineOverlay
-                    chartApi={chartApi}
-                    candleSeries={candleSeries}
-                    selectedToken={selectedToken}
-                    enabled={srOverlay}
-                    price={lastPaise}
-                    override={lineDrag.override}
-                    beginDrag={lineDrag.beginDrag}
-                />
-                {lineDrag.note && <div className="absolute right-[72px] bottom-[32px] z-[6] py-[3px] px-[8px] rounded-ctrl bg-sg-raised text-sg-text-2 text-[0.75rem] pointer-events-none" role="status">{lineDrag.note}</div>}
 
                 {!hasCandles && (
                     <div className="absolute inset-0 z-[5] flex items-center justify-center text-sg-muted text-[0.9rem] pointer-events-none">
@@ -340,13 +299,6 @@ export function TradingChart({ onOpenIndicators, compact = false, paneTF, onPane
                         activeEntries={activeEntries}
                         latestCandle={latestCandle}
                     />
-                    {srOverlay && (
-                        <SRSituationCard
-                            selectedToken={selectedToken}
-                            price={lastPaise}
-                            onOpen={phoneBar ? onOpenSR : undefined}
-                        />
-                    )}
                 </div>
             </div>
             <MarkerDetails markers={markerHit} onClose={() => setMarkerHit(null)} />

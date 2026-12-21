@@ -1,5 +1,4 @@
 import { PlusCircle } from 'lucide-react';
-import { useStrikeStore } from '../../store/useStrikeStore';
 import { findReversal, useAnalystStore } from '../../store/useAnalystStore';
 import type { OpenOrder } from './signalAnalytics';
 import { PositionControls } from './PositionControls';
@@ -41,19 +40,6 @@ function formatDate(ts: string): string {
 }
 
 /**
- * Get the live FNO option premium for a CALL or PUT order.
- * Uses the strike store's callLTP/putLTP (paise) → converts to rupees.
- */
-function useFNOPrice(side: string): number | null {
-    const callLTP = useStrikeStore(s => s.callLTP);
-    const putLTP = useStrikeStore(s => s.putLTP);
-
-    if (side === 'CALL' && callLTP > 0) return callLTP / 100;
-    if (side === 'PUT' && putLTP > 0) return putLTP / 100;
-    return null;
-}
-
-/**
  * Exit-watch verdict for the position: reversal probability, HOLD/TIGHTEN/EXIT
  * and the top reasons. SHADOW means stratengine does not act on it yet.
  */
@@ -90,9 +76,7 @@ export function ExitWatchCell({ order }: { order: OpenOrder }) {
 
 /** Live premium (rupees) and P&L for an open position; shared with the phone card. */
 export function useOrderLivePnL(order: OpenOrder): { currentPrice: number | null; pnl: number | null } {
-    const fallbackPrice = useFNOPrice(order.side);
-    // The ATM CE/PE premium is not a basket leg's premium: no fallback for legs.
-    const currentPrice = order.currentPrice ?? (order.leg ? null : fallbackPrice);
+    const currentPrice = order.currentPrice ?? null;
     if (order.buyPrice === null || currentPrice === null) return { currentPrice, pnl: null };
     // Long option: live P&L = current premium − entry premium.
     // Short leg (sold to open): entry premium − current premium.

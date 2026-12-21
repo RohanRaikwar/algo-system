@@ -4,12 +4,9 @@ import { useSignalStore } from '../../../store/useSignalStore';
 import { useRefusedStore } from '../../../store/useRefusedStore';
 import { buildLiveOrderKey, useLiveOrderStore } from '../../../store/useLiveOrderStore';
 import { IST_OFFSET, tfBucketSec } from '../../../utils/helpers';
-import { reasonWarnings, sourceLabel, warnLabel } from '../../sr/srFormat';
-import { useSRViewFor } from '../../../store/useSRStore';
 import { useMediaQuery, PHONE_QUERY } from '../../../hooks/useMediaQuery';
 import type { LiveOrderStatePayload, SignalRecord } from '../../../types/signal';
 import type { RefusedEntry } from '../../../types/refused';
-import type { SRSweep } from '../../../types/sr';
 import { inferSide, isTelegramStrategy, legInfo } from '../../signals/signalAnalytics';
 import { TradeMarkersPrimitive, compactMarker, type TradeMarker } from '../tradeMarkersPrimitive';
 import { isWatchAction, watchExitPricedAtPremium } from '../../signals/watch';
@@ -153,8 +150,6 @@ function entryLines(s: SignalRecord): string[] {
     if (s.qty && s.qty > 0) lines.push(`qty ${s.qty}`);
     const levels = levelsLine(s.reason, s.strategy);
     if (levels) lines.push(levels);
-    const warns = reasonWarnings(s.reason);
-    if (warns.length > 0) lines.push(`⚠ ${warns.map(warnLabel).join(', ')}`);
     lines.push(...reasonLines(s.reason));
     return lines;
 }
@@ -183,20 +178,6 @@ function watchExitMarker(
     return marker;
 }
 
-/**
- * Card for SR entry advice (WATCH_BUY): where the setup would enter, its
- * levels and reason. No order was placed, so it opens no position.
- */
-function watchBuyMarker(s: SignalRecord, time: number, compact: boolean): TradeMarker {
-    const marker: TradeMarker = { time, kind: 'watch', label: label('ADVICE BUY', s.side, compact), side: sideShort(s.side), lines: [], reason: s.reason };
-    if (!compact) {
-        const lines = entryLines(s).filter(l => !l.startsWith('qty '));
-        lines[0] = metaLine(s.strategy, s.created_at || s.candle_ts, 'advice');
-        marker.lines = lines;
-    }
-    return marker;
-}
-
 function label(verb: string, side: string | undefined, compact: boolean, warned = false): string {
     return compact ? '' : [verb, sideLong(side), warned ? '⚠' : ''].filter(Boolean).join(' ');
 }
@@ -216,11 +197,10 @@ export function buildChartMarkers(
     tfSec: number,
     compact: boolean,
     liveOrders: Record<string, LiveOrderStatePayload> = {},
-    sweeps: readonly SRSweep[] = [],
 ): TradeMarker[] {
     // Always build the full cards: compact badges drop their text for
     // drawing, but the tap popup still shows every detail.
-    const full = buildFullMarkers(signals, refused, selectedToken, tfSec, false, liveOrders, sweeps);
+    const full = buildFullMarkers(signals, refused, selectedToken, tfSec, false, liveOrders);
     return compact ? full.map(compactMarker) : full;
 }
 
@@ -231,16 +211,14 @@ function buildFullMarkers(
     tfSec: number,
     compact: boolean,
     liveOrders: Record<string, LiveOrderStatePayload> = {},
-    sweeps: readonly SRSweep[] = [],
 ): TradeMarker[] {
     const out: TradeMarker[] = [];
 
     // Oldest first so each EXIT pairs with the BUY before it (same key, same IST day).
-    // WATCH_* advice is not a trade: only WATCH_EXIT and WATCH_BUY get a
-    // card. WATCH_EXIT reads the open entry without closing it; WATCH_BUY
-    // opens nothing.
+    // WATCH_* advice is not a trade: only WATCH_EXIT gets a card (exitwatch
+    // reads the open entry without closing it).
     const mine = signals
-        .filter(s => (!isWatchAction(s.action) || s.action === 'WATCH_EXIT' || s.action === 'WATCH_BUY') && matchesToken(s.token, s.exchange, selectedToken))
+        .filter(s => (!isWatchAction(s.action) || s.action === 'WATCH_EXIT') && matchesToken(s.token, s.exchange, selectedToken))
         .sort((a, b) => Date.parse(signalTs(a)) - Date.parse(signalTs(b)));
     const open = new Map<string, { price: number; qty: number; day: string; marker: TradeMarker; signal: SignalRecord }>();
 
@@ -256,14 +234,10 @@ function buildFullMarkers(
             out.push(watchExitMarker(s, time, day, open.get(key), compact));
             continue;
         }
-        if (s.action === 'WATCH_BUY') {
-            out.push(watchBuyMarker(s, time, compact));
-            continue;
-        }
         const marker: TradeMarker = {
             time,
             kind: isBuy ? 'entry' : 'exit',
-            label: label(isBuy ? 'BUY' : 'EXIT', s.side, compact, isBuy && reasonWarnings(s.reason).length > 0),
+            label: label(isBuy ? 'BUY' : 'EXIT', s.side, compact),
             side: sideShort(s.side),
             lines: [],
             reason: s.reason,
@@ -304,7 +278,7 @@ function buildFullMarkers(
         const qty = o.qty > 0 ? o.qty : 1;
         o.marker.pnl = (ltp - entryPrice) * qty;
         if (!compact) {
-            o.marker.label = label('OPEN', s.side, compact, reasonWarnings(s.reason).length > 0);
+            o.marker.label = label('OPEN', s.side, compact);
             o.marker.lines.push(`${pnlLabel(s)} ${o.marker.pnl > 0 ? '+' : ''}${rupees(o.marker.pnl)} · LTP ${rupees(ltp)}`);
         }
     }
@@ -323,24 +297,8 @@ function buildFullMarkers(
         out.push({ time, kind: 'refused', label: label('REFUSED', r.side, compact), side: sideShort(r.side), lines, reason });
     }
 
-    // SR liquidity sweeps of the selected index (the view is already per index):
-    // card above a high sweep, below a low one.
-    for (const sw of sweeps) {
-        const time = bucketTime(sw.ts, tfSec);
-        if (time === null) continue;
-        const high = sw.side === 'HIGH';
-        const lines = compact ? [] : [
-            metaLine('SR', sw.ts, sourceLabel(sw.source)),
-            `Level ${rupees(sw.level)} · wick ${sw.wick / 100} pts`,
-            high ? 'Closed back below: CALLs flagged' : 'Closed back above: PUTs flagged',
-        ];
-        out.push({ time, kind: 'sweep', label: compact ? '' : `${high ? 'HIGH' : 'LOW'} SWEEP`, side: '', lines, below: !high });
-    }
-
     return out.sort((a, b) => a.time - b.time);
 }
-
-const NO_SWEEPS: readonly SRSweep[] = [];
 
 export function useChartMarkers(
     candleSeries: MutableRefObject<ISeriesApi<'Candlestick'> | null>,
@@ -350,7 +308,6 @@ export function useChartMarkers(
     const signals = useSignalStore(s => s.signals);
     const refused = useRefusedStore(s => s.entries);
     const liveOrders = useLiveOrderStore(s => s.ordersByKey);
-    const sweeps = useSRViewFor(selectedToken)?.sweeps ?? NO_SWEEPS;
     // Re-evaluated on resize/rotate, so badges switch to compact live.
     const compact = useMediaQuery(PHONE_QUERY);
     const lastFingerprint = useRef<string>('');
@@ -367,13 +324,12 @@ export function useChartMarkers(
         const fp = `${selectedToken}::${selectedTF}::${compact}::`
             + signals.map(s => `${s.id}:${s.action}:${s.price ?? ''}:${s.qty ?? ''}:${s.reason?.length ?? 0}:${s.pick ?? ''}`).join('|')
             + '::' + refused.map(r => r.ts).join('|')
-            + '::' + Object.entries(liveOrders).map(([k, o]) => `${k}:${o.current_fno_price ?? 0}`).join('|')
-            + '::' + sweeps.map(sw => `${sw.ts}:${sw.level}`).join('|');
+            + '::' + Object.entries(liveOrders).map(([k, o]) => `${k}:${o.current_fno_price ?? 0}`).join('|');
         if (fp === lastFingerprint.current) return;
         lastFingerprint.current = fp;
 
-        primitive.current.setMarkers(buildChartMarkers(signals, refused, selectedToken, selectedTF || 60, compact, liveOrders, sweeps));
-    }, [signals, refused, liveOrders, sweeps, selectedToken, selectedTF, candleSeries, compact]);
+        primitive.current.setMarkers(buildChartMarkers(signals, refused, selectedToken, selectedTF || 60, compact, liveOrders));
+    }, [signals, refused, liveOrders, selectedToken, selectedTF, candleSeries, compact]);
 
     useEffect(() => () => {
         if (primitive.current) candleSeries.current?.detachPrimitive(primitive.current);

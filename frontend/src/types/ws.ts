@@ -25,9 +25,7 @@ export interface WSEnvelope {
     // SNAPSHOT full-state for resync; liveSeqs = their channel_seq (0 = unknown)
     orders?: unknown;
     pnl?: unknown;
-    sr?: unknown; // NIFTY50_SR view (pub:sr)
     refused?: unknown; // today's blocked entries (pub:refused)
-    strikesel?: unknown; // NIFTY50_SR strike selection (pub:strikesel)
     liveSeqs?: Record<string, number>;
     // SNAPSHOT: recent pub:signal envelopes (with channel_seq), oldest first
     signals?: unknown[];

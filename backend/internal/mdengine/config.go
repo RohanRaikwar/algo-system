@@ -3,7 +3,6 @@ package mdengine
 import (
 	"fmt"
 	"log"
-	"os"
 	"strconv"
 	"strings"
 
@@ -14,9 +13,6 @@ import (
 
 // Config holds all configuration for the market data engine service.
 type Config struct {
-	// ── Mode ──
-	StagingMode bool
-
 	// ── Infrastructure ──
 	RedisAddr     string
 	RedisPassword string
@@ -49,50 +45,37 @@ type Config struct {
 	AngelClientCode string
 	AngelPassword   string
 	AngelTOTPSecret string
-
-	// ── Staging ──
-	SimWSURL string
 }
 
 // LoadConfig reads configuration from environment variables.
-// In staging mode, Angel One credentials are not required.
 func LoadConfig() Config {
-	stagingMode := strings.EqualFold(os.Getenv("STAGING_MODE"), "true")
-
 	c := Config{
-		StagingMode:     stagingMode,
 		RedisAddr:       config.GetEnv("REDIS_ADDR", "localhost:6379"),
 		RedisPassword:   config.GetEnv("REDIS_PASSWORD", ""),
 		SQLitePath:      config.GetEnv("SQLITE_PATH", "data/candles.db"),
 		MetricsAddr:     config.GetEnv("METRICS_ADDR", ":9090"),
-		SimWSURL:        config.GetEnv("SIM_WS_URL", "ws://localhost:9001/ws"),
 		CandleTokens:    candleTokenSet(),
 		CloseRefToken:   config.IndexToken(),
 		Persist1sTokens: subscribeTokenSet(config.IndexSubscribeTokens()),
 	}
 	c.FeedConnections = parseFeedConnections(config.GetEnv("FEED_CONNECTIONS", "2"))
 
-	if stagingMode {
-		log.Println("[mdengine] *** STAGING MODE — using tickserver WS instead of Angel One ***")
-		c.EnabledTFs = config.ParseTFString(config.GetEnv("ENABLED_TFS", "60,120,180,300,600,900,1800,3600"))
-	} else {
-		// Load production config (requires Angel One env vars)
-		cfg := config.Load()
-		if err := cfg.Validate(); err != nil {
-			log.Fatalf("[mdengine] %v", err)
-		}
-		c.AngelAPIKey = cfg.AngelAPIKey
-		c.AngelClientCode = cfg.AngelClientCode
-		c.AngelPassword = cfg.AngelPassword
-		c.AngelTOTPSecret = cfg.AngelTOTPSecret
-		c.RedisAddr = cfg.RedisAddr
-		c.RedisPassword = cfg.RedisPassword
-		c.SQLitePath = cfg.SQLitePath
-		c.MetricsAddr = cfg.MetricsAddr
-		c.EnabledTFs = cfg.ParseTFs()
-		c.TokenList = parseTokenList(cfg.SubscribeTokens)
-		log.Printf("[mdengine] subscribing to %d token groups", len(c.TokenList))
+	// Load production config (requires Angel One env vars)
+	cfg := config.Load()
+	if err := cfg.Validate(); err != nil {
+		log.Fatalf("[mdengine] %v", err)
 	}
+	c.AngelAPIKey = cfg.AngelAPIKey
+	c.AngelClientCode = cfg.AngelClientCode
+	c.AngelPassword = cfg.AngelPassword
+	c.AngelTOTPSecret = cfg.AngelTOTPSecret
+	c.RedisAddr = cfg.RedisAddr
+	c.RedisPassword = cfg.RedisPassword
+	c.SQLitePath = cfg.SQLitePath
+	c.MetricsAddr = cfg.MetricsAddr
+	c.EnabledTFs = cfg.ParseTFs()
+	c.TokenList = parseTokenList(cfg.SubscribeTokens)
+	log.Printf("[mdengine] subscribing to %d token groups", len(c.TokenList))
 
 	log.Printf("[mdengine] enabled TFs: %v seconds", c.EnabledTFs)
 	return c
@@ -100,10 +83,8 @@ func LoadConfig() Config {
 
 // Validate checks the config for logical consistency.
 func (c *Config) Validate() error {
-	if !c.StagingMode {
-		if c.AngelAPIKey == "" || c.AngelClientCode == "" {
-			return fmt.Errorf("production mode requires Angel One credentials")
-		}
+	if c.AngelAPIKey == "" || c.AngelClientCode == "" {
+		return fmt.Errorf("mdengine requires Angel One credentials")
 	}
 	if len(c.EnabledTFs) == 0 {
 		return fmt.Errorf("at least one timeframe must be enabled")
@@ -126,7 +107,7 @@ func parseFeedConnections(v string) int {
 // tokens (every index in INDEX_TOKEN). Option ticks build no candles, so no
 // option data is stored (SQLite, MEGA, Redis candle streams); they are still
 // published for LTP, quotes and premium stops. CANDLE_TOKENS, when set,
-// replaces the list (staging), with the extra underlyings' indexes added.
+// replaces the list, with the extra underlyings' indexes added.
 func candleTokenSet() map[string]bool {
 	list := config.GetEnv("CANDLE_TOKENS", "")
 	if strings.TrimSpace(list) == "" {

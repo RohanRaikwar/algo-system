@@ -63,6 +63,31 @@ func verdictOf(t *testing.T, j *Journal, id int) (string, string) {
 	return v, reason
 }
 
+func TestDecideTimingTomorrow(t *testing.T) {
+	llm := llmCall(24500, "CE", "120", "100")
+	llm.Timing = "tomorrow"
+	llm.normalize()
+
+	// LLM-only (regex found no call): the LLM's "tomorrow" flags the call.
+	d := decide(model.TGSignal{}, ErrNotACall, llm, nil)
+	if d.call == nil || !d.call.ForNextDay {
+		t.Fatalf("LLM-only tomorrow: call=%+v, want ForNextDay", d.call)
+	}
+
+	// AGREE: regex read a today call, LLM says tomorrow → flagged.
+	rx, err := Parse("BUY NIFTY 24500 CE ABOVE 120 SL 100 TGT 202,221")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rx.ForNextDay {
+		t.Fatal("regex call should not be flagged on its own")
+	}
+	d = decide(rx, nil, llm, nil)
+	if d.call == nil || !d.call.ForNextDay {
+		t.Fatalf("AGREE tomorrow: call=%+v, want ForNextDay", d.call)
+	}
+}
+
 func TestHandlerRegexOnly(t *testing.T) {
 	h, s, j := newTestHandler(t, nil)
 	ctx := context.Background()

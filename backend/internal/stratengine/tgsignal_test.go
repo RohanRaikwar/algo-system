@@ -19,7 +19,7 @@ func tgService(r *offlineFake) (*Service, *[]string) {
 	svc := &Service{
 		legResolver:   r,
 		orderExecutor: orderexec.NewOrderExecutor(orderexec.Config{Qty: 1, FNOExchange: "NFO", LogPrefix: "[test]"}),
-		cfg:           Config{EODExitTime: "15:15", TGArmMin: 30, TGMaxStrikeGapPct: 3, TGMaxPriceGapPct: 40},
+		cfg:           Config{TGArmMin: 30, TGMaxStrikeGapPct: 3, TGMaxPriceGapPct: 40},
 	}
 	svc.tgStrategies = []*strategy.TelegramSignal{strategy.NewTelegramSignal("", 65, strategy.TelegramSignalConfig{TargetPct: 40, MaxChasePct: 5})}
 	svc.subscribeHook = func(tokens []string) { subs = append(subs, tokens...) }
@@ -66,7 +66,6 @@ func TestArmTGSignalRefusals(t *testing.T) {
 		want string
 	}{
 		{"after close", open.Add(6 * time.Hour), tgCall(open.Add(6 * time.Hour)), "market closed"},
-		{"past EOD cutoff", open.Add(5*time.Hour + 20*time.Minute), tgCall(open.Add(5*time.Hour + 20*time.Minute)), "market closed"},
 		{"stale", open, tgCall(open.Add(-5 * time.Minute)), "stale"},
 		{"unknown strike", open, func() model.TGSignal { c := tgCall(open); c.Strike = 99900; return c }(), "not in instrument master"},
 		{"sensex not configured", open, func() model.TGSignal { c := tgCall(open); c.Underlying = "SENSEX"; return c }(), "not configured"},
@@ -275,15 +274,6 @@ func TestTGOneTradePerChannel(t *testing.T) {
 	}
 	if svc.tgByName("TG_VIKASH").Position() != nil || svc.tgByName("TG_TCI").Position() == nil || svc.tgByName(strategy.TelegramSignalName).Position() == nil {
 		t.Fatal("follow-up reached another channel's trade")
-	}
-
-	// EOD closes every channel still open.
-	names := map[string]bool{}
-	for _, s := range svc.forceExitAllStrategies("EOD") {
-		names[s.StrategyName] = true
-	}
-	if len(names) != 2 || !names["TG_TCI"] || !names[strategy.TelegramSignalName] {
-		t.Fatalf("EOD exits %v", names)
 	}
 }
 

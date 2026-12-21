@@ -171,3 +171,16 @@ func TestDispatchOrder_NonBlockingAndFIFOPerStrategy(t *testing.T) {
 		t.Fatalf("want EXIT then BUY, got %v", ran)
 	}
 }
+
+// waitUntil polls cond until true or a 2s deadline, failing the test on timeout.
+func waitUntil(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", what)
+}

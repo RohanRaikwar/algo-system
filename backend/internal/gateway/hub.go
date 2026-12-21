@@ -445,11 +445,7 @@ func buildMissedResponse(h *Hub, channel string, fromSeq, toSeq int64, clientEpo
 var liveStateChannels = []struct{ channel, key string }{
 	{model.OrdersChannel, model.OrdersKey},
 	{model.PnLChannel, model.PnLKey},
-	{model.SRStateChannel, model.SRStateKey},
-	{model.SRXStateChannel, model.SRXStateKey},
 	{model.RefusedChannel, model.RefusedKey},
-	{model.StrikeSelChannel, model.StrikeSelKey},
-	{model.StrikeSelXChannel, model.StrikeSelXKey},
 }
 
 // snapshotSignalCount is how many recent pub:signal envelopes a SNAPSHOT
@@ -497,16 +493,8 @@ func (h *Hub) attachLiveState(snap *SnapshotResponse, fallback func(key string) 
 			snap.Orders = &raw
 		case model.PnLChannel:
 			snap.PnL = &raw
-		case model.SRStateChannel:
-			snap.SR = &raw
-		case model.SRXStateChannel:
-			snap.SRX = &raw
 		case model.RefusedChannel:
 			snap.Refused = &raw
-		case model.StrikeSelChannel:
-			snap.StrikeSel = &raw
-		case model.StrikeSelXChannel:
-			snap.StrikeSelX = &raw
 		}
 	}
 }
@@ -522,7 +510,7 @@ const (
 // channels whose latest value must survive long quiet periods.
 func isStickyChannel(ch string) bool {
 	switch ch {
-	case model.OrdersChannel, model.PnLChannel, model.SignalChannel, model.StrikeChannel, model.SRStateChannel, model.SRXStateChannel, model.RefusedChannel, model.StrikeSelChannel, model.StrikeSelXChannel:
+	case model.OrdersChannel, model.PnLChannel, model.SignalChannel, model.RefusedChannel:
 		return true
 	}
 	return strings.HasPrefix(ch, model.AnalystChannelPref)

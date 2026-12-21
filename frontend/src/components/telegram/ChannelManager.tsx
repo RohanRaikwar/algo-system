@@ -221,6 +221,14 @@ export function ChannelManager({ onSaved }: { onSaved?: () => void }) {
                                                         />
                                                         Trail stop
                                                     </label>
+                                                    <label className="flex items-center gap-[8px] cursor-pointer" title="Trade this channel's next-day / BTST / 'for tomorrow' calls (parked and armed at the next session open). Off: such calls are refused.">
+                                                        <Switch
+                                                            checked={!!c.btst}
+                                                            onCheckedChange={v => update(c.chat_id, { btst: v || undefined })}
+                                                            aria-label="Trade BTST calls"
+                                                        />
+                                                        BTST
+                                                    </label>
                                                     <label className="flex items-center gap-[8px] cursor-pointer">
                                                         <Switch checked={!!c.paused} onCheckedChange={v => update(c.chat_id, { paused: v })} aria-label="Pause" />
                                                         Paused

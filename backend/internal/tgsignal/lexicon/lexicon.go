@@ -38,6 +38,7 @@ const (
 	KindHold        = "HOLD"
 	KindAdd         = "ADD"
 	KindBuy         = "BUY"
+	KindNextDay     = "NEXT_DAY"
 	KindResult      = "RESULT"
 	KindPromo       = "PROMO"
 )
@@ -45,7 +46,7 @@ const (
 // Kinds lists every intent kind.
 var Kinds = []string{KindActive, KindWait, KindExit, KindPartialBook, KindSLHit, KindTargetStep, KindAllTargets,
 	KindSLMove, KindCTC, KindTrail, KindSetTargets, KindEntryModify, KindCancel, KindHold, KindAdd, KindBuy,
-	KindResult, KindPromo}
+	KindNextDay, KindResult, KindPromo}
 
 // withNumbers are the kinds a strict message may carry prices with
 // ("Exit 28-29", "Active 191", "TGT 210/230").

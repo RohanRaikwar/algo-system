@@ -49,6 +49,9 @@ type TGSignal struct {
 	// Edited marks a call the caller changed after posting: a waiting
 	// call takes the new levels, an open trade only a higher stop.
 	Edited bool `json:"edited,omitempty"`
+	// ForNextDay marks a BTST / "for tomorrow" call: it is parked and armed
+	// at the next trading session's open instead of today.
+	ForNextDay bool `json:"for_next_day,omitempty"`
 	// Source is how the call was read: REGEX, AGREE (regex + LLM),
 	// LLM_ONLY. Review only.
 	Source string `json:"source,omitempty"`

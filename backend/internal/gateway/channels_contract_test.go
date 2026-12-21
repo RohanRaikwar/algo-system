@@ -52,9 +52,8 @@ func TestChannelListsAgree(t *testing.T) {
 // here as internal only.
 func TestEveryChannelClassified(t *testing.T) {
 	browser := []string{
-		model.SignalChannel, model.OrdersChannel, model.PnLChannel, model.StrikeChannel,
-		model.SRStateChannel, model.SRXStateChannel, model.RefusedChannel,
-		model.StrikeSelChannel, model.StrikeSelXChannel,
+		model.SignalChannel, model.OrdersChannel, model.PnLChannel,
+		model.RefusedChannel,
 		model.AnalystStateChannel, model.AnalystLevelsChannel,
 		model.AnalystBreakoutChannel, model.ReversalChannel,
 		model.TickChannelPrefix + "NSE:99926000",

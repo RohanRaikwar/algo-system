@@ -8,7 +8,7 @@ import (
 )
 
 func volTick(sec int64, price, qty, dayVol int64) model.Tick {
-	ts := time.Unix(1_700_000_000+sec, 0).UTC()
+	ts := marketOpenBase.Add(time.Duration(sec) * time.Second)
 	return model.Tick{Token: "OPT1", Exchange: "NFO", Price: price, Qty: qty, DayVolume: dayVol, TickTS: ts, EventTS: ts}
 }
 
@@ -58,7 +58,7 @@ func TestVolume_LowerCumulativeIgnoredBaselineKept(t *testing.T) {
 	}
 }
 
-// Without a cumulative figure (LTP mode, staging sim) fall back to LTQ.
+// Without a cumulative figure (LTP mode) fall back to LTQ.
 func TestVolume_FallsBackToLastTradedQtyWithoutDayVolume(t *testing.T) {
 	a := New()
 	ch := make(chan model.Candle, 10)

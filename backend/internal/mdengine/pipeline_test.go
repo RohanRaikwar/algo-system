@@ -264,29 +264,6 @@ func TestRecordIngest_TicksAndE2E(t *testing.T) {
 	}
 }
 
-func TestNewStagingIngest_RecordsSameMetricsAsProduction(t *testing.T) {
-	s, tc := newTestService(Config{SimWSURL: "ws://localhost:9001/ws"})
-
-	ing, err := s.newStagingIngest()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if ing.OnIngested == nil || ing.OnDrop == nil {
-		t.Fatal("staging ingest hooks not wired")
-	}
-
-	now := time.Now().UTC()
-	ing.OnIngested(&model.Tick{TickTS: now, EventTS: now.Add(-5 * time.Millisecond)})
-	ing.OnDrop()
-
-	if tc.ticks.n != 1 || len(tc.e2e.samples) != 1 {
-		t.Fatalf("TicksTotal=%d E2E samples=%d, want 1/1", tc.ticks.n, len(tc.e2e.samples))
-	}
-	if tc.wsDrop.n != 1 {
-		t.Fatalf("ws_tick drops = %d, want 1", tc.wsDrop.n)
-	}
-}
-
 func TestFilterCandles_KeepsOnlyListedTokens(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

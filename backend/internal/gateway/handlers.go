@@ -434,9 +434,8 @@ func RegisterRoutes(mux *http.ServeMux, hub *Hub, rdb *goredis.Client, ctx conte
 		strategyFilter := r.URL.Query().Get("strategy")
 
 		// Read signals from ALL journal SQLite databases.
-		// In staging mode only stratengine_ind runs (writes to STRAT_IND_JOURNAL_PATH),
-		// while in production stratengine also runs (writes to STRAT_JOURNAL_PATH).
-		// Query both and merge results.
+		// stratengine_ind writes to STRAT_IND_JOURNAL_PATH and stratengine writes
+		// to STRAT_JOURNAL_PATH. Query both and merge results.
 		type signalRecord struct {
 			ID          int64  `json:"id"`
 			Strategy    string `json:"strategy"`
@@ -512,43 +511,11 @@ func RegisterRoutes(mux *http.ServeMux, hub *Hub, rdb *goredis.Client, ctx conte
 		json.NewEncoder(w).Encode(allRecords)
 	})
 
-	// REST: strike info (resolved FNO instruments)
-	mux.HandleFunc("/api/strike", func(w http.ResponseWriter, r *http.Request) {
-		SetCORS(w, r)
-		w.Header().Set("Content-Type", "application/json")
-		if r.Method == "OPTIONS" {
-			w.WriteHeader(http.StatusOK)
-			return
-		}
-		val, err := rdb.Get(ctx, model.StrikeKey).Result()
-		if err != nil {
-			json.NewEncoder(w).Encode(map[string]interface{}{"resolved": false})
-			return
-		}
-		w.Write([]byte(val))
-	})
-
-	// REST: NIFTY50_SR strike selection (live greeks pick, rules, last pick)
 	// REST: Telegram calls (tgsignal health + latest messages read)
 	mux.HandleFunc("/api/telegram", makeTelegramHandler(rdb, ctx))
 	// Followed Telegram channels: list (GET) and edit (POST, TG_ADMIN_PIN).
 	mux.HandleFunc("/api/telegram/channels", makeTGChannelsHandler(redisTGChannelStore{rdb}, strings.TrimSpace(os.Getenv("TG_ADMIN_PIN"))))
 	mux.HandleFunc("/api/telegram/lexlearn", makeTGLexLearnHandler(redisLexStore{rdb}, strings.TrimSpace(os.Getenv("TG_ADMIN_PIN"))))
-
-	mux.HandleFunc("/api/strikesel", func(w http.ResponseWriter, r *http.Request) {
-		SetCORS(w, r)
-		w.Header().Set("Content-Type", "application/json")
-		if r.Method == "OPTIONS" {
-			w.WriteHeader(http.StatusOK)
-			return
-		}
-		val, err := rdb.Get(ctx, model.StrikeSelKey).Result()
-		if err != nil {
-			w.Write([]byte("null"))
-			return
-		}
-		w.Write([]byte(val))
-	})
 
 	// REST: P&L summary from stratengine
 	mux.HandleFunc("/api/pnl", func(w http.ResponseWriter, r *http.Request) {

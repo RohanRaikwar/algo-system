@@ -26,6 +26,18 @@ func lexStrict(text string, kinds ...string) bool {
 	return false
 }
 
+// saysNextDay: the call is for the next session, not today ("BTST",
+// "for tomorrow", "kal", "next day"). NEXT_DAY is a tag kind (never
+// strict), so scan the intents rather than the strict read.
+func saysNextDay(text string) bool {
+	for _, in := range lexicon.Read(text).Intents {
+		if in.Kind == lexicon.KindNextDay && !in.Negated {
+			return true
+		}
+	}
+	return false
+}
+
 // saysActive: the caller confirms the entry ("Active", "Active 215",
 // "entry le lo", "active ho gaya").
 func saysActive(text string) bool {

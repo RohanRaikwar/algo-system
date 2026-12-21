@@ -203,11 +203,7 @@ func (s *Service) Run(ctx context.Context) error {
 	go s.runOptionLeases(ctx)
 
 	// Start WS lifecycle
-	if s.cfg.StagingMode {
-		s.runStagingSession(ctx)
-	} else {
-		s.runProductionSession(ctx)
-	}
+	s.runProductionSession(ctx)
 
 	// Block until context cancelled
 	<-ctx.Done()

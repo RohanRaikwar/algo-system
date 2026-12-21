@@ -145,9 +145,6 @@ func (svc *Service) exitPolicyOwnerFor(name string) exitPolicyOwner {
 	if svc.exitPol.testOwners != nil {
 		return svc.exitPol.testOwners[name]
 	}
-	if sr := svc.srByName(name); sr != nil {
-		return sr
-	}
 	return nil
 }
 

@@ -46,9 +46,9 @@ type Config struct {
 	// ── FNO Order Execution ──
 	LiveOrders     bool   // true = place real orders, false = dry-run (log only)
 	OrderStream    bool   // follow Angel's order-status socket for faster fills (live only)
-	CallFNOToken   string // Angel One symbol token for CALL option (empty = dynamic strikes only)
+	CallFNOToken   string // static CALL token for the executor's contract fallback (empty = none)
 	CallFNOSymbol  string // trading symbol (e.g. "NIFTY05MAR2523000CE")
-	PutFNOToken    string // Angel One symbol token for PUT option  (empty = dynamic strikes only)
+	PutFNOToken    string // static PUT token for the executor's contract fallback (empty = none)
 	PutFNOSymbol   string // trading symbol (e.g. "NIFTY05MAR2523000PE")
 	FNOExchange    string // exchange ("NFO")
 	FNOOrderType   string // "MARKET" or "LIMIT"
@@ -79,12 +79,6 @@ type Config struct {
 	AngelClientID string
 	AngelPassword string
 	AngelTOTP     string
-
-	// ── Dynamic Strike Selection ──
-	DynamicStrikes bool // true = auto-resolve ATM CE/PE at market open
-
-	// ── End of day ──
-	EODExitTime string // "HH:MM" IST: auto-exit all positions and stop entries (default 15:15)
 
 	// ── Signal-Time Option Automation ──
 	// ── Entry quality checks (need the option chain; env names keep their
@@ -141,9 +135,6 @@ type Config struct {
 	// TGExitAllAtT1 (STRAT_TG_EXIT_ALL_AT_T1, default on): paper and real
 	// trades sell everything at the first target.
 	TGExitAllAtT1 bool
-	// TGTargetEarlyPaise (STRAT_TG_TARGET_EARLY_PAISE, default 200 = ₹2):
-	// a target sells this much below the target price.
-	TGTargetEarlyPaise int64
 	// TGTargetHold (STRAT_TG_TARGET_HOLD, default 3s, 0 = off): a call
 	// armed on the regex with default targets does not exit at a target
 	// for this long after publish, so the LLM's targets can come first.
@@ -164,52 +155,6 @@ type Config struct {
 	// STRAT_TG_WAIT_ACTIVE=TELEGRAM_SIGNAL,TG_VIKASH,TG_TCI
 	TGWaitActive []string
 
-	// ── NIFTY50_SR: regime-aware support/resistance, paper only. Off by
-	// default since Nov 26 2026 (Telegram only); STRAT_SR_ENABLED=true turns
-	// it and SENSEX_SR/BANKNIFTY_SR back on. ──
-	SREnabled       bool
-	SRMaxDayLossPts int64   // stop entries after this many index paise lost today, 0 = off
-	SRDeltaMin      float64 // bought strike |delta| band, from the live chain
-	SRDeltaMax      float64
-	// SR strike selection (old path and option picker): theta over
-	// PickHoldMinutes ≤ this % of |delta| × target move, 0 = off.
-	// SRViewTargetMove (index paise) is the target for the live strike
-	// view, which has no signal.
-	SRThetaMaxGainPct float64
-	SRViewTargetMove  int64
-	SRMaxGamma        float64 // gamma cap within SRGammaDTE days of expiry, 0 = off
-	SRGammaDTE        int
-	SRMinDTE          int // buy the nearest expiry at least this many days out (2 = Monday skips Tuesday)
-	// SR day extreme: no CALL at ≥ SRDayExtremePct % of today's range after
-	// SRDayRunPts (paise) up from the low; SRDayExtremePuts mirrors it.
-	SRDayExtremePct  int64
-	SRDayRunPts      int64
-	SRDayExtremePuts bool
-	SRDayExtremeFrom int // IST minute the day-extreme check starts
-	// SR sideways box: no pullback/retest entry while the last SRBoxBars
-	// 5m bars span ≤ SRBoxATRPct % of the 15m ATR. 0 = off.
-	SRBoxBars   int
-	SRBoxATRPct int64
-	SRGateMode  string // warn (default: flag the entry) | block
-	// SR liquidity sweep (warning only): a 1m wick ≥ SRSweepMinWickPts
-	// (paise) through a key level that closes back inside. 0 = off.
-	SRSweepMinWickPts  int64
-	SRSweepCooldownMin int
-	SRSweepWarnMin     int
-	FNOTargetPct       int64 // paper premium target above entry, % (0 = none)
-	// SR support stop: at breakeven the stop goes under the nearest strong
-	// support (≥ SRSupportStopTouches touches) by SRSupportStopZonePts
-	// instead of to entry. off | breakeven | trail.
-	SRSupportStopMode    string
-	SRSupportStopTouches int
-	SRSupportStopZonePts int64 // paise
-	// SR entry advice (WATCH_BUY, signal only, never an order): fast-EMA
-	// pullback and break continuation on strong-trend days.
-	SRAdvicePullFastEMA   bool
-	SRAdviceContinueMin   int
-	SRAdviceMaxRiskATRPct int64
-	SRStrongTrendADX      float64
-
 	// ExitWatchAuto: strategies exitwatch's exit requests may close
 	// (cmd:exitwatch:exit). NIFTY50_FNO is always refused.
 	ExitWatchAuto []string
@@ -218,26 +163,14 @@ type Config struct {
 	ExitPolicyFile string
 	ExitPolicyDB   string
 
-	// ── Global option picker (internal/optionpicker) ──
-	PickerMode       string        // off | shadow (log decisions only) | on (picker chooses the contract)
-	PickMaxSpreadPct float64       // (ask−bid)/mid × 100 ceiling
-	PickMaxQuoteAge  time.Duration // bid/ask older than this is not tradable
-	PickMaxChainAge  time.Duration // greeks snapshot older than this refuses selection
-
 	// EntryChainMaxAge: an entry uses the cached option chain only; older
 	// than this refuses the entry and starts a background refresh.
 	EntryChainMaxAge time.Duration
-	PickRank         string  // delta (closest to band middle) | return (highest expected return on premium)
-	PickHoldMinutes  float64 // real trade hold (1–5h, mostly 3–4h): theta rule and return rank decay term
 
 	PaperSlippageBps      int64 // paper fills cross the spread: LTP ± max(LTP×bps/10000, min)
 	PaperSlippageMinPaise int64
 	WarmupDays            int    // calendar days of 1m history replayed at startup
 	SQLitePath            string // candle store for warmup
-
-	OptionAutomation bool   // true = choose expiry/strike per BUY signal using greeks
-	OptionHoldType   string // intraday / carry
-	ExpectedIVMove   string // rise / neutral / fall
 }
 
 // LoadConfig reads configuration from environment variables.
@@ -291,9 +224,6 @@ func LoadConfig() Config {
 		AngelPassword: config.GetEnv("ANGEL_PASSWORD", ""),
 		AngelTOTP:     config.GetEnv("ANGEL_TOTP_SECRET", ""),
 
-		// Dynamic strikes
-		DynamicStrikes: config.GetEnvBool("STRAT_DYNAMIC_STRIKES", false),
-		EODExitTime:    config.GetEnv("STRAT_EOD_EXIT_TIME", "15:15"),
 		// Entry quality checks
 		RangeDeltaGuard:       config.GetEnvBool("STRAT_RANGE_DELTA_GUARD", true),
 		RangeMinLiquidity:     config.GetEnvInt64("STRAT_RANGE_MIN_LIQUIDITY", 5000),
@@ -319,55 +249,17 @@ func LoadConfig() Config {
 		TGLots:                config.GetEnvInt64("STRAT_TG_LOTS", 3),
 		TGT1ExitLots:          config.GetEnvInt64("STRAT_TG_T1_EXIT_LOTS", 2),
 		TGExitAllAtT1:         config.GetEnvBool("STRAT_TG_EXIT_ALL_AT_T1", true),
-		TGTargetEarlyPaise:    config.GetEnvInt64("STRAT_TG_TARGET_EARLY_PAISE", 200),
 		TGTargetHold:          getEnvDuration("STRAT_TG_TARGET_HOLD", 3*time.Second),
 		TGDefaultTargetLots:   config.GetEnvInt64("STRAT_TG_DEFAULT_TARGET_LOTS", 1),
 		TGLotsByIndex:         parseLotsByIndex(config.GetEnv("STRAT_TG_LOTS_BY_INDEX", defaultTGLotsByIndex)),
-		SREnabled:             config.GetEnvBool("STRAT_SR_ENABLED", false),
-		SRMaxDayLossPts:       config.GetEnvInt64("STRAT_SR_MAX_DAY_LOSS_PAISE", 6000),
-		SRDeltaMin:            getEnvFloat("STRAT_SR_DELTA_MIN", 0.45),
-		SRDeltaMax:            getEnvFloat("STRAT_SR_DELTA_MAX", 0.60),
-		SRThetaMaxGainPct:     getEnvFloat("STRAT_SR_THETA_MAX_GAIN_PCT", 25),
-		SRViewTargetMove:      config.GetEnvInt64("STRAT_SR_VIEW_TARGET_PAISE", 3000),
-		SRMaxGamma:            getEnvFloat("STRAT_SR_MAX_GAMMA", 0.005),
-		SRGammaDTE:            config.GetEnvInt("STRAT_SR_GAMMA_DTE", 1),
-		SRMinDTE:              config.GetEnvInt("STRAT_SR_MIN_DTE", 2),
-		SRDayExtremePct:       config.GetEnvInt64("STRAT_SR_DAY_EXTREME_PCT", 80),
-		SRDayRunPts:           config.GetEnvInt64("STRAT_SR_DAY_RUN_PAISE", 6000),
-		SRDayExtremePuts:      config.GetEnvBool("STRAT_SR_DAY_EXTREME_PUTS", false),
-		SRDayExtremeFrom:      config.GetEnvInt("STRAT_SR_DAY_EXTREME_FROM_MIN", 10*60+30),
-		SRBoxBars:             config.GetEnvInt("STRAT_SR_BOX_BARS", 6),
-		SRBoxATRPct:           config.GetEnvInt64("STRAT_SR_BOX_ATR_PCT", 150),
-		SRGateMode:            config.GetEnv("STRAT_SR_GATE_MODE", "warn"),
-		SRSweepMinWickPts:     config.GetEnvInt64("STRAT_SR_SWEEP_MIN_WICK_PAISE", 500),
-		SRSweepCooldownMin:    config.GetEnvInt("STRAT_SR_SWEEP_COOLDOWN_MIN", 15),
-		SRSweepWarnMin:        config.GetEnvInt("STRAT_SR_SWEEP_WARN_MIN", 5),
-		FNOTargetPct:          config.GetEnvInt64("STRAT_FNO_TARGET_PCT", 40),
-		SRSupportStopMode:     config.GetEnv("STRAT_SR_SUPPORT_STOP", "breakeven"),
-		SRSupportStopTouches:  config.GetEnvInt("STRAT_SR_SUPPORT_STOP_TOUCHES", 3),
-		SRSupportStopZonePts:  config.GetEnvInt64("STRAT_SR_SUPPORT_STOP_ZONE_PAISE", 300),
-		SRAdvicePullFastEMA:   config.GetEnvBool("STRAT_SR_ADVICE_PULL_FAST_EMA", true),
-		SRAdviceContinueMin:   config.GetEnvInt("STRAT_SR_ADVICE_CONTINUE_MIN", 15),
-		SRAdviceMaxRiskATRPct: config.GetEnvInt64("STRAT_SR_ADVICE_MAX_RISK_ATR_PCT", 150),
-		SRStrongTrendADX:      getEnvFloat("STRAT_SR_STRONG_TREND_ADX", 30),
 		ExitWatchAuto:         splitList(config.GetEnv("STRAT_EXITWATCH_AUTO", "")),
 		ExitPolicyFile:        config.GetEnv("STRAT_EXITPOLICY_FILE", "config/exitpolicy.json"),
 		ExitPolicyDB:          config.GetEnv("STRAT_EXITPOLICY_DB", "data/exitpolicy.db"),
-		PickerMode:            config.GetEnv("STRAT_PICKER_MODE", "shadow"),
-		PickMaxSpreadPct:      getEnvFloat("STRAT_PICK_MAX_SPREAD_PCT", 2),
-		PickMaxQuoteAge:       getEnvDuration("STRAT_PICK_MAX_QUOTE_AGE", 3*time.Second),
-		PickMaxChainAge:       getEnvDuration("STRAT_PICK_MAX_CHAIN_AGE", 2*time.Minute),
 		EntryChainMaxAge:      getEnvDuration("STRAT_ENTRY_CHAIN_MAX_AGE", defaultEntryChainMaxAge),
-		PickRank:              config.GetEnv("STRAT_PICK_RANK", "return"),
-		PickHoldMinutes:       getEnvFloat("STRAT_PICK_HOLD_MIN", 240),
 		PaperSlippageBps:      config.GetEnvInt64("STRAT_PAPER_SLIPPAGE_BPS", 50),
 		PaperSlippageMinPaise: config.GetEnvInt64("STRAT_PAPER_SLIPPAGE_MIN_PAISE", 50),
 		WarmupDays:            config.GetEnvInt("STRAT_RANGE_WARMUP_DAYS", 5),
 		SQLitePath:            config.GetEnv("SQLITE_PATH", "data/candles.db"),
-		// Signal-time option automation
-		OptionAutomation: config.GetEnvBool("STRAT_OPTION_AUTOMATION", false),
-		OptionHoldType:   config.GetEnv("STRAT_OPTION_HOLD_TYPE", "intraday"),
-		ExpectedIVMove:   config.GetEnv("STRAT_EXPECTED_IV_MOVE", "neutral"),
 	}
 
 	// Parse token keys
@@ -390,56 +282,10 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("STRAT_LIVE_ORDERS=true requires all Angel One credentials (ANGEL_API_KEY, ANGEL_CLIENT_CODE, ANGEL_PASSWORD, ANGEL_TOTP_SECRET)")
 		}
 	}
-	// DynamicStrikes works in both live and paper-trading modes.
-	// In paper mode (LiveOrders=false), a standalone SmartConnect session
-	// is created using Angel credentials for ATM strike resolution.
-	if c.DynamicStrikes {
-		if c.AngelAPIKey == "" || c.AngelClientID == "" || c.AngelPassword == "" || c.AngelTOTP == "" {
-			return fmt.Errorf("STRAT_DYNAMIC_STRIKES=true requires Angel One credentials (ANGEL_API_KEY, ANGEL_CLIENT_CODE, ANGEL_PASSWORD, ANGEL_TOTP_SECRET)")
-		}
-	}
-	if !c.DynamicStrikes && (c.CallFNOToken == "" || c.PutFNOToken == "") {
-		return fmt.Errorf("STRAT_DYNAMIC_STRIKES=false requires STRAT_CALL_FNO_TOKEN and STRAT_PUT_FNO_TOKEN")
-	}
-	if c.OptionAutomation && !c.DynamicStrikes {
-		return fmt.Errorf("STRAT_OPTION_AUTOMATION=true requires STRAT_DYNAMIC_STRIKES=true")
-	}
-	if c.EODExitTime != "" {
-		h, m, err := parseHHMM(c.EODExitTime)
-		if err != nil {
-			return fmt.Errorf("STRAT_EOD_EXIT_TIME: %w", err)
-		}
-		if h*60+m >= eodMarketCloseHour*60+eodMarketCloseMin {
-			return fmt.Errorf("STRAT_EOD_EXIT_TIME=%s must be before the 15:30 market close", c.EODExitTime)
-		}
-	}
-	switch c.PickerMode {
-	case "", "off", "shadow", "on":
-	default:
-		return fmt.Errorf("STRAT_PICKER_MODE=%q: want off, shadow or on", c.PickerMode)
-	}
-	switch c.PickRank {
-	case "", "delta", "return":
-	default:
-		return fmt.Errorf("STRAT_PICK_RANK=%q: want delta or return", c.PickRank)
-	}
 	if len(c.SubscribeTokenKeys) == 0 {
 		return fmt.Errorf("no index to subscribe (INDEX_TOKEN)")
 	}
 	return nil
-}
-
-// 15:15: after NIFTY50_SR's own time exit (15:10),
-// with 15 minutes left before the 15:30 close.
-const defaultEODExitHour, defaultEODExitMin = 15, 15
-
-// parseHHMM parses a 24-hour "HH:MM" time of day.
-func parseHHMM(v string) (int, int, error) {
-	t, err := time.Parse("15:04", strings.TrimSpace(v))
-	if err != nil {
-		return 0, 0, fmt.Errorf("want HH:MM, got %q", v)
-	}
-	return t.Hour(), t.Minute(), nil
 }
 
 func getEnvFloat(key string, def float64) float64 {

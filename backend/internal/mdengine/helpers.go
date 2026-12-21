@@ -2,8 +2,6 @@ package mdengine
 
 import (
 	"context"
-	"log"
-	"strconv"
 	"strings"
 	"time"
 
@@ -49,24 +47,6 @@ func splitString(s, sep string) []string {
 		}
 	}
 	return result
-}
-
-// parseTFsFromEnv parses comma-separated TF seconds for staging mode.
-func parseTFsFromEnv(s string) []int {
-	var tfs []int
-	for _, p := range strings.Split(s, ",") {
-		p = strings.TrimSpace(p)
-		if p == "" {
-			continue
-		}
-		n, err := strconv.Atoi(p)
-		if err != nil || n <= 0 {
-			log.Printf("[mdengine] skipping invalid TF %q", p)
-			continue
-		}
-		tfs = append(tfs, n)
-	}
-	return tfs
 }
 
 // parseCandleTokens parses a comma-separated list of tokens into a set (map).

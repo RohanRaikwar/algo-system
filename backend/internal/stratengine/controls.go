@@ -266,8 +266,8 @@ func (svc *Service) startKeepWarm(ctx context.Context) {
 // startOrderStream follows Angel's order-status socket (STRAT_ORDER_WS) and
 // feeds its pushes to the executor, so fills and stop hits are seen at once
 // instead of at the next order-book poll. REST polling stays as the
-// fallback. Live sessions only: paper and staging never connect (Angel
-// allows 3 sockets per client code).
+// fallback. Live sessions only: paper never connects (Angel allows 3
+// sockets per client code).
 func (svc *Service) startOrderStream(ctx context.Context) {
 	if !svc.cfg.OrderStream {
 		svc.orderWS.setStatus(orderWSOff)

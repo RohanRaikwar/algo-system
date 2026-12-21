@@ -4,7 +4,6 @@ import { useAppStore } from '../store/useAppStore';
 import { useCandleStore } from '../store/useCandleStore';
 import { useLiveOrderStore } from '../store/useLiveOrderStore';
 import { useSignalStore } from '../store/useSignalStore';
-import { useStrikeStore } from '../store/useStrikeStore';
 import { useAnalystStore } from '../store/useAnalystStore';
 import { parseChannel, reconnectDelay, fmtTime, IST_OFFSET } from '../utils/helpers';
 import {
@@ -19,10 +18,8 @@ import type {
     SubscribeMsg, IndicatorSpecMsg,
 } from '../types/ws';
 import type { LiveOrdersPayload, SignalPayload } from '../types/signal';
-import { useSRStore, parseSRView, parseSRXViews } from '../store/useSRStore';
 import { useOptionLTPStore } from '../store/useOptionLTPStore';
 import { useRefusedStore, parseRefusedView } from '../store/useRefusedStore';
-import { useStrikeSelStore, parseStrikeSelView, parseStrikeSelXViews } from '../store/useStrikeSelStore';
 import { listPaneSubs } from '../services/paneSubscriptions';
 
 /**
@@ -332,17 +329,6 @@ export function useWebSocket() {
                 }
             }
 
-            // ── Strike Info (pub:strike channel) ──
-            if (envelope.channel === 'pub:strike' && envelope.data) {
-                let strikeData = envelope.data;
-                if (typeof strikeData === 'string') {
-                    try { strikeData = JSON.parse(strikeData); } catch { /* ignore */ }
-                }
-                if (strikeData && (strikeData as Record<string, unknown>).resolved) {
-                    useStrikeStore.getState().setStrike(strikeData as import('../store/useStrikeStore').StrikeInfo);
-                }
-                return;
-            }
 
             // ── Market Analyst Events (pub:analyst:*) ──
             if (envelope.channel?.startsWith('pub:analyst:') && envelope.data) {
@@ -365,35 +351,10 @@ export function useWebSocket() {
                 return;
             }
 
-            // ── SR strategy view (pub:sr channel, full state) ──
-            if (envelope.channel === 'pub:sr' && envelope.data) {
-                const view = parseSRView(envelope.data);
-                if (view) useSRStore.getState().setView(view);
-                return;
-            }
-            // ── SR on other underlyings (pub:srx, full state by index key) ──
-            if (envelope.channel === 'pub:srx' && envelope.data) {
-                const views = parseSRXViews(envelope.data);
-                if (views) useSRStore.getState().setExtra(views);
-                return;
-            }
-
             // ── Refused entries (pub:refused channel, full state) ──
             if (envelope.channel === 'pub:refused' && envelope.data) {
                 const view = parseRefusedView(envelope.data);
                 if (view) useRefusedStore.getState().setView(view);
-                return;
-            }
-
-            // ── SR strike selection (pub:strikesel channel, full state) ──
-            if (envelope.channel === 'pub:strikesel' && envelope.data) {
-                const view = parseStrikeSelView(envelope.data);
-                if (view) useStrikeSelStore.getState().setView(view);
-                return;
-            }
-            if (envelope.channel === 'pub:strikeselx' && envelope.data) {
-                const views = parseStrikeSelXViews(envelope.data);
-                if (views) useStrikeSelStore.getState().setExtra(views);
                 return;
             }
 
@@ -452,13 +413,6 @@ export function useWebSocket() {
                 const tickPrice = (tickPayload.price as number) || (tickPayload.close as number) || 0;
                 if (tickToken && tickPrice > 0) {
                     if (parsed.type === 'tick') useOptionLTPStore.getState().setLTP(tickToken, tickPrice);
-                    const strikeState = useStrikeStore.getState();
-                    if (strikeState.strike?.call?.token === tickToken) {
-                        strikeState.setCallLTP(tickPrice);
-                    }
-                    if (strikeState.strike?.put?.token === tickToken) {
-                        strikeState.setPutLTP(tickPrice);
-                    }
                 }
             }
 
@@ -639,21 +593,9 @@ export function useWebSocket() {
                     if (u.channel === 'pub:orders') {
                         const orders = (u.data as LiveOrdersPayload)?.orders;
                         useLiveOrderStore.getState().setOrders(Array.isArray(orders) ? orders : []);
-                    } else if (u.channel === 'pub:sr') {
-                        const view = parseSRView(u.data);
-                        if (view) useSRStore.getState().setView(view);
-                    } else if (u.channel === 'pub:srx') {
-                        const views = parseSRXViews(u.data);
-                        if (views) useSRStore.getState().setExtra(views);
                     } else if (u.channel === 'pub:refused') {
                         const view = parseRefusedView(u.data);
                         if (view) useRefusedStore.getState().setView(view);
-                    } else if (u.channel === 'pub:strikesel') {
-                        const view = parseStrikeSelView(u.data);
-                        if (view) useStrikeSelStore.getState().setView(view);
-                    } else if (u.channel === 'pub:strikeselx') {
-                        const views = parseStrikeSelXViews(u.data);
-                        if (views) useStrikeSelStore.getState().setExtra(views);
                     } else if (u.channel === 'pub:pnl') {
                         // PnL is consumed by ws:message listeners.
                         window.dispatchEvent(new CustomEvent('ws:message', {

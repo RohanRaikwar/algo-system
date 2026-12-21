@@ -10,6 +10,7 @@ const STAGES: Record<string, string> = {
     FILLED: 'filled',
     ENTRY_REFUSED: 'entry refused',
     DROPPED: 'dropped',
+    PARKED: 'parked',
 };
 
 /** A duration: "450ms", "2.1s", "41s", "3m 05s". */
@@ -150,6 +151,7 @@ export type EventTone = 'profit' | 'loss' | 'warn' | 'accent' | 'muted';
 /** Colour of an event row's dot. */
 export function eventTone(event: string): EventTone {
     if (event === 'AT_STOP_WAITING') return 'warn';
+    if (event === 'PARKED') return 'accent';
     if (/^(ENTERED|FILLED|TARGET|T\d|BOOKED)/.test(event)) return 'profit';
     if (/(REFUSED|DROPPED|STOP|SL_HIT|ERROR|FAILED|REJECT)/.test(event)) return 'loss';
     if (/^(EXIT|PARTIAL_EXIT|CLOSED)/.test(event)) return 'warn';

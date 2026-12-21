@@ -144,20 +144,13 @@ func (svc *Service) optChainViews(im optChainMaster, prev map[string]model.OptCh
 		}
 	}
 	add(prim, primGreeks)
-	// Every index in INDEX_TOKEN gets a chain, whether or not its SR
-	// strategy runs (STRAT_SR_ENABLED=false leaves srExtras empty). Greeks
-	// come from a running SR instance's cached chain when there is one.
-	greeksOf := make(map[string][]instruments.OptionContract, len(svc.srExtras))
-	for _, ex := range svc.srExtras {
-		ex.mu.Lock()
-		greeksOf[ex.prof.Key] = ex.chain
-		ex.mu.Unlock()
-	}
+	// Every index in INDEX_TOKEN gets a chain from the instrument master,
+	// priced on request by the gateway. No greeks for the extra underlyings.
 	for _, p := range underlying.All() {
 		if p.Key == prim.Key {
 			continue
 		}
-		add(p, greeksOf[p.Key])
+		add(p, nil)
 	}
 	return out
 }

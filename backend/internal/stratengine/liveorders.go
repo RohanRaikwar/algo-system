@@ -59,13 +59,10 @@ func liveOrderKey(strategyName string, side strategy.PositionSide) string {
 	return strategyName + "|" + string(side)
 }
 
-func (svc *Service) seedLiveOrdersFromStrategies() {
-	for _, sr := range svc.srAll() {
-		if pos := sr.CurrentFNOPosition(); pos != nil {
-			svc.setLiveOrderFromPosition(sr.Name(), pos)
-		}
-	}
-}
+// seedLiveOrdersFromStrategies seeds the live-orders view from open
+// strategy positions. Telegram trades are seeded on restore, so there is
+// nothing to seed here.
+func (svc *Service) seedLiveOrdersFromStrategies() {}
 
 func (svc *Service) setLiveOrderFromPosition(strategyName string, pos *strategy.LiveFNOPosition) {
 	if pos == nil || pos.Side == strategy.SideNone || pos.EntryPrice <= 0 {
@@ -186,13 +183,7 @@ func (svc *Service) updateLiveOrdersFromTick(ctx context.Context, tick model.Tic
 }
 
 func (svc *Service) stopConfig(strategyName string) (hardSL, trailSL, trailStart float64, ok bool) {
-	switch {
-	case svc.srByName(strategyName) != nil:
-		cfg := svc.srByName(strategyName).Config()
-		return float64(cfg.FNOHardSLPct), float64(cfg.FNOTrailSLPct), float64(cfg.FNOTrailStartPct), true
-	default:
-		return 0, 0, 0, false
-	}
+	return 0, 0, 0, false
 }
 
 // computeLiveStoploss computes the SL price for a live FNO order.
@@ -300,19 +291,6 @@ func (svc *Service) addPositionLevels(p *liveOrderPayload) {
 	p.Real = svc.isRealStrategy(p.StrategyName)
 	if strategy.IsTelegramStrategy(p.StrategyName) {
 		svc.addTGLevels(p)
-		return
-	}
-	sr := svc.srByName(p.StrategyName)
-	if sr == nil || p.Leg != "" {
-		return
-	}
-	pos := sr.CurrentFNOPosition()
-	if pos == nil || pos.Side != p.Side {
-		return
-	}
-	p.TargetPrice, p.IndexStop, p.IndexTarget, p.Manual = pos.Target, pos.IndexStop, pos.IndexTarget, pos.Manual
-	if pos.ManualSL > 0 {
-		p.StoplossPrice, p.StoplossKind = pos.ManualSL, "MANUAL"
 	}
 }
 

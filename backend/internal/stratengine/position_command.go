@@ -46,9 +46,6 @@ func (svc *Service) positionCommand(payload string, now time.Time) (*strategy.Si
 }
 
 func (svc *Service) positionCommanderFor(name string) positionCommander {
-	if sr := svc.srByName(name); sr != nil {
-		return sr
-	}
 	if tg := svc.tgByName(name); tg != nil {
 		return tg
 	}

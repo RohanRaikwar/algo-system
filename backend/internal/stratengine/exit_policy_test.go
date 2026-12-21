@@ -24,15 +24,15 @@ func (f *fakeOwner) ProtectArmed(strategy.PositionSide) bool { return f.armed }
 
 var epT0 = time.Date(2026, 10, 7, 10, 0, 0, 0, time.FixedZone("IST", 5*3600+1800))
 
-// policySvc: SR acts, RANGE shadows, confirm 1 minute; sent signals are
-// captured instead of going to the engine.
+// policySvc: NIFTY50_SR acts, every other strategy is unlisted (shadow),
+// confirm 1 minute; sent signals are captured instead of going to the engine.
 func policySvc(t *testing.T, owners map[string]*fakeOwner) (*Service, *[]strategy.Signal) {
 	t.Helper()
-	cfg := exitpolicy.DefaultConfig()
-	for name, sc := range cfg.Strategies {
-		sc.Theta.ConfirmMin = 1
-		cfg.Strategies[name] = sc
-	}
+	th := exitpolicy.DefaultThetaConfig()
+	th.ConfirmMin = 1
+	cfg := exitpolicy.Config{Strategies: map[string]exitpolicy.StrategyConfig{
+		"NIFTY50_SR": {Mode: exitpolicy.ModeAct, Theta: th},
+	}}
 	var sent []strategy.Signal
 	svc := &Service{}
 	svc.exitPol.init(cfg, nil)

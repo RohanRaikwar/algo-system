@@ -34,7 +34,7 @@ type tokenClock struct {
 // last-traded quantity would miss trades between packets. The first tick
 // only sets the baseline (volume before we connected isn't this candle's),
 // and a lower cumulative (reordered packet) adds nothing and keeps the
-// baseline. Without a cumulative figure (LTP mode, staging) it falls back
+// baseline. Without a cumulative figure (LTP mode) it falls back
 // to the last traded quantity.
 func (tc *tokenClock) tickVolume(t model.Tick) int64 {
 	if t.DayVolume <= 0 {
@@ -71,11 +71,6 @@ type Aggregator struct {
 	// ReorderBuffer is the duration to hold out-of-order ticks before
 	// considering their bucket finalized. Default: 300ms.
 	ReorderBuffer time.Duration
-
-	// MarketCloseGate, when true, prevents new candle creation after 15:30 IST.
-	// Post-close ticks merge into the last candle instead. Default: false.
-	// Set to true in production (mdengine) to avoid spurious 15:30 candles.
-	MarketCloseGate bool
 
 	// Event-time watermark tracking, per token (key = "exchange:token").
 	clocks    map[string]*tokenClock
@@ -155,7 +150,7 @@ func (a *Aggregator) processTick(tick model.Tick, candleCh chan<- model.Candle) 
 	// grace period. Instead of creating a new candle at 15:30, merge the
 	// tick into the last candle's Close/High/Low so the closing auction
 	// price is captured correctly without producing a spurious candle.
-	if a.MarketCloseGate && !markethours.IsMarketOpen(canonicalTS) {
+	if !markethours.IsMarketOpen(canonicalTS) {
 		state, exists := a.states[key]
 		if exists {
 			c := &state.candle

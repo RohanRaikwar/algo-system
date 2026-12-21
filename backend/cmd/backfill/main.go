@@ -71,10 +71,6 @@ func main() {
 
 // fetch fills missing 1m candles from Angel (production only).
 func fetch(ctx context.Context, bcfg backfill.Config, db *sql.DB) {
-	if strings.EqualFold(config.GetEnv("STAGING_MODE", "false"), "true") {
-		log.Println("[backfill] staging: simulated feed, nothing to fetch")
-		return
-	}
 	cfg := config.Load()
 	if cfg.AngelAPIKey == "" || cfg.AngelClientCode == "" || cfg.AngelPassword == "" || cfg.AngelTOTPSecret == "" {
 		log.Println("[backfill] no Angel credentials; fetch skipped")

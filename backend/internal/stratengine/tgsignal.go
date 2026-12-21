@@ -46,6 +46,11 @@ func (svc *Service) tgSignalLoop(ctx context.Context) {
 		}
 		tg := svc.tgForChat(call.ChatID)
 		res, err := svc.armTGSignal(ctx, call, now)
+		if err == nil && res == strategy.TGParked {
+			log.Printf("[stratengine] 🌙 telegram call %s parked for the next session (BTST/for tomorrow)", call.Key())
+			svc.publishTGOutcome(ctx, call.Key(), "PARKED", "BTST / for tomorrow — will arm at the next session open")
+			return
+		}
 		if err != nil && res == strategy.TGEditIgnored {
 			// An edit of a call we hold: the trade goes on, so this is
 			// not a refusal (that would close the call's context).
@@ -273,10 +278,22 @@ func (svc *Service) armTGSignal(ctx context.Context, call model.TGSignal, now ti
 	if svc.tgIsPaused(call.ChatID) {
 		return "", fmt.Errorf("channel %d is paused on the dashboard", call.ChatID)
 	}
+	// BTST / "for tomorrow": trade it only if the channel opted in on the
+	// dashboard (default off). When on, park it and arm at the next
+	// session's open (nextDayArmLoop) instead of trading it today.
+	if call.ForNextDay {
+		if !svc.tgAllowsBTST(call.ChatID) {
+			return "", fmt.Errorf("next-day/BTST call: channel %d does not trade BTST (enable it on the dashboard)", call.ChatID)
+		}
+		if err := svc.parkNextDay(ctx, call); err != nil {
+			return "", fmt.Errorf("park next-day call: %w", err)
+		}
+		return strategy.TGParked, nil
+	}
 	if !call.ReceivedAt.IsZero() && now.Sub(call.ReceivedAt) > tgSignalMaxAge {
 		return "", fmt.Errorf("stale call from %s", call.ReceivedAt.Format(time.RFC3339))
 	}
-	if !markethours.IsMarketOpen(now) || svc.pastEODCutoff(now) {
+	if !markethours.IsMarketOpen(now) {
 		return "", fmt.Errorf("market closed")
 	}
 	prof, info, err := svc.tgContract(call, now)
@@ -487,7 +504,6 @@ func (svc *Service) tgStrategyConfig(cfg Config) strategy.TelegramSignalConfig {
 		Lots:              max(cfg.TGLots, 0),
 		T1ExitLots:        max(cfg.TGT1ExitLots, 0),
 		ExitAllAtT1:       cfg.TGExitAllAtT1,
-		TargetEarlyPaise:  max(cfg.TGTargetEarlyPaise, 0),
 		TargetHold:        cfg.TGTargetHold,
 		DefaultTargetLots: max(cfg.TGDefaultTargetLots, 0),
 		LotsByIndex:       cfg.TGLotsByIndex,
@@ -546,10 +562,8 @@ func (svc *Service) tgIndexOf(key string) (token, exchange string) {
 		p := underlying.Primary()
 		return p.IndexToken, p.IndexExchange
 	}
-	for _, ex := range svc.srExtras {
-		if ex.prof.Key == key {
-			return ex.prof.IndexToken, ex.prof.IndexExchange
-		}
+	if ex := svc.extraFor(key); ex != nil {
+		return ex.prof.IndexToken, ex.prof.IndexExchange
 	}
 	return "", ""
 }
@@ -567,10 +581,7 @@ func (svc *Service) tgContract(call model.TGSignal, now time.Time) (underlying.P
 		info, err := svc.resolveEntryContract(now, time.Time{}, call.Strike, call.OptionType)
 		return prof, info, err
 	}
-	for _, ex := range svc.srExtras {
-		if ex.prof.Key != call.Underlying {
-			continue
-		}
+	if ex := svc.extraFor(call.Underlying); ex != nil {
 		if info, ok := svc.extraOffline(ex, now, today, call.Strike, call.OptionType); ok {
 			return ex.prof, info, nil
 		}
@@ -907,11 +918,10 @@ var tgReleaseAfter = time.Minute
 
 // releaseTGContractLater unsubscribes the option contract of an ended
 // call after tgReleaseAfter, unless a Telegram call or trade still uses
-// it. With the SR strategies on, contracts may be shared with their
-// ladders, so nothing is released.
+// it.
 func (svc *Service) releaseTGContractLater(callKey string) {
 	c, ok := svc.tgContracts.get(callKey)
-	if !ok || c.Token == "" || svc.cfg.SREnabled || svc.redisWriter == nil {
+	if !ok || c.Token == "" || svc.redisWriter == nil {
 		return
 	}
 	time.AfterFunc(tgReleaseAfter, func() {

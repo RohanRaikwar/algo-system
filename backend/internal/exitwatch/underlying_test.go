@@ -24,14 +24,3 @@ func TestModelFor_ScalesSENSEXOnly(t *testing.T) {
 		t.Fatalf("reload not rescaled: %d", e.modelFor("99919000").RejectMinPaise)
 	}
 }
-
-func TestParseOurSRXLevels(t *testing.T) {
-	sets, err := parseOurSRXLevels([]byte(`{"BSE:99919000":{"key":"BSE:99919000","levels":[{"price":8420000,"source":"pdh"}]}}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	ls := sets["99919000"].levels
-	if len(ls) != 1 || ls[0].Price != 8420000 || ls[0].Type != ourSRPrefix+"pdh" {
-		t.Fatalf("levels = %+v", sets)
-	}
-}

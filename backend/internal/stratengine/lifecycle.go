@@ -5,14 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"sort"
 	"strconv"
-	"strings"
-	"sync/atomic"
 	"time"
 
 	"trading-systemv1/internal/model"
-	"trading-systemv1/internal/notification"
 	"trading-systemv1/internal/strategy"
 )
 
@@ -113,21 +109,6 @@ func (svc *Service) persistSnapshot(ctx context.Context) error {
 	defer svc.snapshotMu.Unlock()
 	snapshots := make(map[string]json.RawMessage, 4)
 
-	if svc.srStrategy != nil {
-		if srSnap, err := svc.srStrategy.Snapshot(); err != nil {
-			log.Printf("[stratengine] NIFTY50_SR snapshot error: %v", err)
-		} else {
-			snapshots["nifty50_sr"] = srSnap
-		}
-	}
-	for _, ex := range svc.srExtras {
-		if snap, err := ex.strat.Snapshot(); err != nil {
-			log.Printf("[stratengine] %s snapshot error: %v", ex.strat.Name(), err)
-		} else {
-			snapshots[ex.snapshotKey()] = snap
-		}
-	}
-
 	// Snapshot P&L tracker state
 	pnlSnap, err := svc.pnlTracker.Snapshot()
 	if err != nil {
@@ -187,7 +168,6 @@ func (svc *Service) restoreAndWire(ctx context.Context) {
 	svc.orderExecutor.SetEntryDropListener(svc.tgEntryDropped)
 	svc.wireAlerts()
 	svc.restoreState(ctx)
-	svc.wireSweepJournal()
 	svc.subscribeHeldContracts(ctx)
 	svc.orderExecutor.SetStateListener(func() {
 		if err := svc.persistExecutor(ctx); err != nil {
@@ -213,23 +193,6 @@ func (svc *Service) restoreState(ctx context.Context) {
 	if err := json.Unmarshal(data, &snapshots); err != nil {
 		log.Printf("[stratengine] snapshot unmarshal error: %v", err)
 		return
-	}
-
-	if srData, ok := snapshots["nifty50_sr"]; ok && svc.srStrategy != nil {
-		if err := svc.srStrategy.Restore(srData); err != nil {
-			log.Printf("[stratengine] NIFTY50_SR restore error: %v", err)
-		} else {
-			log.Println("[stratengine] ✅ NIFTY50_SR strategy state restored")
-		}
-	}
-	for _, ex := range svc.srExtras {
-		if data, ok := snapshots[ex.snapshotKey()]; ok {
-			if err := ex.strat.Restore(data); err != nil {
-				log.Printf("[stratengine] %s restore error: %v", ex.strat.Name(), err)
-			} else {
-				log.Printf("[stratengine] ✅ %s strategy state restored", ex.strat.Name())
-			}
-		}
 	}
 
 	// Restore P&L tracker state
@@ -383,12 +346,6 @@ func (svc *Service) shutdown() {
 	defer cancel()
 	svc.saveSnapshot(shutCtx)
 
-	if svc.sweeps != nil {
-		for _, sr := range svc.srAll() {
-			sr.SetSweepSink(nil)
-		}
-		svc.sweeps.close()
-	}
 	svc.journal.Close()
 	svc.closePNLLedger()
 	svc.redisWriter.Close()
@@ -396,7 +353,7 @@ func (svc *Service) shutdown() {
 	log.Println("[stratengine] shutdown complete.")
 }
 
-// ── EOD Auto-Exit & Day-Only Position Policy ──
+// ── Day-Only Position Policy ──
 
 var ist = time.FixedZone("IST", 5*3600+30*60)
 
@@ -420,14 +377,11 @@ func (svc *Service) clearStalePositionsAt(now time.Time) {
 	}
 }
 
-// forceExitStaleStrategies is forceExitAllStrategies limited to positions
-// not from today (IST "2006-01-02").
+// forceExitStaleStrategies would exit positions not from today (IST
+// "2006-01-02"). The Telegram strategies clear their own stale calls on
+// restore, so there is nothing to force here.
 func (svc *Service) forceExitStaleStrategies(today, reason string) []strategy.Signal {
-	var sigs []strategy.Signal
-	for _, sr := range svc.srAll() {
-		sigs = append(sigs, sr.ForceExitStale(today, reason)...)
-	}
-	return sigs
+	return nil
 }
 
 // dailyResetLoop waits until 09:00:00 IST each day (just before market
@@ -464,61 +418,51 @@ func (svc *Service) dailyResetLoop(ctx context.Context) {
 	}
 }
 
-// EOD exit timing, relative to the cutoff: strategies' own exits go first;
-// eodSweepDelay later, anything the executor still holds is exited
-// directly; eodCheckDelay after the cutoff, a position still open raises a
-// critical alert while there is still time to close it by hand.
-var (
-	eodSweepDelay = 30 * time.Second
-	eodCheckDelay = 5 * time.Minute
+// ── EOD flatten: cut every open position at 15:29:30 IST ──
+//
+// F&O positions are not held overnight. The cut fires 30s before the 15:30
+// close, early enough that market exits still fill — exits sent at the 15:30
+// close itself are refused by the exchange.
+const (
+	eodCutHour, eodCutMin, eodCutSec = 15, 29, 30
+	eodCloseHour, eodCloseMin        = 15, 30
 )
 
-// eodMarketClose is when NSE stops accepting orders for the day.
-const eodMarketCloseHour, eodMarketCloseMin = 15, 30
+// eodSweepDelay is how long after the strategy exits the executor is swept
+// for any position no strategy closed (restored after a crash, or left by a
+// failed exit). Kept short: only 30s remain to the close.
+var eodSweepDelay = 5 * time.Second
 
-// eodCutoff returns the EOD auto-exit time (cfg.EODExitTime, IST) on the
-// IST calendar day of t.
-func (svc *Service) eodCutoff(t time.Time) time.Time {
-	h, m, err := parseHHMM(svc.cfg.EODExitTime)
-	if err != nil {
-		h, m = defaultEODExitHour, defaultEODExitMin
-	}
+// eodCutAt returns today's 15:29:30 IST on the IST calendar day of t.
+func eodCutAt(t time.Time) time.Time {
 	d := t.In(ist)
-	return time.Date(d.Year(), d.Month(), d.Day(), h, m, 0, 0, ist)
+	return time.Date(d.Year(), d.Month(), d.Day(), eodCutHour, eodCutMin, eodCutSec, 0, ist)
 }
 
-// pastEODCutoff reports whether t is at or after today's EOD cutoff, when
-// no new entry may open.
-func (svc *Service) pastEODCutoff(t time.Time) bool {
-	return !t.Before(svc.eodCutoff(t))
-}
-
-// nextEODRun returns when the EOD exit should next run. A start between
-// the cutoff and the market close runs it at once, so a restart in that
-// window cannot skip the day's exit.
+// nextEODRun returns when the EOD flatten should next run. A start between
+// the cut time and the market close runs it at once, so a restart in that
+// window cannot skip the day's flatten.
 func (svc *Service) nextEODRun(now time.Time) time.Time {
 	now = now.In(ist)
-	eod := svc.eodCutoff(now)
-	closeAt := time.Date(now.Year(), now.Month(), now.Day(), eodMarketCloseHour, eodMarketCloseMin, 0, 0, ist)
+	cut := eodCutAt(now)
+	closeAt := time.Date(now.Year(), now.Month(), now.Day(), eodCloseHour, eodCloseMin, 0, 0, ist)
 	switch {
-	case now.Before(eod):
-		return eod
+	case now.Before(cut):
+		return cut
 	case now.Before(closeAt):
 		return now
 	default:
-		return svc.eodCutoff(now.AddDate(0, 0, 1))
+		return eodCutAt(now.AddDate(0, 0, 1))
 	}
 }
 
-// eodAutoExitLoop runs the EOD auto-exit at the cutoff each day. F&O
-// positions should not be held overnight unless explicitly intended, and
-// exits sent at the 15:30 close itself are refused by the exchange.
+// eodAutoExitLoop runs the EOD flatten at 15:29:30 each day.
 func (svc *Service) eodAutoExitLoop(ctx context.Context) {
 	for {
 		now := time.Now()
 		next := svc.nextEODRun(now)
 		wait := next.Sub(now)
-		log.Printf("[stratengine] EOD auto-exit scheduled at %s (in %s)", next.In(ist).Format("2006-01-02 15:04:05"), wait.Round(time.Second))
+		log.Printf("[stratengine] EOD flatten scheduled at %s (in %s)", next.In(ist).Format("2006-01-02 15:04:05"), wait.Round(time.Second))
 
 		select {
 		case <-ctx.Done():
@@ -530,32 +474,20 @@ func (svc *Service) eodAutoExitLoop(ctx context.Context) {
 			return
 		}
 
-		// Reset dynamic strike picker for next trading day.
-		if sp := svc.strikePicker.Load(); sp != nil {
-			sp.Reset()
-			atomic.StoreInt32(&svc.strikeResolved, 0)
-			atomic.StoreInt32(&svc.strikeResolving, 0)
-			atomic.StoreInt64(&svc.strikeRetryAfterNS, 0)
-			log.Println("[stratengine] 🎯 strike picker reset for next trading day")
-		}
-
 		// Past today's close before scheduling again.
 		now = time.Now().In(ist)
-		closeAt := time.Date(now.Year(), now.Month(), now.Day(), eodMarketCloseHour, eodMarketCloseMin, 0, 0, ist)
+		closeAt := time.Date(now.Year(), now.Month(), now.Day(), eodCloseHour, eodCloseMin, 0, 0, ist)
 		if !sleepCtx(ctx, closeAt.Sub(now)) {
 			return
 		}
 	}
 }
 
-// runEODExit flattens the book for the day: every strategy's open
-// positions first, then — after eodSweepDelay — any position the executor
-// still holds that no strategy exited (restored after a crash, or left
-// open by a failed exit), and finally a critical alert if anything is
-// still open eodCheckDelay after the cutoff.
+// runEODExit flattens the book: every strategy's open positions first, then
+// — after eodSweepDelay — any position the executor still holds that no
+// strategy exited.
 func (svc *Service) runEODExit(ctx context.Context) {
-	cutoff := svc.eodCutoff(time.Now()).Format("15:04")
-	reason := "EOD auto-exit at " + cutoff + " IST"
+	reason := "EOD flatten at 15:29:30 IST"
 	log.Printf("[stratengine] ⏰ %s triggered", reason)
 
 	sigs := svc.forceExitAllStrategies(reason)
@@ -564,10 +496,6 @@ func (svc *Service) runEODExit(ctx context.Context) {
 	}
 	if len(sigs) > 0 {
 		log.Printf("[stratengine] EOD: closing %d strategy positions", len(sigs))
-		svc.notifyAsync(notification.Alert{
-			Level:   notification.AlertWarning,
-			Message: fmt.Sprintf("EOD AUTO-EXIT: closing %d positions at %s IST", len(sigs), cutoff),
-		})
 	} else {
 		log.Println("[stratengine] EOD: no open strategy positions")
 	}
@@ -577,29 +505,12 @@ func (svc *Service) runEODExit(ctx context.Context) {
 	}
 	if n := svc.exitExecutorEntries(ctx, reason+" (executor sweep)"); n > 0 {
 		log.Printf("[stratengine] EOD: %d positions still held by the executor — exits dispatched", n)
-		svc.operatorAlert(fmt.Sprintf("EOD: %d positions were still open after strategy exits — exits sent directly", n))
-	}
-
-	if !sleepCtx(ctx, eodCheckDelay-eodSweepDelay) {
-		return
-	}
-	if open := svc.orderExecutor.GetEntryOrders(); len(open) > 0 {
-		var names []string
-		for k, r := range open {
-			names = append(names, fmt.Sprintf("%s %s qty=%d real=%v", k, r.Symbol, r.Quantity, r.Real))
-		}
-		sort.Strings(names)
-		svc.operatorAlert(fmt.Sprintf("EOD: %d positions STILL OPEN %s after the %s IST auto-exit — close manually before 15:30: %s",
-			len(open), eodCheckDelay, cutoff, strings.Join(names, "; ")))
 	}
 }
 
 // forceExitAllStrategies collects every strategy's exit signals.
 func (svc *Service) forceExitAllStrategies(reason string) []strategy.Signal {
 	var sigs []strategy.Signal
-	for _, sr := range svc.srAll() {
-		sigs = append(sigs, sr.ForceExitAll(reason)...)
-	}
 	for _, tg := range svc.tgAll() {
 		sigs = append(sigs, tg.ForceExitAll(reason)...)
 	}
@@ -607,8 +518,8 @@ func (svc *Service) forceExitAllStrategies(reason string) []strategy.Signal {
 }
 
 // exitExecutorEntries dispatches an exit for every position the executor
-// holds that no exit is already working on, including ones no strategy
-// knows about. Exits a strategy already queued are harmless duplicates: the
+// holds that no exit is already working on, including ones no strategy knows
+// about. Exits a strategy already queued are harmless duplicates: the
 // executor finds the position closed, or its exit pending. Returns how many
 // were dispatched.
 func (svc *Service) exitExecutorEntries(ctx context.Context, reason string) int {
