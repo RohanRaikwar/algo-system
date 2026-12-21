@@ -1,16 +1,17 @@
+import { authFetch } from './authFetch';
 import type { AppConfig, CandleOut, IndPoint, IndicatorEntry } from '../types/api';
 
 const BASE = import.meta.env.VITE_API_URL || '';
 
 export async function fetchConfig(): Promise<AppConfig> {
-    const res = await fetch(`${BASE}/api/config`);
+    const res = await authFetch(`${BASE}/api/config`);
     if (!res.ok) throw new Error('Config fetch failed');
     return res.json();
 }
 
 /** Fetch per-TF active indicator config from backend */
 export async function fetchActiveConfig(): Promise<Record<number, IndicatorEntry[]>> {
-    const res = await fetch(`${BASE}/api/indicators/active`);
+    const res = await authFetch(`${BASE}/api/indicators/active`);
     if (!res.ok) throw new Error('Active config fetch failed');
     const data = await res.json();
     // Support both old format {entries:[...]} and new format {byTF:{60:[...],...}}
@@ -36,7 +37,7 @@ export async function saveActiveConfig(byTF: Record<number, IndicatorEntry[]>): 
             entries.push({ ...e, tf: Number(tf) });
         }
     }
-    const res = await fetch(`${BASE}/api/indicators/active`, {
+    const res = await authFetch(`${BASE}/api/indicators/active`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ entries }),
@@ -49,7 +50,7 @@ export async function fetchCandles(
 ): Promise<CandleOut[]> {
     let url = `${BASE}/api/candles?tf=${tf}&token=${encodeURIComponent(token)}&limit=${limit}`;
     if (before) url += `&before=${encodeURIComponent(before)}`;
-    const res = await fetch(url);
+    const res = await authFetch(url);
     if (!res.ok) return [];
     const data = await res.json();
     return Array.isArray(data) ? data : [];
@@ -60,7 +61,7 @@ export async function fetchIndicatorHistory(
 ): Promise<IndPoint[]> {
     let url = `${BASE}/api/indicators/history?name=${encodeURIComponent(name)}&tf=${tf}&token=${encodeURIComponent(token)}&limit=${limit}`;
     if (before) url += `&before=${encodeURIComponent(before)}`;
-    const res = await fetch(url);
+    const res = await authFetch(url);
     if (!res.ok) return [];
     const data = await res.json();
     return Array.isArray(data) ? data : [];
@@ -69,7 +70,7 @@ export async function fetchIndicatorHistory(
 export async function fetchSignals(limit = 50, strategy?: string): Promise<import('../types/signal').SignalRecord[]> {
     let url = `${BASE}/api/signals?limit=${limit}`;
     if (strategy) url += `&strategy=${encodeURIComponent(strategy)}`;
-    const res = await fetch(url);
+    const res = await authFetch(url);
     if (!res.ok) return [];
     const data = await res.json();
     return Array.isArray(data) ? data : [];
@@ -89,7 +90,7 @@ export interface PnLSummary {
 }
 
 export async function fetchPnLSummary(): Promise<PnLSummary> {
-    const res = await fetch(`${BASE}/api/pnl`);
+    const res = await authFetch(`${BASE}/api/pnl`);
     if (!res.ok) return { realized_pnl: 0, total_trades: 0, wins: 0, losses: 0, win_rate: 0, largest_win: 0, largest_loss: 0, open_positions: 0, total_exposure: 0 };
     return res.json();
 }
@@ -147,7 +148,7 @@ export interface DailyOrdersResponse {
 export async function fetchDailyPnL(days = 30, strategy?: string): Promise<DailyPnLResponse> {
     let url = `${BASE}/api/pnl/daily?days=${days}`;
     if (strategy) url += `&strategy=${encodeURIComponent(strategy)}`;
-    const res = await fetch(url);
+    const res = await authFetch(url);
     if (!res.ok) return { days, items: [] };
     const data = await res.json();
     return {
@@ -160,7 +161,7 @@ export async function fetchDailyPnL(days = 30, strategy?: string): Promise<Daily
 export async function fetchDailyOrders(days = 30, strategy?: string): Promise<DailyOrdersResponse> {
     let url = `${BASE}/api/orders/daily?days=${days}`;
     if (strategy) url += `&strategy=${encodeURIComponent(strategy)}`;
-    const res = await fetch(url);
+    const res = await authFetch(url);
     if (!res.ok) return { days, items: [] };
     const data = await res.json();
     return {
@@ -211,19 +212,19 @@ export interface UserProfile {
 }
 
 export async function fetchAccountBalance(): Promise<AccountBalance> {
-    const res = await fetch(`${BASE}/api/account/balance`);
+    const res = await authFetch(`${BASE}/api/account/balance`);
     if (!res.ok) throw new Error('Failed to fetch account balance');
     return res.json();
 }
 
 export async function fetchLastOrders(limit: number = 10): Promise<LastOrdersResponse> {
-    const res = await fetch(`${BASE}/api/account/orders?limit=${limit}`);
+    const res = await authFetch(`${BASE}/api/account/orders?limit=${limit}`);
     if (!res.ok) throw new Error('Failed to fetch last orders');
     return res.json();
 }
 
 export async function fetchUserProfile(): Promise<UserProfile> {
-    const res = await fetch(`${BASE}/api/account/profile`);
+    const res = await authFetch(`${BASE}/api/account/profile`);
     if (!res.ok) throw new Error('Failed to fetch user profile');
     return res.json();
 }
@@ -260,7 +261,7 @@ export interface AllSessionsHealth {
 
 export async function fetchAllSessionsHealth(): Promise<AllSessionsHealth | null> {
     try {
-        const res = await fetch(`${BASE}/api/sessions/health`);
+        const res = await authFetch(`${BASE}/api/sessions/health`);
         if (!res.ok) return null;
         return res.json();
     } catch (error) {
@@ -286,14 +287,14 @@ async function errorText(res: Response): Promise<string> {
 }
 
 export async function fetchTradingConfig(): Promise<StoredTradingConfig> {
-    const res = await fetch(`${BASE}/api/trading/config`);
+    const res = await authFetch(`${BASE}/api/trading/config`);
     if (!res.ok) throw new Error(await errorText(res));
     const data = await res.json();
     return { ...data, killSwitch: data?.killSwitch === true };
 }
 
 export async function saveTradingConfig(cfg: StoredTradingConfig): Promise<void> {
-    const res = await fetch(`${BASE}/api/trading/config`, {
+    const res = await authFetch(`${BASE}/api/trading/config`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(cfg),
@@ -321,7 +322,7 @@ export interface PositionCommand {
 }
 
 export async function postPositionCommand(cmd: PositionCommand): Promise<void> {
-    const res = await fetch(`${BASE}/api/positions/command`, {
+    const res = await authFetch(`${BASE}/api/positions/command`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(cmd),
@@ -466,7 +467,7 @@ export interface TelegramChannelsView {
 
 export async function fetchTelegramChannels(): Promise<TelegramChannelsView | null> {
     try {
-        const res = await fetch(`${BASE}/api/telegram/channels`);
+        const res = await authFetch(`${BASE}/api/telegram/channels`);
         if (!res.ok) return null;
         return res.json();
     } catch (error) {
@@ -477,7 +478,7 @@ export async function fetchTelegramChannels(): Promise<TelegramChannelsView | nu
 
 /** Replaces the followed channel list. Throws the gateway's message on refusal. */
 export async function saveTelegramChannels(list: TelegramChannel[], pin: string): Promise<TelegramChannel[]> {
-    const res = await fetch(`${BASE}/api/telegram/channels`, {
+    const res = await authFetch(`${BASE}/api/telegram/channels`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${pin}` },
         body: JSON.stringify(list),
@@ -489,7 +490,7 @@ export async function saveTelegramChannels(list: TelegramChannel[], pin: string)
 /** One group's trade history (7 days) merged with its recent messages, newest first. Null on failure. */
 export async function fetchTelegramChat(chat: number): Promise<TelegramView | null> {
     try {
-        const res = await fetch(`${BASE}/api/telegram?chat=${chat}`);
+        const res = await authFetch(`${BASE}/api/telegram?chat=${chat}`);
         if (!res.ok) return null;
         return res.json();
     } catch (error) {
@@ -501,11 +502,55 @@ export async function fetchTelegramChat(chat: number): Promise<TelegramView | nu
 /** tgsignal health and the latest group messages it read. Null if the gateway is unreachable. */
 export async function fetchTelegram(): Promise<TelegramView | null> {
     try {
-        const res = await fetch(`${BASE}/api/telegram`);
+        const res = await authFetch(`${BASE}/api/telegram`);
         if (!res.ok) return null;
         return res.json();
     } catch (error) {
         console.error('Failed to fetch telegram view:', error);
         return null;
+    }
+}
+
+// ── Dashboard session auth ──
+
+export async function authRequired(): Promise<boolean> {
+    try {
+        const res = await fetch(`${BASE}/api/auth/required`);
+        if (!res.ok) return false;
+        const d = await res.json();
+        return !!d.required;
+    } catch {
+        return false;
+    }
+}
+
+/** Exchange the password for a session token. Throws on wrong password. */
+export async function login(password: string): Promise<string> {
+    const res = await fetch(`${BASE}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password }),
+    });
+    if (res.status === 401) throw new Error('wrong password');
+    if (!res.ok) throw new Error('login failed');
+    const d = await res.json();
+    return d.token as string;
+}
+
+export async function logoutSession(): Promise<void> {
+    try {
+        await authFetch(`${BASE}/api/auth/logout`, { method: 'POST' });
+    } catch {
+        /* best effort */
+    }
+}
+
+/** Renew the session (slides the server TTL). Returns false when expired. */
+export async function renewSession(): Promise<boolean> {
+    try {
+        const res = await authFetch(`${BASE}/api/auth/renew`);
+        return res.ok;
+    } catch {
+        return false;
     }
 }

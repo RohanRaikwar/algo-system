@@ -47,6 +47,9 @@ func newTestHandler(t *testing.T, r CallReader) (*handler, *sink, *Journal) {
 	h := newHandler(Config{ChatIDs: []int64{42}, MaxAge: time.Minute}, r, j,
 		func(c model.TGSignal) error { s.calls = append(s.calls, c); return nil },
 		func(f model.TGFollowUp) error { s.follows = append(s.follows, f); return nil })
+	// Production follows chats only from the dashboard list (applyChannels),
+	// not the env; the test follows chat 42 the same way.
+	h.chats.set([]int64{42})
 	return h, s, j
 }
 

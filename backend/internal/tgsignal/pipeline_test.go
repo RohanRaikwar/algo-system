@@ -91,6 +91,9 @@ func newPipeline(t *testing.T, r CallReader, journal bool) (*handler, *safeSink,
 	}
 	s := &safeSink{}
 	h := newHandler(Config{ChatIDs: []int64{42}, MaxAge: time.Minute}, r, j, s.call, s.follow)
+	// Production follows chats only from the dashboard list (applyChannels),
+	// not the env; the test follows chat 42 the same way.
+	h.chats.set([]int64{42})
 	return h, s, j
 }
 
@@ -346,6 +349,7 @@ func TestRouterLoad(t *testing.T) {
 		ids[i] = int64(1000 + i)
 	}
 	h := newHandler(Config{ChatIDs: ids, MaxAge: time.Minute, LLMWorkers: 16}, r, nil, s.call, s.follow)
+	h.chats.set(ids) // follow the test chats (production follows from the dashboard list)
 	var shown atomic.Int64
 	var mu sync.Mutex
 	var codeMS []int64
