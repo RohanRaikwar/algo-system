@@ -1,6 +1,7 @@
 package tgsignal
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -466,6 +467,106 @@ func (svc *Service) loadShapes(ctx context.Context) {
 	log.Printf("[tgsignal] 🎓 lexicon shapes: %d learned, %d candidates, %d rejected", st.Learned, st.Candidates, st.Rejected)
 }
 
+// lexBackupInterval is how often the learnt shapes are mirrored to MEGA
+// (coalesced: an unchanged list uploads nothing).
+const lexBackupInterval = 2 * time.Minute
+
+// lexSnapshot reads the whole learnt-shape hash as one JSON object
+// {shape: rawShapeJSON}, with the count. encoding/json sorts the map keys, so
+// an unchanged hash serializes identically.
+func (svc *Service) lexSnapshot(ctx context.Context) ([]byte, int, error) {
+	raw, err := svc.rdb.HGetAll(ctx, model.TGLexLearnKey).Result()
+	if err != nil {
+		return nil, 0, err
+	}
+	m := make(map[string]json.RawMessage, len(raw))
+	for k, v := range raw {
+		m[k] = json.RawMessage(v)
+	}
+	b, err := json.Marshal(m)
+	return b, len(m), err
+}
+
+// flushLexBackup mirrors the learnt shapes to MEGA when they changed since the
+// last flush. Best effort, off the hot path.
+func (svc *Service) flushLexBackup(ctx context.Context) {
+	if svc.lexBackup == nil {
+		return
+	}
+	blob, n, err := svc.lexSnapshot(ctx)
+	if err != nil {
+		log.Printf("[tgsignal] lex backup snapshot: %v", err)
+		return
+	}
+	svc.lexBackupMu.Lock()
+	same := bytes.Equal(blob, svc.lexBackupLast)
+	svc.lexBackupMu.Unlock()
+	if same {
+		return
+	}
+	if err := svc.lexBackup.saveRaw(ctx, blob); err != nil {
+		log.Printf("[tgsignal] lex backup: %v", err)
+		return
+	}
+	svc.lexBackupMu.Lock()
+	svc.lexBackupLast = blob
+	svc.lexBackupMu.Unlock()
+	log.Printf("[tgsignal] ☁️ learnt lexicon backed up to MEGA (%d shapes)", n)
+}
+
+// lexBackupLoop mirrors the learnt shapes to MEGA every lexBackupInterval.
+func (svc *Service) lexBackupLoop(ctx context.Context) {
+	if svc.lexBackup == nil {
+		return
+	}
+	t := time.NewTicker(lexBackupInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			svc.flushLexBackup(ctx)
+		}
+	}
+}
+
+// restoreLexShapes refills an empty learnt-shape hash from MEGA on a fresh
+// Redis, so self-learning survives a VM move. Runs before loadShapes.
+func (svc *Service) restoreLexShapes(ctx context.Context) {
+	if svc.lexBackup == nil {
+		return
+	}
+	if n, err := svc.rdb.HLen(ctx, model.TGLexLearnKey).Result(); err == nil && n > 0 {
+		return // Redis already holds the shapes
+	}
+	raw, err := svc.lexBackup.loadRaw(ctx)
+	if err != nil {
+		log.Printf("[tgsignal] lex restore: %v", err)
+		return
+	}
+	var m map[string]json.RawMessage
+	if len(raw) == 0 || json.Unmarshal(raw, &m) != nil || len(m) == 0 {
+		return
+	}
+	fields := make(map[string]any, len(m))
+	for k, v := range m {
+		fields[k] = []byte(v)
+	}
+	if err := svc.rdb.HSet(ctx, model.TGLexLearnKey, fields).Err(); err != nil {
+		log.Printf("[tgsignal] lex restore HSet: %v", err)
+		return
+	}
+	// Seed lexBackupLast with the canonical snapshot so the next flush, which
+	// re-serializes the hash, does not re-upload an identical list.
+	if blob, _, err := svc.lexSnapshot(ctx); err == nil {
+		svc.lexBackupMu.Lock()
+		svc.lexBackupLast = blob
+		svc.lexBackupMu.Unlock()
+	}
+	log.Printf("[tgsignal] 🎓 learnt lexicon restored from MEGA (%d shapes)", len(m))
+}
+
 // lexLearnLoop applies the dashboard's vetoes.
 func (svc *Service) lexLearnLoop(ctx context.Context) {
 	for ctx.Err() == nil {
@@ -477,6 +578,14 @@ func (svc *Service) lexLearnLoop(ctx context.Context) {
 			}
 			ok := svc.h.learn.apply(c, time.Now())
 			log.Printf("[tgsignal] learned shape %q %s from the dashboard: %v", c.Shape, c.Action, ok)
+			// A veto changes the shapes: mirror to MEGA at once (off the loop).
+			if ok && svc.lexBackup != nil {
+				go func() {
+					fctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+					defer cancel()
+					svc.flushLexBackup(fctx)
+				}()
+			}
 		}
 		_ = sub.Close()
 		select {

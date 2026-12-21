@@ -15,7 +15,6 @@ import { Spinner } from '@/components/ui/spinner';
 import { Switch } from '@/components/ui/switch';
 import { GroupAvatar } from './GroupList';
 
-const PIN_KEY = 'tg-admin-pin';
 
 /** Default strategy name for a channel title, as the backend makes it (model.TGStrategyNameFor). */
 export function strategyNameFor(title: string, chatId: number): string {
@@ -62,26 +61,10 @@ function CapInput({ paise, onChange }: { paise?: number; onChange: (p: number) =
     );
 }
 
-function readPin(): string {
-    try {
-        return sessionStorage.getItem(PIN_KEY) ?? '';
-    } catch {
-        return '';
-    }
-}
-
-function keepPin(pin: string) {
-    try {
-        sessionStorage.setItem(PIN_KEY, pin);
-    } catch {
-        /* private mode: ask again next time */
-    }
-}
-
 /**
  * "Manage channels": the followed Telegram channels, edited on the
  * dashboard instead of TG_CHAT_IDS. Changes apply at once in tgsignal and
- * stratengine (no restart). Saving needs the gateway's TG_ADMIN_PIN.
+ * stratengine (no restart). Saving uses the dashboard login session.
  */
 export function ChannelManager({ onSaved }: { onSaved?: () => void }) {
     const [open, setOpen] = useState(false);
@@ -89,7 +72,6 @@ export function ChannelManager({ onSaved }: { onSaved?: () => void }) {
     const [list, setList] = useState<TelegramChannel[]>([]);
     const [loading, setLoading] = useState(false);
     const [query, setQuery] = useState('');
-    const [pin, setPin] = useState(readPin);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
     const [done, setDone] = useState('');
@@ -135,8 +117,7 @@ export function ChannelManager({ onSaved }: { onSaved?: () => void }) {
         setError('');
         setDone('');
         try {
-            const saved = await saveTelegramChannels(list, pin);
-            keepPin(pin);
+            const saved = await saveTelegramChannels(list);
             setList(saved);
             setView(v => (v ? { ...v, channels: saved } : v));
             setDone('Saved. tgsignal and stratengine follow the new list now.');
@@ -278,12 +259,11 @@ export function ChannelManager({ onSaved }: { onSaved?: () => void }) {
                         {view?.editable === false ? (
                             <span className="text-[0.78rem] text-sg-warn">Editing is off: set TG_ADMIN_PIN on the gateway.</span>
                         ) : (
-                            <label className="flex items-center gap-[6px] text-[0.8rem] text-sg-muted">
-                                <Lock size={14} />
-                                <Input type="password" inputMode="numeric" autoComplete="off" value={pin} onChange={e => setPin(e.target.value)} placeholder="PIN" className="w-[110px] h-[32px]" aria-label="Admin PIN" />
-                            </label>
+                            <span className="flex items-center gap-[6px] text-[0.8rem] text-sg-muted">
+                                <Lock size={14} /> Signed in
+                            </span>
                         )}
-                        <Button variant="default" size="md" disabled={busy || !dirty || !pin || view?.editable === false} onClick={save}>
+                        <Button variant="default" size="md" disabled={busy || !dirty || view?.editable === false} onClick={save}>
                             {busy ? 'Saving…' : 'Save'}
                         </Button>
                     </DialogFooter>

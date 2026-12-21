@@ -477,10 +477,11 @@ export async function fetchTelegramChannels(): Promise<TelegramChannelsView | nu
 }
 
 /** Replaces the followed channel list. Throws the gateway's message on refusal. */
-export async function saveTelegramChannels(list: TelegramChannel[], pin: string): Promise<TelegramChannel[]> {
+export async function saveTelegramChannels(list: TelegramChannel[]): Promise<TelegramChannel[]> {
+    // Edit auth is the dashboard session; authFetch attaches the session token.
     const res = await authFetch(`${BASE}/api/telegram/channels`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${pin}` },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(list),
     });
     if (!res.ok) throw new Error((await res.text()).trim() || `HTTP ${res.status}`);

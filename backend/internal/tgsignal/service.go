@@ -43,6 +43,12 @@ type Service struct {
 	// backup mirrors the followed-channel list to durable cross-VM storage
 	// (MEGA) and restores it on a fresh Redis; nil without MEGA credentials.
 	backup channelStore
+	// lexBackup does the same for the learnt lexicon shapes (tgsignal:lexlearn).
+	lexBackup channelStore
+	// lexBackupLast is the last learnt-shape blob mirrored to MEGA, so an
+	// unchanged periodic flush uploads nothing.
+	lexBackupMu   sync.Mutex
+	lexBackupLast []byte
 }
 
 // New builds the service. The session file must exist (tglogin).
@@ -60,9 +66,10 @@ func New(cfg Config) (*Service, error) {
 		return nil, fmt.Errorf("journal %s: %w", cfg.JournalPath, err)
 	}
 	svc := &Service{cfg: cfg, rdb: redis.NewClient(&redis.Options{Addr: cfg.RedisAddr, Password: cfg.RedisPassword}), journal: journal}
-	svc.backup = newMegaChannelStore(cfg.MegaEmail, cfg.MegaPassword, cfg.MegaRootDir)
+	svc.backup = newMegaChannelStore(cfg.MegaEmail, cfg.MegaPassword, cfg.MegaRootDir, channelBackupName)
+	svc.lexBackup = newMegaChannelStore(cfg.MegaEmail, cfg.MegaPassword, cfg.MegaRootDir, lexBackupName)
 	if svc.backup != nil {
-		log.Printf("[tgsignal] ☁️ channel list backed up to MEGA (mega:/%s/state/%s)", cfg.MegaRootDir, channelBackupName)
+		log.Printf("[tgsignal] ☁️ channel list + learnt lexicon backed up to MEGA (mega:/%s/state/)", cfg.MegaRootDir)
 	}
 
 	var reader CallReader
@@ -196,9 +203,11 @@ func (svc *Service) Run(ctx context.Context) error {
 	defer svc.journal.Close()
 	svc.chatsChanged = make(chan struct{}, 1)
 	svc.loadChannels(ctx)
+	svc.restoreLexShapes(ctx)
 	svc.loadShapes(ctx)
 	go svc.channelsLoop(ctx)
 	go svc.lexLearnLoop(ctx)
+	go svc.lexBackupLoop(ctx)
 	go svc.outcomeLoop(ctx)
 	go svc.statusLoop(ctx)
 	defer svc.publishStatus() // final "disconnected" state

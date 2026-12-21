@@ -45,16 +45,13 @@ func TestTGChannelsHandler(t *testing.T) {
 	}
 
 	body := `[{"chat_id":2304028783,"title":"TRADER HIMANSHU","wait_active":true}]`
-	if w := do(http.MethodPost, "", body); w.Code != http.StatusUnauthorized {
-		t.Fatalf("no PIN: %d", w.Code)
-	}
-	if w := do(http.MethodPost, "0000", body); w.Code != http.StatusUnauthorized || len(store.saved) != 0 {
-		t.Fatalf("wrong PIN: %d", w.Code)
-	}
+	// Edit auth is the dashboard session (AuthGate, tested separately), not a
+	// per-save PIN header. With a PIN configured, the handler trusts the gate
+	// and saves whatever Authorization value arrives.
 	if w := do(http.MethodPost, "4321", `[{"chat_id":1,"strategy":"NIFTY50_SR"}]`); w.Code != http.StatusBadRequest {
 		t.Fatalf("bad name: %d", w.Code)
 	}
-	if w := do(http.MethodPost, "4321", body); w.Code != http.StatusOK || len(store.saved) != 1 ||
+	if w := do(http.MethodPost, "", body); w.Code != http.StatusOK || len(store.saved) != 1 ||
 		!strings.Contains(store.saved[0], `"strategy":"TG_TRADER_HIMANSHU"`) {
 		t.Fatalf("save: %d %v", w.Code, store.saved)
 	}

@@ -8,9 +8,17 @@ const LEN = 6;
 
 type Mode = 'pin' | 'finger';
 
-/** Full-screen unlock. When a fingerprint device is registered this opens in
- *  fingerprint mode and auto-prompts; otherwise it shows the 6-digit PIN. PIN is
- *  always reachable as a fallback. */
+/** True when the app runs as an installed PWA (standalone window), not a
+ *  browser tab. iOS Safari uses navigator.standalone; others display-mode. */
+function isStandalonePWA(): boolean {
+    if (typeof window === 'undefined') return false;
+    const iosStandalone = (window.navigator as unknown as { standalone?: boolean }).standalone;
+    return !!iosStandalone || window.matchMedia?.('(display-mode: standalone)').matches === true;
+}
+
+/** Full-screen unlock. As an installed PWA with a registered fingerprint it
+ *  opens in fingerprint mode and auto-prompts; in a browser tab it shows the
+ *  6-digit PIN with fingerprint as a tap button. PIN is always a fallback. */
 export function LoginScreen() {
     const login = useAuthStore(s => s.login);
     const acceptToken = useAuthStore(s => s.acceptToken);
@@ -49,14 +57,18 @@ export function LoginScreen() {
         }
     }, [acceptToken, goAfterAuth]);
 
-    // Detect a registered device; if present, default to fingerprint mode and
-    // auto-prompt once.
+    // Detect a registered device. Only when running as an installed PWA
+    // (standalone window) do we default to fingerprint mode and auto-prompt —
+    // Chrome blocks the gesture-less auto-prompt in a plain tab anyway, which
+    // left a dead "Waiting for fingerprint…" wait. In a tab we show the PIN
+    // first and keep fingerprint as a tap button.
     useEffect(() => {
         let alive = true;
         if (!webauthnSupported()) return;
         fingerprintAvailable().then(ok => {
             if (!alive || !ok) return;
             setCanFinger(true);
+            if (!isStandalonePWA()) return; // tab: PIN first, no auto-prompt
             setMode('finger');
             if (!autoRan.current) {
                 autoRan.current = true;

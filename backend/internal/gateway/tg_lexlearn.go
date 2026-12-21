@@ -2,12 +2,10 @@ package gateway
 
 import (
 	"context"
-	"crypto/subtle"
 	"encoding/json"
 	"log"
 	"net/http"
 	"sort"
-	"strings"
 	"time"
 
 	goredis "github.com/go-redis/redis/v8"
@@ -33,8 +31,9 @@ func (s redisLexStore) command(ctx context.Context, c model.TGLexLearnCmd) error
 }
 
 // makeTGLexLearnHandler serves GET (the learnt shapes, newest first) and
-// POST {shape, action: reject|reset} /api/telegram/lexlearn. POST needs
-// "Authorization: Bearer <TG_ADMIN_PIN>"; with no PIN set, it is off.
+// POST {shape, action: reject|reset} /api/telegram/lexlearn. Edit auth is the
+// dashboard session: AuthGate (TG_ADMIN_PIN) guards every /api request, so
+// reaching POST means the caller is logged in. With no PIN set, editing is off.
 func makeTGLexLearnHandler(store tgLexStore, pin string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		SetCORS(w, r)
@@ -64,12 +63,8 @@ func makeTGLexLearnHandler(store tgLexStore, pin string) http.HandlerFunc {
 				http.Error(w, "editing is off: set TG_ADMIN_PIN on the gateway", http.StatusForbidden)
 				return
 			}
-			got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-			if subtle.ConstantTimeCompare([]byte(got), []byte(pin)) != 1 {
-				time.Sleep(500 * time.Millisecond) // slow down guessing
-				http.Error(w, "wrong PIN", http.StatusUnauthorized)
-				return
-			}
+			// Logged in already (AuthGate validated the session token); no
+			// separate PIN check here.
 			var c model.TGLexLearnCmd
 			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&c); err != nil {
 				http.Error(w, "invalid JSON", http.StatusBadRequest)
