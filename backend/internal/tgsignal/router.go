@@ -614,9 +614,9 @@ func (r *router) chatBox(chat int64) *mailbox {
 // armFirst publishes a regex call at once and sends it to the LLM to
 // check. The call buys only after the check agrees: a confirmation (read
 // by code or by the LLM) that comes first is held until then. A
-// disagreement or an LLM failure cancels the call. The LLM usually has
-// seconds to minutes before the caller confirms, so the hold rarely
-// delays an order.
+// disagreement cancels the call; an LLM failure keeps it (keptLLMDown).
+// The LLM usually has seconds to minutes before the caller confirms, so
+// the hold rarely delays an order.
 func (r *router) armFirst(it *item) {
 	h := r.h
 	c := it.rx
@@ -882,6 +882,9 @@ func (r *router) inContext(tc *tradeCtx, link ctxLink, it *item) {
 	callID := tc.call.MsgID
 	price := pricePost(m.Text)
 	switch {
+	case isHeading(m.Text):
+		r.finish(it, decision{verdict: VerdictNoise, reason: "heading of the next trade, not about a call"}, "")
+		return
 	case link == linkReply && h.ctxs.isClosed(tc):
 		h.ctxs.add(tc, m, "call closed")
 		d := decision{verdict: VerdictContext, reason: fmt.Sprintf("call %d is closed", callID)}
@@ -930,7 +933,7 @@ func (r *router) inContext(tc *tradeCtx, link ctxLink, it *item) {
 		// one call it picks (linkScored: the only call waiting for it).
 		if !h.ctxs.claimActivate(tc) {
 			h.ctxs.add(tc, m, "active (already confirmed)")
-			r.finish(it, decision{verdict: VerdictContext, reason: "Active: call already confirmed, held or closed", callMsgID: callID}, "")
+			r.finish(it, decision{verdict: VerdictContext, reason: "Active: call already confirmed or closed", callMsgID: callID}, "")
 			return
 		}
 		h.ctxs.add(tc, m, "activate")
@@ -1076,6 +1079,13 @@ func (r *router) contextRead(tc *tradeCtx, link ctxLink, it *item, res LLMResult
 		switch {
 		case link.unreplied() && !res.AboutCall:
 			d = decision{verdict: VerdictNoise, reason: fmt.Sprintf("not about call %d: %s", callID, res.Reason)}
+		case f.Action == model.TGActivate && h.ctxs.isRebuy(tc):
+			// Bought and sold once: the LLM's reading alone never buys
+			// it again (22 Dec #129605, "Nifty entry").
+			d = decision{verdict: VerdictContext, reason: "activate: call already bought once, needs the caller's clear Active: " + res.Reason}
+		case f.Action == model.TGActivate && h.ctxs.isHeld(tc):
+			// Only the caller's own words or price confirm a held trade.
+			d = decision{verdict: VerdictContext, reason: "activate: call already held: " + res.Reason}
 		case f.Action == model.TGActivate && !h.ctxs.claimActivate(tc):
 			d = decision{verdict: VerdictContext, reason: "activate: call already confirmed, held or closed: " + res.Reason}
 		case f.Action == model.TGActivate:

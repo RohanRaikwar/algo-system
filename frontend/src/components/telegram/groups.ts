@@ -69,7 +69,7 @@ export function tradeStatus(events: TradeEvent[], verdict = 'SENT'): TradeStatus
                 }
                 break;
             case 'ACTIVE':
-                if (st?.label === 'Waiting for caller' || !st) st = { label: 'Confirmed, buying', tone: 'accent', open: true };
+                if (!st || st.label === 'Waiting for caller' || st.label === 'Waiting for entry') st = { label: 'Confirmed, buying', tone: 'accent', open: true };
                 break;
             case 'FIRST_TICK':
                 if (!st) st = { label: 'Waiting for entry', tone: 'accent', open: true };

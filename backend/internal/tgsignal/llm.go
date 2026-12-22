@@ -155,7 +155,7 @@ First write "english": the message in plain English, at most 15 words. Then deci
 	promptNewCallShort = `kind new_call: only a message that posts a NEW contract with its own entry: fill underlying, strike, option_type (CALL=CE, PUT=PE), trigger, sl, targets (premiums, never the strike).`
 
 	promptFollowUp = `kind follow_up: about an earlier call (reply text or trade context given).
-- activate: the caller says the call is live now: "Active", "Active 🔥", "entry active", "entry done", "abhi le lo", "entry le lo". Not: "active hone ka wait karna", "abi active nhi hua", "wait for entry" (those are noise).
+- activate: the caller says the call is live now: "Active", "Active 🔥", "entry active", "entry done", "abhi le lo", "entry le lo". Not: "active hone ka wait karna", "abi active nhi hua", "wait for entry" (those are noise). Not: only an index name and "entry", "trade" or "call" ("Nifty entry", "Sensex trade"): that announces the next call (noise).
 - exit: "exit", "ctc exit", "close", "book full profit", "niklo", "jaldi niklo", "nikal jao", "bahar aa jao", "exit kar do". An exit needs no price: English "get out"/"exit"/"close" about the call = exit. "Exit 28-29", "Exit at 29", "exit near 30" = exit (the price is where the caller gets out; get out now).
 - sl_hit: "Sl hit", "Trailing sl hit"
 - target_hit: "All target done". One numbered target ("First TG done ✅", "2nd target hit", "T1 done") is NOT target_hit: it is noise (the trade rides on to the later targets).

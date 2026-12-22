@@ -232,6 +232,10 @@ const (
 // it now waits for the caller's Active.
 const TGWaitPriceEvent = "WAIT_PRICE"
 
+// TGConfirmedHeld: the caller confirmed a trade already bought on price.
+// Nothing is bought; a stop loss now ends the call (rearmForActive).
+const TGConfirmedHeld = "CONFIRMED_IN_TRADE"
+
 // TGFirstTick is the first premium tick of an armed call's contract: the
 // subscription works and the feed delivers.
 const TGFirstTick = "FIRST_TICK"
@@ -557,17 +561,21 @@ func (s *TelegramSignal) FollowUp(f model.TGFollowUp) (*Signal, string, error) {
 	}
 }
 
-// activate applies the caller's "Active" reply. Only a WaitActive
-// strategy acts on it; the others already buy on price. With an entry cap
+// activate applies the caller's confirmation ("Active" or a price post). A
+// waiting call buys on it, on a buy-on-price strategy too: the price or the
+// caller, whichever comes first. A trade already bought on price only
+// remembers it, so its stop loss ends the call. With an entry cap
 // it buys at once, in this same step, whatever our premium feed shows:
 // the caller's message is the signal. Without one it buys now with a
 // premium already seen, else on the next tick. The caller holds s.mu.
 func (s *TelegramSignal) activate(held bool, armIdx int, f model.TGFollowUp) (*Signal, string, error) {
-	switch {
-	case held:
-		return nil, "", fmt.Errorf("call already held")
-	case !s.waitsActive(&s.arms[armIdx]):
-		return nil, "", fmt.Errorf("%s buys on price, not on Active", s.Name())
+	if held {
+		if s.pos.Arm.Active {
+			return nil, "", fmt.Errorf("call already held")
+		}
+		s.pos.Arm.Active = true
+		s.event(s.pos.Arm.Call.Key(), TGConfirmedHeld, "caller "+f.Key())
+		return nil, TGConfirmedHeld, nil
 	}
 	a := &s.arms[armIdx]
 	a.Active = true
@@ -583,6 +591,9 @@ func (s *TelegramSignal) activate(held bool, armIdx int, f model.TGFollowUp) (*S
 	if capP > 0 {
 		// Our premium already above the cap: no trade.
 		if limit := a.Call.TriggerPaise + capP; a.Last > limit {
+			if !s.waitsActive(a) {
+				return nil, "ACTIVE", nil // buy on price: the next tick rests an order at the limit
+			}
 			s.drop(*a, fmt.Sprintf("premium %d above cap %d (entry %d + %d) when Active", a.Last, limit, a.Call.TriggerPaise, capP))
 			s.arms = append(s.arms[:armIdx], s.arms[armIdx+1:]...)
 			return nil, "DROPPED", nil
@@ -956,7 +967,7 @@ func (s *TelegramSignal) OnTick(tick model.Tick) *Signal {
 		switch {
 		case !a.Seen && s.cfg.MaxPriceGapPct > 0 && gapPct(price, c.TriggerPaise) > s.cfg.MaxPriceGapPct:
 			drop = fmt.Sprintf("premium %d is more than %d%% from entry %d — call misread or wrong contract", price, s.cfg.MaxPriceGapPct, c.TriggerPaise)
-		case s.waitsActive(a) && a.Active:
+		case a.Active:
 			return s.tryActiveEntry(i, price, now)
 		case s.waitsActive(a):
 			// Waiting for the caller's "Active": the price only waits, the
@@ -1232,7 +1243,7 @@ func (s *TelegramSignal) enter(a TGArm, price int64, now time.Time) *Signal {
 		// On Active: a LIMIT at the cap, marketable now. On price: the
 		// trigger too, so the exchange fires it if the premium dipped back.
 		sig.EntryLimitPaise = c.TriggerPaise + cap
-		if !s.waitsActive(&a) {
+		if !s.waitsActive(&a) && !a.Active {
 			sig.EntryTriggerPaise = c.TriggerPaise
 		}
 		sig.EntryExpiresAt = a.ArmedAt.Add(s.cfg.ArmFor)

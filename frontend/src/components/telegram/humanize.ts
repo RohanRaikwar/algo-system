@@ -49,6 +49,7 @@ export const STEP: Record<string, string> = {
     ARMED: 'Watching',
     REPLACED: 'Re-armed',
     ACTIVE: 'Caller confirmed',
+    CONFIRMED_IN_TRADE: 'Caller confirmed',
     AT_STOP_WAITING: 'Price at stop',
     FIRST_TICK: 'First price',
     ENTERED: 'Buy signal',
@@ -147,6 +148,9 @@ const RULES: Record<string, Rule[]> = {
         [/^caller (\S+) limit=(\d+)$/, m => `Caller confirmed. No live price yet. Buy order up to ${rupees(m[2])} (entry + cap).`],
         [/^caller (\S+) premium=(\d+)$/, m => `Caller confirmed at live price ${rupees(m[2])}.`],
         [/^caller (\S+)$/, () => `Caller confirmed. Buying on the next price.`],
+    ],
+    CONFIRMED_IN_TRADE: [
+        [/^caller (\S+)$/, () => 'Caller confirmed, already in the trade. Nothing more is bought.'],
     ],
     TARGETS_SET: [
         [/^targets \[([\d ]+)\] \(were \[([\d ]*)\]\)$/, m =>

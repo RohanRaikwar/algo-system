@@ -53,7 +53,10 @@ type tradeCtx struct {
 	// confirmSent: an activate was published and not refused; later price
 	// posts do not send another.
 	confirmSent bool
-	state       string // last stratengine event, "" before the first
+	// rebuy: the call was already bought and sold, and is armed again. Only
+	// the caller's clear Active (a local read) buys it again.
+	rebuy bool
+	state string // last stratengine event, "" before the first
 	// verified: the LLM agreed with the call (or the call was read by the
 	// LLM, or the regex alone with no LLM). Until then a confirmation is
 	// held in queued, not sent. version counts edits of the call.
@@ -497,7 +500,7 @@ func readAction(read string) string {
 
 // addPrice records a caller's price post. It reports whether it confirms
 // the call: at or above the entry, and no confirmation sent, the call not
-// active, held or closed. A confirming post marks the confirmation sent.
+// active or closed. A confirming post marks the confirmation sent.
 func (cs *contexts) addPrice(tc *tradeCtx, m inMsg, price int64) bool {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
@@ -513,10 +516,12 @@ func (cs *contexts) addPrice(tc *tradeCtx, m inMsg, price int64) bool {
 	return confirm
 }
 
-// canActivate: an activate would still mean something. The caller holds
+// canActivate: an activate would still mean something: it buys a waiting
+// call, or confirms a trade bought on price (held, never confirmed), so
+// its stop loss ends the call. The caller holds
 // cs.mu.
 func (tc *tradeCtx) canActivate() bool {
-	return !tc.confirmSent && !tc.active && !tc.held && !tc.closed
+	return !tc.confirmSent && !tc.active && !tc.closed
 }
 
 // claimActivate marks the confirmation sent if it may be; false = drop it.
@@ -588,6 +593,14 @@ func (tc *tradeCtx) lapsed(now time.Time) bool {
 	return !tc.held && !tc.armUntil.IsZero() && now.After(tc.armUntil)
 }
 
+// isRebuy reports whether a confirmation would buy tc's call again after
+// its first trade.
+func (cs *contexts) isRebuy(tc *tradeCtx) bool {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	return tc.rebuy && !tc.held
+}
+
 func (cs *contexts) outcome(callKey, event string, now time.Time) {
 	chat, id, ok := splitCallKey(callKey)
 	if !ok {
@@ -619,6 +632,7 @@ func (tc *tradeCtx) apply(event string, now time.Time) {
 		// order) re-opens nothing.
 		reopen := (tc.closed && !now.Before(tc.closeAt)) || (tc.held && now.After(tc.heldAt))
 		if reopen {
+			tc.rebuy = tc.rebuy || tc.held
 			tc.closed, tc.closeAt, tc.queued = false, time.Time{}, nil
 		}
 		if now.After(tc.armedAt) {
@@ -629,6 +643,9 @@ func (tc *tradeCtx) apply(event string, now time.Time) {
 		}
 	case TGEventActive:
 		tc.active = true
+	case TGEventConfirmedHeld:
+		tc.active = true
+		return // still held
 	case TGEventEntered:
 		tc.held = true
 		if now.After(tc.heldAt) {
@@ -670,6 +687,7 @@ const (
 	TGEventEntryRefused    = "ENTRY_REFUSED"
 	TGEventFollowUpIgnored = "FOLLOW_UP_IGNORED"
 	TGEventFirstTick       = "FIRST_TICK"
+	TGEventConfirmedHeld   = "CONFIRMED_IN_TRADE"
 )
 
 // ctxHeader starts a trade-context block; Read puts the new message after
