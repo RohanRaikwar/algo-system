@@ -248,14 +248,50 @@ var llmSchema = map[string]any{
 const (
 	llmMaxTokens          = 200
 	llmMaxTokensReasoning = 400
+	// llmMaxTokensThinking is for a model that cannot stop thinking, and for
+	// a reply cut off at the smaller cap: thinking counts as reply tokens.
+	llmMaxTokensThinking = 2000
 )
 
 // maxTokens is r's reply cap.
 func (r *OpenAIReader) maxTokens() int {
-	if r.reasoning != "" && r.reasoning != "none" {
-		return llmMaxTokensReasoning
+	switch e := r.effort(); {
+	case e == "" || e == "none":
+		return llmMaxTokens
+	case e != r.reasoning:
+		return llmMaxTokensThinking
 	}
-	return llmMaxTokens
+	return llmMaxTokensReasoning
+}
+
+// effortError is a request refused for its reasoning_effort, or perhaps for
+// it: a 400 without a clear reason before the API answered once.
+type effortError struct{ error }
+
+func (e effortError) Unwrap() error { return e.error }
+
+// effort is the reasoning_effort to send: the setting, or what the API took
+// after it refused the setting.
+func (r *OpenAIReader) effort() string {
+	if e := r.learnt.Load(); e != nil {
+		return *e
+	}
+	return r.reasoning
+}
+
+// easeEffort takes the next reasoning_effort after the API refused e: a model
+// that must think refuses "none" and gets "low"; one that knows no such
+// setting gets none sent. false = nothing left to try.
+func (r *OpenAIReader) easeEffort(e string) bool {
+	if e == "" {
+		return false
+	}
+	next := ""
+	if e == "none" {
+		next = "low"
+	}
+	r.learnt.Store(&next)
+	return true
 }
 
 // OpenAIReader reads messages with any OpenAI-compatible chat API (Groq,
@@ -271,6 +307,11 @@ type OpenAIReader struct {
 	// (some OpenAI-compatible APIs do not take it); later reads ask for
 	// plain JSON with the keys named in the prompt at once.
 	noStrict atomic.Bool
+	// learnt is the reasoning_effort used since the API refused the setting
+	// (easeEffort); nil = the setting works.
+	learnt atomic.Pointer[string]
+	// answered: the API took a request, so its settings are fine.
+	answered atomic.Bool
 }
 
 // ModelName is the model this reader asks (the scheduler retries a bad
@@ -291,7 +332,7 @@ func NewOpenAIReader(baseURL, apiKey, model, reasoning string) *OpenAIReader {
 		baseURL:   strings.TrimRight(baseURL, "/"),
 		apiKey:    apiKey,
 		model:     model,
-		reasoning: llmconf.Effort(model, reasoning),
+		reasoning: llmconf.Effort(reasoning),
 		client:    &http.Client{Timeout: 15 * time.Second},
 	}
 }
@@ -302,8 +343,24 @@ func (r *OpenAIReader) CheckModel(ctx context.Context) error {
 }
 
 // Read asks the model for one message's reading, once. A 429, 5xx or
-// network failure comes back as *rateError; the scheduler owns retries.
+// network failure comes back as *rateError; the scheduler owns retries. A
+// refused thinking setting is changed (easeEffort), at once and for good.
 func (r *OpenAIReader) Read(ctx context.Context, text, contextText string) (LLMResult, error) {
+	for {
+		effort := r.effort()
+		res, err := r.read(ctx, text, contextText, effort)
+		var refused effortError
+		if !errors.As(err, &refused) {
+			return res, err
+		}
+		if !r.easeEffort(effort) {
+			r.learnt.Store(nil) // it was not the setting
+			return res, refused.error
+		}
+	}
+}
+
+func (r *OpenAIReader) read(ctx context.Context, text, contextText, effort string) (LLMResult, error) {
 	user := "Message:\n" + text
 	switch {
 	case strings.HasPrefix(contextText, ctxHeader):
@@ -329,8 +386,8 @@ func (r *OpenAIReader) Read(ctx context.Context, text, contextText string) (LLMR
 			"json_schema": map[string]any{"name": "telegram_call", "strict": true, "schema": llmSchema},
 		},
 	}
-	if r.reasoning != "" {
-		req["reasoning_effort"] = r.reasoning
+	if effort != "" {
+		req["reasoning_effort"] = effort
 	}
 	if r.noStrict.Load() {
 		req["response_format"] = map[string]any{"type": "json_object"}
@@ -343,9 +400,9 @@ func (r *OpenAIReader) Read(ctx context.Context, text, contextText string) (LLMR
 	}
 	res, err := r.postValid(ctx, body)
 	switch {
-	case errors.Is(err, errTruncated) && req["max_tokens"] != llmMaxTokensReasoning:
+	case errors.Is(err, errTruncated) && req["max_tokens"] != llmMaxTokensThinking:
 		// A reply longer than the small cap: once more with room.
-		req["max_tokens"] = llmMaxTokensReasoning
+		req["max_tokens"] = llmMaxTokensThinking
 	case errors.Is(err, errBadGeneration), errors.Is(err, errBadJSON):
 		// The reply broke the schema (Groq "json_validate_failed": some
 		// models emit garbage under strict json_schema, "{\".Order"), or
@@ -353,7 +410,7 @@ func (r *OpenAIReader) Read(ctx context.Context, text, contextText string) (LLMR
 		// named in the prompt and checked here (valid), with room and a
 		// little temperature so the same greedy output is not produced
 		// again.
-		req["max_tokens"] = llmMaxTokensReasoning
+		req["max_tokens"] = max(r.maxTokens(), llmMaxTokensReasoning)
 		req["temperature"] = llmRetryTemperature
 		req["response_format"] = map[string]any{"type": "json_object"}
 		msgs := req["messages"].([]map[string]string)
@@ -513,6 +570,10 @@ func (r *OpenAIReader) post(ctx context.Context, body []byte) (LLMResult, error)
 			(bytes.Contains(b, []byte("json_validate_failed")) || bytes.Contains(b, []byte("does not match the expected schema"))) {
 			return LLMResult{}, fmt.Errorf("%w: %v", errBadGeneration, err)
 		}
+		if (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity) &&
+			(bytes.Contains(bytes.ToLower(b), []byte("reasoning")) || bytes.Contains(bytes.ToLower(b), []byte("thinking"))) {
+			return LLMResult{}, effortError{err}
+		}
 		if resp.StatusCode == http.StatusBadRequest && strictRefused(b) {
 			// The API does not take the strict schema: the read is
 			// retried in plain JSON mode, and later reads skip it.
@@ -535,9 +596,14 @@ func (r *OpenAIReader) post(ctx context.Context, body []byte) (LLMResult, error)
 			// The account, not the message: another company reads it, and
 			// this one is left alone for a while.
 			return LLMResult{}, &rateError{wait: refusedFor, refused: llmconf.StatusText(resp.StatusCode), err: err}
+		case http.StatusBadRequest, http.StatusUnprocessableEntity:
+			if !r.answered.Load() {
+				return LLMResult{}, effortError{err}
+			}
 		}
 		return LLMResult{}, err
 	}
+	r.answered.Store(true)
 	var out struct {
 		Choices []struct {
 			Message struct {

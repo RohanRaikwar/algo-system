@@ -189,6 +189,7 @@ Everything about the LLM is set on the dashboard: Telegram tab â†’ LLM reader â†
 - The **model** is chosen from the company's own list, which loads once the key is there. Nothing is chosen at first; a name can also be typed.
 - **Test key** asks whether the company accepts the key, by itself after pasting. It uses no tokens. Some companies show their models to anyone; there only **Test** with a model proves the key, and the window says so.
 - The same company can be added again with another model; it takes the saved key.
+- **Thinking:** Automatic switches it off where that is possible, because thinking is slow. A model that must think gets Low, whatever is set, and Test says so.
 - **Test** on a row reads a sample call and shows time, tokens and what was read, or the error.
 - **Save** applies within a few seconds, without a restart.
 

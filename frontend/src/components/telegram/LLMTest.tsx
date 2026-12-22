@@ -111,7 +111,7 @@ export function LLMTest({ onUse }: { onUse: (p: ModelPick) => void }) {
             </Button>
             <Dialog open={open} onOpenChange={setOpen}>
                 <DialogContent aria-labelledby="llm-test-title" showCloseButton className="w-[720px]">
-                    <DialogHeader>
+                    <DialogHeader className="flex-col gap-[4px] pr-[60px]">
                         <DialogTitle id="llm-test-title">Test models</DialogTitle>
                         <DialogDescription>Send one message to several models and compare time, tokens and what they read. Nothing is traded.</DialogDescription>
                     </DialogHeader>
@@ -166,6 +166,7 @@ export function LLMTest({ onUse }: { onUse: (p: ModelPick) => void }) {
                                                             <span className="text-sg-muted">{tokensText(a)}</span>
                                                             {limits && <span className="text-sg-muted">your limits: about {limits}</span>}
                                                         </div>
+                                                        {a.note && <div className="text-sg-warn">{a.note}</div>}
                                                         {a.reading && (
                                                             <div className="break-words">
                                                                 {readingText(a.reading)}

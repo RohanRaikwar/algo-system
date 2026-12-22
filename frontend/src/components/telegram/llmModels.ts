@@ -20,16 +20,6 @@ export function freeName(name: string, taken: string[]): string {
     return `${name} ${n}`;
 }
 
-type KeyOf = Pick<LLMCompany, 'id' | 'key' | 'key_from' | 'key_last4'>;
-
-/** Tells keys apart by their last characters; '' = no key known. */
-export function keyTag(c: KeyOf, all: KeyOf[]): string {
-    if (c.key) return c.key.slice(-4);
-    if (c.key_last4) return c.key_last4;
-    const from = c.key_from ? all.find(o => o.id === c.key_from) : undefined;
-    return from ? from.key?.slice(-4) || from.key_last4 || '' : '';
-}
-
 type ListOf = Pick<LLMCompany, 'id' | 'url' | 'key' | 'key_from' | 'has_key'>;
 
 /** Names the address and key a model list belongs to; '' while one is missing. */
@@ -145,5 +135,5 @@ export function tokensText(t: LLMTrial): string {
 export function trialText(t: LLMTrial, l: Limits): string {
     const limits = limitsText(l, t.tokens ?? 0);
     return [seconds(t.ms ?? 0) + ((t.ms ?? 0) > SLOW_MS ? ' (slow: trade messages go to faster ones first)' : ''), tokensText(t),
-        t.reading && readingText(t.reading), limits && `your limits: about ${limits}`].filter(Boolean).join(' · ');
+        t.reading && readingText(t.reading), limits && `your limits: about ${limits}`, t.note].filter(Boolean).join(' · ');
 }

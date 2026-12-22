@@ -11,7 +11,7 @@ import { Spinner } from '@/components/ui/spinner';
 import { Switch } from '@/components/ui/switch';
 import { KeyCheck } from './KeyCheck';
 import { ModelPicker } from './ModelPicker';
-import { ModelLists, applyPick, freeName, hostOf, keyTag, trialText, type ModelPick } from './llmModels';
+import { ModelLists, applyPick, freeName, hostOf, trialText, type ModelPick } from './llmModels';
 
 /** Most companies the backend takes (llmconf.MaxCompanies). */
 export const MAX_COMPANIES = 9;
@@ -33,18 +33,6 @@ export function limitOf(input: string): number | undefined | null {
     if (v === '') return undefined;
     if (!/^\d{1,9}$/.test(v) || Number(v) === 0) return null;
     return Number(v);
-}
-
-type KeyRow = Pick<LLMCompany, 'id' | 'name' | 'url' | 'key' | 'key_from' | 'key_last4'>;
-
-/** Names of companies with different keys at one address: they rest together. Models of one key do not. */
-export function sharedAddress(companies: KeyRow[]): string[] {
-    const by = new Map<string, KeyRow[]>();
-    for (const c of companies) {
-        const h = hostOf(c.url);
-        if (h) by.set(h, [...(by.get(h) ?? []), c]);
-    }
-    return [...by.values()].filter(l => new Set(l.map(c => keyTag(c, companies)).filter(Boolean)).size > 1).flat().map(c => c.name);
 }
 
 const LIMITS = [
@@ -169,7 +157,6 @@ export function LLMManager({ onSaved, pick, onPicked }: {
     const restMin = /^\d{1,4}$/.test(rest) && Number(rest) <= 1440 ? Number(rest) : null;
     const companies = rows.map(companyOf);
     const valid = restMin !== null && companies.every(c => c !== null);
-    const shared = sharedAddress(rows);
 
     const test = async (r: Row) => {
         const c = companyOf(r);
@@ -211,7 +198,7 @@ export function LLMManager({ onSaved, pick, onPicked }: {
             </Button>
             <Dialog open={open} onOpenChange={setOpen}>
                 <DialogContent aria-labelledby="llm-companies-title" showCloseButton className="w-[660px]">
-                    <DialogHeader>
+                    <DialogHeader className="flex-col gap-[4px] pr-[60px]">
                         <DialogTitle id="llm-companies-title">LLM companies</DialogTitle>
                         <DialogDescription>
                             The first free company in this list reads. At a rate limit it rests and the next free one takes over.
@@ -266,10 +253,10 @@ export function LLMManager({ onSaved, pick, onPicked }: {
                                                 <div className={label}>Model
                                                     <ModelPicker value={r.model} company={r} lists={lists.current} disabled={!view.editable} onChange={model => update(r.row, { model })} />
                                                 </div>
-                                                <label className={label} title="Models that think before they answer are slow and can break the reply.">Thinking
+                                                <label className={label} title="Models that think before they answer are slower and use more tokens. Automatic switches it off where it can. A model that must think uses Low.">Thinking
                                                     <NativeSelect variant="form" value={r.reasoning ?? ''} onChange={e => update(r.row, { reasoning: e.target.value as Row['reasoning'] })} aria-label="Thinking">
                                                         <option value="">Automatic</option>
-                                                        <option value="none">None</option>
+                                                        <option value="none">None (fastest)</option>
                                                         <option value="low">Low</option>
                                                     </NativeSelect>
                                                 </label>
@@ -299,11 +286,6 @@ export function LLMManager({ onSaved, pick, onPicked }: {
                                         {PRESETS.map(p => (
                                             <Button key={p.name} variant="secondary" size="sm" onClick={() => add(p)} className="gap-[4px]"><Plus size={14} />{p.name}</Button>
                                         ))}
-                                    </div>
-                                )}
-                                {shared.length > 0 && (
-                                    <div className="text-[0.78rem] text-sg-warn">
-                                        {shared.join(' and ')} are different keys of one company: at a rate limit they rest together. Use one account per company, most companies ban extra accounts. Several models of one key rest one by one.
                                     </div>
                                 )}
                                 <p className="text-[0.74rem] text-sg-faint m-0">
