@@ -171,6 +171,9 @@ const RULES: Record<string, Rule[]> = {
             `Filled at ${rupees(m[1])}: stop loss ${rupees(m[2])}${m[3] ? `, targets ${m[3].split(' ').map(rupees).join(', ')}` : ''}.`],
     ],
     LATE_FILL: [
+        [/^fill (\d+) is (\d+) above entry (\d+): stop (\d+)(?:→(\d+)| unchanged), targets unchanged \[[\d ]*\]$/, m =>
+            `Bought ${rupees(m[2])} above the caller's entry ${rupees(m[3])}: stop loss ` +
+            (m[5] ? `moved ${rupees(m[4])} → ${rupees(m[5])}` : `stays ${rupees(m[4])}`) + ', targets unchanged.'],
         [/^fill (\d+) is (\d+) above entry (\d+): stop (\d+)→(\d+), T1 (\d+)→(\d+)$/, m =>
             `Bought ${rupees(m[2])} above the caller's entry ${rupees(m[3])}: stop loss moved ${rupees(m[4])} → ${rupees(m[5])}` +
             (m[6] !== '0' ? `, first target ${rupees(m[6])} → ${rupees(m[7])}.` : '.')],

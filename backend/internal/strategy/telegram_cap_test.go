@@ -196,9 +196,9 @@ func TestTGEntryCapActiveAtStop(t *testing.T) {
 	}
 }
 
-// A fill above the call's entry moves the stop up by what we paid extra,
-// once; the targets stay as set. A fill below the entry raises nothing.
-func TestTGLateFillShiftsStopNotTargets(t *testing.T) {
+// A fill above the call's entry moves nothing: the stop and the targets
+// stay the caller's. It is reported once.
+func TestTGLateFillKeepsLevels(t *testing.T) {
 	enter := func(t *testing.T, a TGArm) (*TelegramSignal, *[]string) {
 		s := NewTelegramSignal("TG_TCI", 65, TelegramSignalConfig{MaxPriceGapPct: 40, ArmFor: 15 * time.Minute, WaitActive: true,
 			EntryCapPaise: 1000, CallTargets: true, Lots: 3, T1ExitLots: 2})
@@ -220,18 +220,18 @@ func TestTGLateFillShiftsStopNotTargets(t *testing.T) {
 	s, evs := enter(t, tgArm()) // entry 120, SL 100, T 140/160
 	s.FillEntry(SideCall, 12700)
 	p := s.Position()
-	if p.Entry != 12700 || p.SL != 10700 || p.Targets[0] != 14000 || p.Target != 14000 || p.Targets[1] != 16000 || !p.LateApplied {
+	if p.Entry != 12700 || p.SL != 10000 || p.Targets[0] != 14000 || p.Target != 14000 || p.Targets[1] != 16000 || !p.LateApplied {
 		t.Fatalf("late fill %+v", p)
 	}
-	if len(*evs) != 1 || (*evs)[0] != "fill 12700 is 700 above entry 12000: stop 10000→10700, targets unchanged [14000 16000]" {
+	if len(*evs) != 1 || (*evs)[0] != "fill 12700 is 700 above entry 12000: stop 10000 unchanged, targets unchanged [14000 16000]" {
 		t.Fatalf("events %q", *evs)
 	}
-	s.FillEntry(SideCall, 12700) // a second report does not shift again
-	if p := s.Position(); p.SL != 10700 || p.Targets[0] != 14000 || len(*evs) != 1 {
-		t.Fatalf("shifted twice %+v", p)
+	s.FillEntry(SideCall, 12700) // a second report changes nothing
+	if p := s.Position(); p.SL != 10000 || p.Targets[0] != 14000 || len(*evs) != 1 {
+		t.Fatalf("second report moved it %+v", p)
 	}
 
-	// Below the entry: no late shift (the stop moves down instead,
+	// Below the entry: no late fill (the stop moves down instead,
 	// TestTGEarlyFillLowersStop), targets stay.
 	s, evs = enter(t, tgArm())
 	s.FillEntry(SideCall, 11950)
@@ -319,7 +319,7 @@ func TestTGSetTargets(t *testing.T) {
 	if _, res, err := s.FollowUp(set(14000, 16000)); err != nil || res != TGTargetsSet {
 		t.Fatalf("held: %s %v", res, err)
 	}
-	if p := s.Position(); p.Targets[0] != 14000 || p.Targets[1] != 16000 || p.Target != 14000 || p.SL != 10700 {
+	if p := s.Position(); p.Targets[0] != 14000 || p.Targets[1] != 16000 || p.Target != 14000 || p.SL != 10000 {
 		t.Fatalf("held targets %+v", p)
 	}
 

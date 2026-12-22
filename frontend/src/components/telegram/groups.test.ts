@@ -133,6 +133,17 @@ describe('wait for Active status', () => {
         expect(t.levels).toEqual({ entry: 10500, stop: 10700 });
     });
 
+    it('keeps the stop on a late fill', () => {
+        const t = buildTrades([m({
+            msg_id: 10, verdict: 'SENT', received_at: at('04:53:22'),
+            timeline: [
+                { event: 'ARMED', ms: 4, ts: at('04:53:24.004'), detail: 'X above 16000 SL 14500 (REGEX_FIRST), waits 90m for Active' },
+                { event: 'LATE_FILL', ms: 9, ts: at('04:55:00.000'), detail: 'fill 16386 is 386 above entry 16000: stop 14500 unchanged, targets unchanged [17500]' },
+            ],
+        })], 42)[0];
+        expect(t.levels).toEqual({ entry: 16000, stop: 14500 });
+    });
+
     it('shows the stop moved by a buy below the stop', () => {
         const t = buildTrades([m({
             msg_id: 10, verdict: 'SENT', received_at: at('04:53:22'),

@@ -163,8 +163,7 @@ type TGPosition struct {
 	Lots     int64 `json:"lots,omitempty"`
 	LotsLeft int64 `json:"lots_left,omitempty"`
 	T1Done   bool  `json:"t1_done,omitempty"`
-	// LateApplied: the fill was above the call's entry and the stop and
-	// every target were moved up by that much (once).
+	// LateApplied: a fill away from the call's entry was handled (once).
 	LateApplied bool `json:"late_applied,omitempty"`
 	// StopLowered: the fill was below the call's entry and the stop moved
 	// down to keep the call's risk (EARLY_FILL); the exchange stop follows
@@ -212,7 +211,7 @@ const TGEntryModified = "ENTRY_MODIFIED"
 const TGRebased = "REBASED"
 
 // TGLateFill is the event of a fill above the call's entry: the stop and
-// every target moved up by the difference.
+// the targets stay the call's.
 const TGLateFill = "LATE_FILL"
 
 // TGEarlyFill is the event of a fill below the call's entry: the stop (and
@@ -747,7 +746,7 @@ func (s *TelegramSignal) FillEntry(side PositionSide, price int64) {
 	if s.pos.Rebased {
 		s.refitRebased(s.pos, price)
 	} else {
-		s.shiftForLateFill(s.pos, price)
+		s.applyFillGap(s.pos, price)
 	}
 	if !s.pos.ManualSL {
 		s.pos.setTrailRisk()
@@ -779,13 +778,12 @@ func (s *TelegramSignal) refitRebased(p *TGPosition, fill int64) {
 	s.event(p.Arm.Call.Key(), TGRebased, fmt.Sprintf("filled at %d: stop %d, targets %v", fill, p.SL, p.Targets))
 }
 
-// shiftForLateFill keeps the caller's risk from where we bought. Above the
-// call's entry the stop moves up by what we paid extra; the targets stay
-// where the message, the LLM or the defaults set them.
-// Below it the stop moves down by the difference, default targets too;
-// the caller's own targets stay. Once per trade; a stop set by hand is
-// kept. The caller holds s.mu.
-func (s *TelegramSignal) shiftForLateFill(p *TGPosition, fill int64) {
+// applyFillGap handles a fill away from the call's entry, once per trade.
+// Above it (late) the stop and the targets stay where they are: the
+// caller's levels hold whatever we paid. Below it the stop moves down by
+// the difference, default targets too; the caller's own targets stay. A
+// stop set by hand is kept. The caller holds s.mu.
+func (s *TelegramSignal) applyFillGap(p *TGPosition, fill int64) {
 	late := fill - p.Arm.Call.TriggerPaise
 	if late == 0 || p.LateApplied {
 		return
@@ -795,12 +793,8 @@ func (s *TelegramSignal) shiftForLateFill(p *TGPosition, fill int64) {
 		s.shiftForEarlyFill(p, fill, -late)
 		return
 	}
-	oldSL := p.SL
-	if !p.ManualSL && p.SL > 0 {
-		p.SL += late
-	}
-	s.event(p.Arm.Call.Key(), TGLateFill, fmt.Sprintf("fill %d is %d above entry %d: stop %d→%d, targets unchanged %v",
-		fill, late, p.Arm.Call.TriggerPaise, oldSL, p.SL, p.Targets))
+	s.event(p.Arm.Call.Key(), TGLateFill, fmt.Sprintf("fill %d is %d above entry %d: stop %d unchanged, targets unchanged %v",
+		fill, late, p.Arm.Call.TriggerPaise, p.SL, p.Targets))
 }
 
 // shiftForEarlyFill moves the stop down by gap (we bought gap below the
