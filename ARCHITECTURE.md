@@ -46,6 +46,9 @@ Telegram ──▶ tgsignal ──▶ Redis Streams ──▶ stratengine
                           (stream:tgevents)
 ```
 
+The Telegram path in detail (message reading, call lifecycle, failure behaviour):
+[`docs/telegram-architecture.md`](docs/telegram-architecture.md).
+
 `api_gateway` never calls into `stratengine`. State reaches the dashboard by
 `stratengine` writing a Redis key (for REST) and publishing the same payload (for
 WS push); the gateway subscribes and fans out.
