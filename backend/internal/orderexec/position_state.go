@@ -82,6 +82,45 @@ type inflightBuy struct {
 	strategy string
 	side     model.PositionSide
 	real     bool
+	token    string // option contract
+	symbol   string
+}
+
+// accountLimit is why one more BUY of the contract would pass an account
+// limit, "" when it may go: MaxOpenTrades over all strategies, and
+// MaxSameContract on one contract. Open, pending and in-flight entries
+// count; paper and real are counted apart. The caller holds oe.mu.
+func (oe *OrderExecutor) accountLimit(token, symbol string, real bool) string {
+	if oe.cfg.MaxOpenTrades <= 0 && oe.cfg.MaxSameContract <= 0 {
+		return ""
+	}
+	var open, same int64
+	count := func(r bool, tok, sym string) {
+		if r != real {
+			return
+		}
+		open++
+		if tok == token && sym == symbol { // NFO and BFO tokens may be equal
+			same++
+		}
+	}
+	for _, r := range oe.entryOrders {
+		if r.Leg == "" {
+			count(r.Real, r.Token, r.Symbol)
+		}
+	}
+	for key, b := range oe.inflight {
+		if _, booked := oe.entryOrders[key]; !booked {
+			count(b.real, b.token, b.symbol)
+		}
+	}
+	switch {
+	case oe.cfg.MaxOpenTrades > 0 && open >= oe.cfg.MaxOpenTrades:
+		return fmt.Sprintf("account limit: %d trades open (STRAT_MAX_OPEN_TRADES %d)", open, oe.cfg.MaxOpenTrades)
+	case oe.cfg.MaxSameContract > 0 && same >= oe.cfg.MaxSameContract:
+		return fmt.Sprintf("account limit: %s held %d times (STRAT_MAX_SAME_CONTRACT %d)", symbol, same, oe.cfg.MaxSameContract)
+	}
+	return ""
 }
 
 func opposite(side model.PositionSide) model.PositionSide {
@@ -251,6 +290,7 @@ func (oe *OrderExecutor) dropEntry(sig model.Signal) {
 	oe.mu.Lock()
 	delete(oe.entryOrders, posKey)
 	delete(oe.exitRetries, posKey)
+	delete(oe.restored, posKey)
 	oe.mu.Unlock()
 	oe.clearPositionInstrument(sig)
 }

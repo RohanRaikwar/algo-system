@@ -108,24 +108,6 @@ func TestFragmentsWindowAndDoneLines(t *testing.T) {
 	}
 }
 
-func TestVisionReadText(t *testing.T) {
-	cases := []struct {
-		in   visionRead
-		want string
-	}{
-		{visionRead{IsCall: true, Underlying: "bank nifty", Strike: 52000, OptionType: "PE", Entry: "₹310", SL: "290", Targets: []string{"330", "x", "350"}},
-			"BANKNIFTY 52000 PE\nBUY ABOVE 310\nSL 290\nTARGET 330/350"},
-		{visionRead{IsCall: true, Underlying: "LTM", Strike: 4500, OptionType: "CE"}, ""},
-		{visionRead{IsCall: false, Underlying: "NIFTY", Strike: 26000, OptionType: "CE"}, ""},
-		{visionRead{IsCall: true, Underlying: "NIFTY", Strike: 0, OptionType: "CE"}, ""},
-	}
-	for i, c := range cases {
-		if got := c.in.text(); got != c.want {
-			t.Errorf("%d: %q, want %q", i, got, c.want)
-		}
-	}
-}
-
 func TestPhotoOfPicksReadableSize(t *testing.T) {
 	media := &tg.MessageMediaPhoto{Photo: &tg.Photo{ID: 7, Sizes: []tg.PhotoSizeClass{
 		&tg.PhotoStrippedSize{Type: "i"},

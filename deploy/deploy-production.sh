@@ -111,6 +111,8 @@ id trading &>/dev/null || useradd -r -s /bin/bash -m trading 2>/dev/null || true
 
 mkdir -p /opt/trading-backend/{bin,data,logs}
 SETUP_SCRIPT
+$SSH_CMD "sudo bash -s" < "$REPO_ROOT/deploy/backend/redis-persistence.sh" \
+  || echo "  ⚠️  Redis persistence is NOT set: a VM crash can lose recent trades' state (docs/ops/RUNBOOK.md, section 15)"
 echo "  ✅ Dependencies ready"
 
 # ── Step 4: Build microservices ──
@@ -255,7 +257,7 @@ for svc in $SERVICES; do
   fi
 done
 
-HEALTH=$($SSH_CMD "curl -sf http://localhost:9090/api/config 2>&1" || echo "FAIL")
+HEALTH=$($SSH_CMD "curl -sf http://localhost:9090/health 2>&1" || echo "FAIL")
 if [ "$HEALTH" != "FAIL" ]; then
   echo "  ✅ API Gateway responding on :9090"
 else

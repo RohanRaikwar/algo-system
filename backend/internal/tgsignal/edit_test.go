@@ -131,9 +131,9 @@ func TestApplyArmedReopens(t *testing.T) {
 	}
 }
 
-// Words on a closed call are read by the LLM for the dashboard and never
-// acted on.
-func TestClosedCallReplyReadNotApplied(t *testing.T) {
+// Words on a closed call can change nothing: they are recorded, and no LLM
+// read is spent on them.
+func TestClosedCallReplyNotRead(t *testing.T) {
 	r := &scriptReader{res: agreeing}
 	h, s, j := newPipeline(t, r, true)
 	h.r.dispatch(msg(1, realCall), tNow)
@@ -142,20 +142,20 @@ func TestClosedCallReplyReadNotApplied(t *testing.T) {
 	n := r.n()
 	h.r.dispatch(reply(2, 1, "Active nhi hua"), tNow)
 	h.r.waitIdle()
-	if r.n() != n+1 || len(s.actions()) != 0 {
-		t.Fatalf("LLM reads %d (want %d), follow-ups %v", r.n(), n+1, s.actions())
+	if r.n() != n || len(s.actions()) != 0 {
+		t.Fatalf("LLM reads %d (want %d), follow-ups %v", r.n(), n, s.actions())
 	}
 	var reason, llm string
 	if err := j.db.QueryRow(`SELECT reason, llm FROM messages WHERE msg_id = 2`).Scan(&reason, &llm); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(reason, "call 1 is closed") || !strings.Contains(reason, "not applied") || llm == "" {
+	if !strings.Contains(reason, "call 1 is closed") || llm != "" {
 		t.Fatalf("reason %q llm %q", reason, llm)
 	}
 	// A bare price on a closed call needs no read.
 	h.r.dispatch(reply(3, 1, "130🔥"), tNow)
 	h.r.waitIdle()
-	if r.n() != n+1 {
+	if r.n() != n {
 		t.Fatalf("price post read by the LLM")
 	}
 }

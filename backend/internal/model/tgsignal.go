@@ -23,8 +23,8 @@ type TGSignal struct {
 	OptionType   string `json:"option_type"` // CE or PE
 	TriggerPaise int64  `json:"trigger_paise"`
 	// EntryHighPaise is the top of the caller's entry range ("Range
-	// 175-80" → 18000); 0 = one entry price. The entry LIMIT never goes
-	// above it.
+	// 175-80" → 18000); 0 = one entry price. The entry LIMIT is the
+	// middle of the range plus the cap (strategy capFor).
 	EntryHighPaise int64 `json:"entry_high_paise,omitempty"`
 	SLPaise        int64 `json:"sl_paise"`
 	// SLDefault: the message gave no stop ("Stoploss : PAID"), so SLPaise

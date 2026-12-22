@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"trading-systemv1/config"
 	"trading-systemv1/internal/heartbeat"
 	"trading-systemv1/internal/instruments"
 	"trading-systemv1/internal/markethours"
@@ -116,9 +117,37 @@ type Service struct {
 	orderQueues   map[string]chan strategy.Signal
 	orderRunner   func(context.Context, strategy.Signal) // nil = executeAndPersist
 
+	// tgStates follows each call in the shared state machine, compared
+	// with the strategies only (tg_stateshadow.go).
+	tgStates tgStateShadow
+
+	// parkMu makes loading and arming the parked calls one step against a
+	// caller's cancel (cancelParked).
+	parkMu sync.Mutex
+
 	// parkHook, when set (tests), captures a BTST/next-day call instead of
 	// the Redis park store; nil uses Redis (model.TGNextDayKey).
 	parkHook func(model.TGSignal) error
+
+	// tgCloses, when set (tests), replaces the broker's one-minute candles
+	// of the past check (tg_pastcheck.go).
+	tgCloses      func(exchange, token string, now time.Time) ([]pastClose, error)
+	tgOutcomeHook func(callKey, event, detail string) // tests: sees every outcome
+	// candleSM reads those candles in paper mode (startCandleSession).
+	candleSM   atomic.Pointer[smartconnect.SessionManager]
+	candleRate candlePacer
+	pastBook   pastBook // recent closes of the called contracts
+	// tgPosSaveMu holds one *sync.Mutex per Telegram strategy (saveTGPosition).
+	tgPosSaveMu sync.Map
+	// tgExits are the Telegram exits the executor has not finished
+	// (tg_pendingexit.go); tgOutcomes the outcomes on their way to Redis.
+	tgExitsMu  sync.Mutex
+	tgExits    map[string]tgExit
+	tgOutcomes outcomeQueue
+	clock      func() time.Time // tests; nil = time.Now
+	// tgLateFills are calls whose entry filled after the strategy had
+	// withdrawn it: their sale is reported from the fill (tgFilled).
+	tgLateFills sync.Map
 
 	liveOrdersView // dashboard pub:orders state (liveorders.go)
 }
@@ -145,7 +174,7 @@ func New(cfg Config) (*Service, error) {
 		tickCh:         make(chan model.Tick, 10000),
 		snapReq:        make(chan struct{}, 1),
 		reportCh:       make(chan func(), reportQueueDepth),
-		liveOrdersView: liveOrdersView{liveOrders: make(map[string]*liveOrderRuntime)},
+		liveOrdersView: liveOrdersView{liveOrders: make(map[string]*liveOrderRuntime), liveOrdersDirty: make(chan struct{}, 1)},
 	}
 
 	if err := svc.openIO(cfg); err != nil {
@@ -269,6 +298,8 @@ func (svc *Service) buildExecution(cfg Config) {
 		FreezeQty:            cfg.FreezeQty,
 		MaxDayLossPaise:      cfg.LiveMaxDayLossPaise,
 		MaxDayLossTotalPaise: cfg.LiveMaxDayLossTotalPaise,
+		MaxOpenTrades:        cfg.MaxOpenTrades,
+		MaxSameContract:      cfg.MaxSameContract,
 		RequireJournal:       cfg.LiveOrders,
 		ProtectionMode:       cfg.ProtectionMode,
 		ExitModifiesStop:     cfg.ExitModifiesStop,
@@ -368,6 +399,7 @@ func (svc *Service) Run(ctx context.Context) error {
 	// ── Start tick router (tickCh → strategies for live SL + FNO LTP tracking) ──
 	tfTickCh := make(chan model.Tick, 10000)
 	go svc.tickRouterLoop(ctx, tfTickCh)
+	go svc.liveOrdersLoop(ctx)
 	go svc.tfEngine.RunTicks(ctx, tfTickCh)
 
 	// ── Start signal processor (signals → journal + notify + orders) ──
@@ -390,8 +422,13 @@ func (svc *Service) Run(ctx context.Context) error {
 	// ── Telegram group calls (cmd:tgsignal) for TELEGRAM_SIGNAL ──
 	if len(svc.tgAll()) > 0 {
 		go svc.tgChannelsLoop(ctx)
-		go svc.tgSignalLoop(ctx)
-		go svc.tgFollowUpLoop(ctx)
+		go svc.startCandleSession(ctx)
+		go svc.tgPrepareLoop(ctx)
+		go svc.startTGReaders(ctx)
+		go svc.tgStateLoop(ctx)
+		if config.GetEnv("TG_API_ID", "") != "" && svc.redisWriter != nil {
+			go svc.tgHealthLoop(ctx)
+		}
 	}
 
 	// ── Unified exit layer: minute evaluation + config reload ──
@@ -458,17 +495,17 @@ func (svc *Service) tickRouterLoop(ctx context.Context, tfTickCh chan<- model.Ti
 			if !ok {
 				return
 			}
-			// Update FNO LTP tracker
+			// Memory only from here on: a stop must never wait for Redis.
 			svc.orderExecutor.UpdateLTP(tick)
-			svc.updateLiveOrdersFromTick(ctx, tick)
-			svc.exitPolicyTick(tick)
-
-			// Forward to strategy engine for index SL checks
+			// Strategies first: they check the held trades' stops.
 			select {
 			case tfTickCh <- tick:
 			default:
 				// drop if channel full
 			}
+			svc.exitPolicyTick(tick)
+			svc.pastBook.tick(pastKey(tick.Exchange, tick.Token), tick.Price, tick.CanonicalTS())
+			svc.updateLiveOrdersFromTick(tick)
 		}
 	}
 }

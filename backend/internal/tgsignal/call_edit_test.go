@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"trading-systemv1/internal/model"
 )
@@ -114,8 +115,10 @@ func TestCallEditUnreadKeeps(t *testing.T) {
 func TestCallEditInTrade(t *testing.T) {
 	text := strings.Replace(vyomCall, "385", "402", 1)
 	r := editScript(map[string]func() (LLMResult, error){
-		text:            func() (LLMResult, error) { return vyomReading("402"), nil },
-		"Exit this call": func() (LLMResult, error) { return LLMResult{Kind: "follow_up", Action: "exit", Confidence: "high"}, nil },
+		text: func() (LLMResult, error) { return vyomReading("402"), nil },
+		"Exit this call": func() (LLMResult, error) {
+			return LLMResult{Kind: "follow_up", Action: "exit", Confidence: "high"}, nil
+		},
 	})
 	h, s, notes := armVyom(t, r)
 	h.ctxs.outcome("42:1", TGEventEntered, tNow)
@@ -153,5 +156,31 @@ func TestRegexCallEdit(t *testing.T) {
 	h.r.waitIdle()
 	if c, f := s.counts(); c != 1 || f != 0 {
 		t.Fatalf("held edit: calls %d follow-ups %v", c, s.actions())
+	}
+}
+
+// A caller may edit a call long after posting it. While we still wait for
+// it the new levels count; once it is bought an old post's edit does not.
+func TestCallEditLateWhileWaiting(t *testing.T) {
+	text := strings.Replace(vyomCall, "385", "402", 1)
+	r := editScript(map[string]func() (LLMResult, error){text: func() (LLMResult, error) { return vyomReading("402"), nil }})
+	for _, held := range []bool{false, true} {
+		h, s, _ := armVyom(t, r)
+		h.ctxs.outcome("42:1", TGEventArmed, tNow)
+		if held {
+			h.ctxs.outcome("42:1", TGEventEntered, tNow.Add(time.Minute))
+		}
+		now := tNow.Add(45 * time.Minute)
+		m := edited(1, text)
+		m.Posted, m.Sent = tNow, now
+		h.r.dispatch(m, now)
+		h.r.waitIdle()
+		want := 2
+		if held {
+			want = 1
+		}
+		if c, _ := s.counts(); c != want {
+			t.Errorf("held=%v: %d calls published, want %d", held, c, want)
+		}
 	}
 }

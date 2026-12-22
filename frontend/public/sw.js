@@ -56,7 +56,8 @@ self.addEventListener('notificationclick', (event) => {
 self.addEventListener('pushsubscriptionchange', (event) => {
     event.waitUntil((async () => {
         const apiBase = apiBaseFromURL();
-        const keyRes = await fetch(`${apiBase}/api/push/vapid-public-key`);
+        const auth = await authHeader();
+        const keyRes = await fetch(`${apiBase}/api/push/vapid-public-key`, { headers: auth });
         if (!keyRes.ok) return;
         const { key } = await keyRes.json();
         const sub = await self.registration.pushManager.subscribe({
@@ -65,11 +66,23 @@ self.addEventListener('pushsubscriptionchange', (event) => {
         });
         await fetch(`${apiBase}/api/push/subscribe`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', ...auth },
             body: JSON.stringify(sub),
         });
     })());
 });
+
+// The gateway needs the dashboard's session token. The page leaves it in a
+// cache (shareTokenWithWorker in src/services/authFetch.ts).
+async function authHeader() {
+    try {
+        const res = await (await caches.open('levels-auth')).match('/session');
+        const tok = res ? await res.text() : '';
+        return tok ? { Authorization: `Bearer ${tok}` } : {};
+    } catch {
+        return {};
+    }
+}
 
 // The API base is baked into the page bundle (VITE_API_URL), not into this
 // file, so the page passes it in the registration URL: /sw.js?api=<base>.

@@ -62,17 +62,21 @@ type Config struct {
 	// LiveMaxDayLossTotalPaise blocks real entries once all live strategies
 	// together (one broker account) lose this much today; 0 = off.
 	LiveMaxDayLossTotalPaise int64
-	GTTStopLossPaise         int64  // GTT stop distance below entry; 0 = no SL GTT
-	GTTTargetBps             int64  // GTT target above entry in bps; 0 = no target GTT
-	OrderJournalPath         string // SQLite order journal; real entries need it when live
-	PNLDBPath                string // SQLite closed-trade ledger (pnlstore); "" = off
-	ProtectionMode           string // "sl" resting stop order (default) or "gtt"
-	ExitModifiesStop         bool   // STRAT_EXIT_MODIFY_STOP: exit = modify the resting stop (default on)
-	ExecMode                 string // "chase" marketable LIMIT (default) or "market"
-	ChaseTicks               int64  // ticks through the touch
-	ChaseReprices            int    // re-prices before BUY cancel / SELL→MARKET
-	ChaseMaxBps              int64  // max BUY chase above first price
-	MarginBufferPct          int64  // margin pre-check buffer %; negative = off
+	// MaxOpenTrades and MaxSameContract cap open trades over all strategies
+	// and on one contract, paper and real apart; 0 = off.
+	MaxOpenTrades    int64
+	MaxSameContract  int64
+	GTTStopLossPaise int64  // GTT stop distance below entry; 0 = no SL GTT
+	GTTTargetBps     int64  // GTT target above entry in bps; 0 = no target GTT
+	OrderJournalPath string // SQLite order journal; real entries need it when live
+	PNLDBPath        string // SQLite closed-trade ledger (pnlstore); "" = off
+	ProtectionMode   string // "sl" resting stop order (default) or "gtt"
+	ExitModifiesStop bool   // STRAT_EXIT_MODIFY_STOP: exit = modify the resting stop (default on)
+	ExecMode         string // "chase" marketable LIMIT (default) or "market"
+	ChaseTicks       int64  // ticks through the touch
+	ChaseReprices    int    // re-prices before BUY cancel / SELL→MARKET
+	ChaseMaxBps      int64  // max BUY chase above first price
+	MarginBufferPct  int64  // margin pre-check buffer %; negative = off
 
 	// ── Angel One SmartAPI ──
 	AngelAPIKey   string
@@ -89,7 +93,10 @@ type Config struct {
 	RangeCostMultiple int64   // expected option gain at target ≥ this × round-trip slippage
 
 	// ── TELEGRAM_SIGNAL: option calls from a Telegram group (cmd:tgsignal) ──
-	TGEnabled   bool
+	TGEnabled bool
+	// TGEvents reads calls and follow-ups from one ordered stream
+	// (STRAT_TG_EVENTS, default on; off = the two older streams).
+	TGEvents    bool
 	TGTargetPct int64 // fixed premium target above entry, % (0 = none; the ladder manages profit)
 	// TGLadderTrailPct trails the stop this % below the best premium once
 	// past the caller's last target (T1 → cost, T[i] → T[i-1] before). 0 = off.
@@ -122,15 +129,10 @@ type Config struct {
 	// wait-for-Active setting (STRAT_TG_CONFIRM_ALL, default on).
 	TGConfirmAll bool
 	TGArmMin     int // minutes a call waits for its trigger
-	// TGTurnWatch (STRAT_TG_TURN_WATCH, default on): a range call buys on the
-	// down→base→up turn, not the first touch of the range.
-	TGTurnWatch bool
-	// TGTurnWindow (STRAT_TG_TURN_WINDOW, default 10m): how long the turn-up
-	// watch looks for the turn before dropping the call.
-	TGTurnWindow time.Duration
-	// TGTurnLookback (STRAT_TG_TURN_LOOKBACK, default 10): prior 1m closes
-	// read at arm to judge the previous move (reserved for the history seed).
-	TGTurnLookback int
+	// TGPastCheck (STRAT_TG_PAST_CHECK, default on): the contract's last 10
+	// one-minute candles are read when the caller signals; falling ones
+	// are a warning on the timeline, never a block (tg_pastcheck.go).
+	TGPastCheck bool
 	// TGMaxStrikeGapPct refuses a call whose strike is this % from spot;
 	// TGMaxPriceGapPct one whose entry is this % from the live premium.
 	TGMaxStrikeGapPct int64
@@ -215,6 +217,8 @@ func LoadConfig() Config {
 		FreezeQty:                config.GetEnvInt64("STRAT_FREEZE_QTY", 1800),
 		LiveMaxDayLossPaise:      config.GetEnvInt64("STRAT_LIVE_MAX_DAY_LOSS_PAISE", 200000),
 		LiveMaxDayLossTotalPaise: config.GetEnvInt64("STRAT_LIVE_MAX_DAY_LOSS_TOTAL_PAISE", 0),
+		MaxOpenTrades:            config.GetEnvInt64("STRAT_MAX_OPEN_TRADES", 0),
+		MaxSameContract:          config.GetEnvInt64("STRAT_MAX_SAME_CONTRACT", 0),
 		GTTStopLossPaise:         config.GetEnvInt64("STRAT_GTT_SL_PAISE", 1000),
 		GTTTargetBps:             config.GetEnvInt64("STRAT_GTT_TARGET_BPS", 0),
 		OrderJournalPath:         config.GetEnv("STRAT_ORDER_JOURNAL_PATH", "data/orders.db"),
@@ -252,9 +256,8 @@ func LoadConfig() Config {
 		TGBreakevenByIndex:    parsePointsByIndex("STRAT_TG_BREAKEVEN_POINTS", config.GetEnv("STRAT_TG_BREAKEVEN_POINTS", defaultTGBreakevenPoints), defaultTGBreakevenPoints),
 		TGTrailLockPct:        config.GetEnvInt64("STRAT_TG_TRAIL_LOCK_PCT", 50),
 		TGArmMin:              config.GetEnvInt("STRAT_TG_ARM_MIN", 30),
-		TGTurnWatch:           config.GetEnvBool("STRAT_TG_TURN_WATCH", true),
-		TGTurnWindow:          getEnvDuration("STRAT_TG_TURN_WINDOW", 10*time.Minute),
-		TGTurnLookback:        config.GetEnvInt("STRAT_TG_TURN_LOOKBACK", 10),
+		TGEvents:              config.GetEnvBool("STRAT_TG_EVENTS", true),
+		TGPastCheck:           config.GetEnvBool("STRAT_TG_PAST_CHECK", true),
 		TGMaxStrikeGapPct:     config.GetEnvInt64("STRAT_TG_MAX_STRIKE_GAP_PCT", 3),
 		TGMaxPriceGapPct:      config.GetEnvInt64("STRAT_TG_MAX_PRICE_GAP_PCT", 40),
 		TGCallTargets:         config.GetEnvBool("STRAT_TG_CALL_TARGETS", true),

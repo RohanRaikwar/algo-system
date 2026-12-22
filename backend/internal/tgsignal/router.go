@@ -97,7 +97,7 @@ func (r *router) dispatch(m inMsg, now time.Time) {
 	}
 	photo := m.Photo != nil && !m.Edited && now.Sub(m.Sent) <= h.maxAge
 	if m.Text == "" {
-		if photo && h.firstSeen(seenKey(m), now) {
+		if photo && h.newText(m, now) {
 			// Recorded, never dropped silently, with what the image read does with it.
 			entry := Entry{ChatID: m.ChatID, MsgID: m.MsgID, SentAt: m.Sent, Text: "(image)", ReceivedAt: now, Verdict: VerdictMedia, Reason: r.readImage(m, now)}
 			r.offUpdate(func() { h.record(entry) })
@@ -107,21 +107,29 @@ func (r *router) dispatch(m inMsg, now time.Time) {
 	if photo {
 		r.readImage(m, now) // a captioned image: the caption runs as text too
 	}
+	if h.alreadyHandled(m) {
+		return
+	}
 	if h.status != nil {
 		h.status.message(now)
 	}
 	entry := Entry{ChatID: m.ChatID, MsgID: m.MsgID, ReplyTo: m.ReplyTo, Edited: m.Edited, SentAt: m.Sent, Text: m.Text, ReceivedAt: now}
 	if age := now.Sub(m.Sent); age > h.maxAge {
-		entry.Verdict, entry.Reason = VerdictOld, fmt.Sprintf("%s old", age.Round(time.Second))
-		r.offUpdate(func() { h.record(entry); h.show(entry, "", decision{}) })
+		entry.Reason = fmt.Sprintf("%s old", age.Round(time.Second))
+		if r.lateExitSell(m, entry, now) {
+			return
+		}
+		// Posts of a downtime are for the journal, not the dashboard's
+		// latest messages; a late exit is always shown.
+		r.tooOld(m, entry, now, !m.Sent.Before(h.started))
 		return
 	}
-	if m.Edited && !m.Posted.IsZero() && now.Sub(m.Posted) > maxEditAge {
-		entry.Verdict, entry.Reason = VerdictOld, fmt.Sprintf("edit of a message posted %s ago", now.Sub(m.Posted).Round(time.Minute))
-		r.offUpdate(func() { h.record(entry) })
+	if m.Edited && !m.Posted.IsZero() && now.Sub(m.Posted) > maxEditAge && !h.ctxs.waits(m.ChatID, m.MsgID, now) {
+		entry.Reason = fmt.Sprintf("edit of a message posted %s ago", now.Sub(m.Posted).Round(time.Minute))
+		r.tooOld(m, entry, now, false)
 		return
 	}
-	if !h.firstSeen(seenKey(m), now) {
+	if !h.newText(m, now) {
 		return
 	}
 	it := r.newItem(m, now, entry)
@@ -248,17 +256,17 @@ func (r *router) callGone(tc *tradeCtx, it *item, how string) {
 func (r *router) callEdited(tc *tradeCtx, it *item) {
 	h := r.h
 	switch {
-	case h.ctxs.isClosed(tc):
+	case h.ctxs.isClosed(tc) && !h.ctxs.canComeBack(tc, it.now):
 		r.finish(it, decision{verdict: VerdictContext, reason: fmt.Sprintf("call %d edited (already closed)", tc.call.MsgID)}, "")
 	case h.ctxs.isHeld(tc):
 		r.editInTrade(tc, it)
 	case it.call && it.rxErr == nil && sameCall(tc.call, it.rx):
 		r.editSame(tc, it, "")
-	case it.call && it.rxErr == nil && h.sched == nil:
+	case it.call && it.rxErr == nil && !h.llmOn():
 		r.finish(it, r.publish(it, decideRegex(it.rx, it.rxErr)), "") // regex only, as any call
 	case it.call && it.rxErr == nil:
 		r.armFirst(it) // new levels: re-published as an edit, the LLM checks it
-	case h.sched == nil:
+	case !h.llmOn():
 		r.editUnread(tc, it, "no LLM")
 	default:
 		r.read(prioVerify, it, h.replyText(it.m), func(res LLMResult, err error) {
@@ -270,7 +278,7 @@ func (r *router) callEdited(tc *tradeCtx, it *item) {
 // editRead applies the LLM's reading of an edited call not yet bought.
 func (r *router) editRead(tc *tradeCtx, it *item, res LLMResult, err error) {
 	h := r.h
-	if h.ctxs.isHeld(tc) || h.ctxs.isClosed(tc) {
+	if h.ctxs.isHeld(tc) || (h.ctxs.isClosed(tc) && !h.ctxs.canComeBack(tc, it.now)) {
 		// Bought or closed while the LLM read: the rules of that state.
 		english := r.readDone(it, res, err)
 		r.finishEditInTrade(tc, it, res, err, english)
@@ -317,7 +325,7 @@ func (r *router) editInTrade(tc *tradeCtx, it *item) {
 		r.localAct(tc, it, model.TGFollowUp{Action: model.TGCancel}, "call edited to cancel")
 	case saysExit(it.m.Text):
 		r.fastExit(tc, it)
-	case h.sched == nil || it.call:
+	case !h.llmOn() || it.call:
 		r.finishEditInTrade(tc, it, LLMResult{}, nil, "")
 	default:
 		r.read(prioExit, it, h.replyText(it.m), func(res LLMResult, err error) {
@@ -540,7 +548,7 @@ func (r *router) chatPath(it *item, replyCall bool) chatPath {
 	switch {
 	case saysActive(it.m.Text) && replyCall:
 		return pathActive
-	case h.sched == nil:
+	case !h.llmOn():
 		return pathRegex
 	case it.call && it.rxErr == nil:
 		return pathCall
@@ -567,7 +575,7 @@ func (r *router) inChat(it *item, path chatPath, replyCall bool) {
 		r.finish(it, r.publish(it, decideRegex(it.rx, it.rxErr)), "")
 		r.release(it.m)
 	case pathCall:
-		if h.chats.buysOnPrice(it.m.ChatID) && h.sched != nil {
+		if h.chats.buysOnPrice(it.m.ChatID) && h.llmOn() {
 			r.verifyFirst(it)
 			return
 		}
@@ -606,9 +614,9 @@ func (r *router) chatBox(chat int64) *mailbox {
 // armFirst publishes a regex call at once and sends it to the LLM to
 // check. The call buys only after the check agrees: a confirmation (read
 // by code or by the LLM) that comes first is held until then. A
-// disagreement or an LLM failure cancels the call. The LLM usually has
-// seconds to minutes before the caller confirms, so the hold rarely
-// delays an order.
+// disagreement cancels the call; an LLM failure keeps it (keptLLMDown).
+// The LLM usually has seconds to minutes before the caller confirms, so
+// the hold rarely delays an order.
 func (r *router) armFirst(it *item) {
 	h := r.h
 	c := it.rx
@@ -620,27 +628,104 @@ func (r *router) armFirst(it *item) {
 		return
 	}
 	r.release(it.m)
+	wait := r.afterVerifyMax(&tc.w.box, func() { r.verifyOver(tc, ver, it) })
 	r.read(prioVerify, it, h.replyText(it.m), func(res LLMResult, err error) {
-		tc.w.box.push(func() { r.verified(tc, ver, it, res, err) })
+		tc.w.box.push(func() {
+			wait.end()
+			r.verified(tc, ver, it, res, err)
+		})
 	})
+}
+
+// verifyWait bounds one wait for a call's LLM check. over is touched only
+// on the mailbox the wait runs on.
+type verifyWait struct {
+	timer *time.Timer
+	over  bool
+}
+
+// end stops the wait: the check answered.
+func (w *verifyWait) end() {
+	w.over = true
+	if w.timer != nil {
+		w.timer.Stop()
+	}
+}
+
+// afterVerifyMax runs f on box when the check has not answered (end) within
+// verifyMax.
+func (r *router) afterVerifyMax(box *mailbox, f func()) *verifyWait {
+	w := &verifyWait{}
+	if d := r.h.verifyMax; d > 0 {
+		w.timer = time.AfterFunc(d, func() {
+			box.push(func() {
+				if !w.over {
+					w.over = true
+					f()
+				}
+			})
+		})
+	}
+	return w
+}
+
+// verifyOver ends the wait for a slow check: the regex read stands, as in
+// an outage, and held confirmations go out. The check goes on; a late
+// disagreement cancels the call unless it was confirmed or bought
+// (verified).
+func (r *router) verifyOver(tc *tradeCtx, ver int, it *item) {
+	h := r.h
+	queued, ok := h.ctxs.verify(tc, ver)
+	if !ok {
+		return // edited or closed since
+	}
+	why := fmt.Sprintf("LLM_DOWN_KEPT: no LLM check within %s", h.verifyMax)
+	log.Printf("[tgsignal] ⚠️ call %d:%d %s", it.m.ChatID, it.m.MsgID, why)
+	for _, q := range queued {
+		r.sendActivate(tc, q, "held confirmation, LLM check too slow")
+	}
+	h.noteOutcome(it.m.ChatID, it.m.MsgID, why)
 }
 
 // verifyFirst handles a regex call on a buy-on-price channel. Nothing
 // waits for the caller there (the first tick at the entry buys), so the
 // call is published only after the LLM check, with the LLM's stop and
-// targets when the regex had defaults. An LLM failure publishes the
-// regex call (an outage is no disagreement); a disagreement drops it.
+// targets when the regex had defaults. An LLM failure, or no answer within
+// verifyMax, publishes the regex call (an outage is no disagreement); a
+// disagreement drops it, or cancels it when it was published already.
 func (r *router) verifyFirst(it *item) {
 	h := r.h
+	if h.prepare != nil {
+		c := it.rx
+		c.ChatID, c.MsgID, c.ReceivedAt, c.Text = it.m.ChatID, it.m.MsgID, it.now, it.m.Text
+		h.prepare(c)
+	}
+	box := r.chatBox(it.m.ChatID)
+	var early *tradeCtx // published before the check answered
+	var ver int
+	wait := r.afterVerifyMax(box, func() {
+		c := it.rx
+		c.Source = "REGEX_FIRST"
+		tc, v, err := r.publishCall(it, c, true)
+		if err != nil {
+			return // the check's answer tries again
+		}
+		early, ver = tc, v
+		log.Printf("[tgsignal] ⚠️ call %d:%d published on the regex: no LLM check within %s", it.m.ChatID, it.m.MsgID, h.verifyMax)
+		h.noteOutcome(it.m.ChatID, it.m.MsgID, fmt.Sprintf("LLM_DOWN_KEPT: no LLM check within %s", h.verifyMax))
+		r.release(it.m)
+	})
 	r.read(prioVerify, it, h.replyText(it.m), func(res LLMResult, err error) {
-		r.chatBox(it.m.ChatID).push(func() {
+		box.push(func() {
+			wait.end()
+			if early != nil {
+				early.w.box.push(func() { r.verified(early, ver, it, res, err) })
+				return
+			}
 			english := r.readDone(it, res, err)
 			lr := llmWithDefaultSL(res, h.defs)
 			d := decide(it.rx, it.rxErr, lr, err)
-			switch {
-			case errors.Is(err, ErrLLMStale):
-				d = decision{verdict: VerdictStale, reason: err.Error()}
-			case err == nil && d.call != nil && d.call.Source == "AGREE":
+			if err == nil && d.call != nil && d.call.Source == "AGREE" {
 				if lc := lr.Call(); d.call.SLDefault && !lc.SLDefault && lc.SLPaise > d.call.SLPaise && lc.SLPaise < d.call.TriggerPaise {
 					d.call.SLPaise, d.call.SLDefault = lc.SLPaise, false
 				}
@@ -874,16 +959,28 @@ func (r *router) inContext(tc *tradeCtx, link ctxLink, it *item) {
 	callID := tc.call.MsgID
 	price := pricePost(m.Text)
 	switch {
+	case isHeading(m.Text):
+		r.finish(it, decision{verdict: VerdictNoise, reason: "heading of the next trade, not about a call"}, "")
+		return
+	case link == linkReply && h.ctxs.canComeBack(tc, it.now) && (saysExit(m.Text) || saysCancel(m.Text)):
+		r.localAct(tc, it, model.TGFollowUp{Action: model.TGCancel}, "cancel of a replaced call")
+		return
+	case link == linkReply && (saysActive(m.Text) || price >= tc.call.TriggerPaise) && h.ctxs.comeBack(tc, it.now):
+		// A newer call on its contract replaced this one. The caller's own
+		// words or price in its thread bring it back; the LLM's never do.
+		h.ctxs.add(tc, m, "activate (replaced call)")
+		r.activate(tc, it, "caller confirms the replaced call")
+		return
 	case link == linkReply && h.ctxs.isClosed(tc):
 		h.ctxs.add(tc, m, "call closed")
 		d := decision{verdict: VerdictContext, reason: fmt.Sprintf("call %d is closed", callID)}
-		if h.sched == nil || !needsLLM(m.Text, true) {
+		if !h.llmOn() || !needsLLM(m.Text, true) || !h.ctxs.canComeBack(tc, it.now) {
+			// Nothing in it can be applied: no LLM read is spent on it.
 			r.finish(it, d, "")
 			return
 		}
-		// Words on a closed call ("Active nhi hua") are still read by the
-		// LLM, at the lowest priority, for the dashboard: the reading is
-		// shown and never applied.
+		// Words on a set-aside call are read at the lowest priority, for
+		// the dashboard: the reading is shown and never applied.
 		r.read(prioNoise, it, h.ctxs.prompt(tc, link), func(res LLMResult, err error) {
 			tc.w.box.push(func() {
 				english := r.readDone(it, res, err)
@@ -894,10 +991,10 @@ func (r *router) inContext(tc *tradeCtx, link ctxLink, it *item) {
 			})
 		})
 		return
-	case link == linkGuess && h.sched == nil && exitLike(m.Text, LLMResult{}):
+	case link == linkGuess && !h.llmOn() && exitLike(m.Text, LLMResult{}):
 		r.ambiguousExit(it, "no LLM to say which call", "")
 		return
-	case link == linkGuess && (h.sched == nil || !needsLLM(m.Text, true)):
+	case link == linkGuess && (!h.llmOn() || !needsLLM(m.Text, true)):
 		// Several open calls and nothing in the post picks one: no local
 		// read acts on a guess, and a post without words is not read.
 		log.Printf("[tgsignal] ⚠️ %d:%d unreplied post fits several open calls, not linked: %q", m.ChatID, m.MsgID, clip(m.Text, 80))
@@ -922,7 +1019,7 @@ func (r *router) inContext(tc *tradeCtx, link ctxLink, it *item) {
 		// one call it picks (linkScored: the only call waiting for it).
 		if !h.ctxs.claimActivate(tc) {
 			h.ctxs.add(tc, m, "active (already confirmed)")
-			r.finish(it, decision{verdict: VerdictContext, reason: "Active: call already confirmed, held or closed", callMsgID: callID}, "")
+			r.finish(it, decision{verdict: VerdictContext, reason: "Active: call already confirmed or closed", callMsgID: callID}, "")
 			return
 		}
 		h.ctxs.add(tc, m, "activate")
@@ -978,7 +1075,7 @@ func (r *router) inContext(tc *tradeCtx, link ctxLink, it *item) {
 		h.ctxs.add(tc, m, "target step")
 		r.finish(it, decision{verdict: VerdictContext, reason: "caller's target step: the price ladder handles it", callMsgID: callID}, "")
 		return
-	case h.sched == nil:
+	case !h.llmOn():
 		r.finish(it, r.publish(it, decideRegex(it.rx, it.rxErr)), "")
 		return
 	case link.unreplied() && !needsLLM(m.Text, true):
@@ -1000,46 +1097,11 @@ func (r *router) inContext(tc *tradeCtx, link ctxLink, it *item) {
 	seq := tc.w.nextSeq
 	tc.w.nextSeq++
 	ctxText := h.ctxs.prompt(tc, link) + h.learn.hint(m.Text)
-	apply := func(res LLMResult, err error) {
+	r.read(prio, it, ctxText, func(res LLMResult, err error) {
 		tc.w.box.push(func() {
 			tc.w.apply(seq, func() { r.contextRead(tc, link, it, res, err) })
 		})
-	}
-	if h.ctxSched == nil {
-		r.read(prio, it, ctxText, apply)
-		return
-	}
-	r.readOn(h.ctxSched, prio, it, ctxText, func(res LLMResult, err error) {
-		why := escalate(res, err)
-		if why == "" {
-			apply(res, err)
-			return
-		}
-		if h.status != nil && err == nil {
-			h.status.llmRead(res.Usage.Total, nil, time.Now())
-		}
-		log.Printf("[tgsignal] ⤴️ %d:%d fast read %s: main model reads it", it.m.ChatID, it.m.MsgID, why)
-		r.read(prio, it, ctxText, apply)
 	})
-}
-
-// escalate says why the fast model's reading of a context message goes
-// to the main model, "" to use it: an error (not a stale queue), low
-// confidence, or a new call (the fast schema has no call fields).
-func escalate(res LLMResult, err error) string {
-	switch {
-	case err == ErrLLMStale:
-		return ""
-	case err != nil:
-		return "failed (" + err.Error() + ")"
-	case res.Kind == "new_call":
-		return "says new call"
-	case res.Action == string(model.TGModifyEntry):
-		return "entry modify needs the main model"
-	case res.Confidence == "low":
-		return "low confidence"
-	}
-	return ""
 }
 
 // contextRead applies the LLM's reading of a context message, in message
@@ -1068,6 +1130,13 @@ func (r *router) contextRead(tc *tradeCtx, link ctxLink, it *item, res LLMResult
 		switch {
 		case link.unreplied() && !res.AboutCall:
 			d = decision{verdict: VerdictNoise, reason: fmt.Sprintf("not about call %d: %s", callID, res.Reason)}
+		case f.Action == model.TGActivate && h.ctxs.isRebuy(tc):
+			// Bought and sold once: the LLM's reading alone never buys
+			// it again (22 Dec #129605, "Nifty entry").
+			d = decision{verdict: VerdictContext, reason: "activate: call already bought once, needs the caller's clear Active: " + res.Reason}
+		case f.Action == model.TGActivate && h.ctxs.isHeld(tc):
+			// Only the caller's own words or price confirm a held trade.
+			d = decision{verdict: VerdictContext, reason: "activate: call already held: " + res.Reason}
 		case f.Action == model.TGActivate && !h.ctxs.claimActivate(tc):
 			d = decision{verdict: VerdictContext, reason: "activate: call already confirmed, held or closed: " + res.Reason}
 		case f.Action == model.TGActivate:
@@ -1170,7 +1239,7 @@ func (r *router) localAct(tc *tradeCtx, it *item, f model.TGFollowUp, what strin
 // auditBegin counts an audit as busy before its item finishes, so
 // waitIdle never returns between the two; false without an LLM.
 func (r *router) auditBegin() bool {
-	if r.h.sched == nil {
+	if !r.h.llmOn() {
 		return false
 	}
 	r.add(1)
@@ -1184,7 +1253,7 @@ func (r *router) audit(tc *tradeCtx, it *item, want string) {
 	h := r.h
 	m := it.m
 	_, learned := learnedShapeOf(m.Text)
-	h.sched.submit(&llmJob{prio: prioAudit, text: m.Text, ctxText: h.ctxs.prompt(tc, linkReply), deadline: time.Now().Add(5 * time.Minute),
+	h.submit(&llmJob{prio: prioAudit, text: m.Text, ctxText: h.ctxs.prompt(tc, linkReply), deadline: time.Now().Add(5 * time.Minute),
 		done: func(res LLMResult, err error) {
 			defer r.add(-1)
 			if h.status != nil {
@@ -1213,16 +1282,11 @@ func (r *router) audit(tc *tradeCtx, it *item, want string) {
 // read sends one LLM read to the scheduler. The item stays busy until
 // done runs.
 func (r *router) read(prio llmPrio, it *item, ctxText string, done func(LLMResult, error)) {
-	r.readOn(r.h.sched, prio, it, ctxText, done)
-}
-
-// readOn queues a read on scheduler s.
-func (r *router) readOn(s *llmScheduler, prio llmPrio, it *item, ctxText string, done func(LLMResult, error)) {
 	ttl := r.h.maxAge
 	if prio >= prioAudit {
 		ttl = 5 * time.Minute
 	}
-	s.submit(&llmJob{prio: prio, text: it.m.Text, ctxText: ctxText, deadline: time.Now().Add(ttl), done: done})
+	r.h.submit(&llmJob{prio: prio, text: it.m.Text, ctxText: ctxText, deadline: time.Now().Add(ttl), done: done})
 }
 
 // readDone records the LLM reading on the entry and status.
@@ -1244,10 +1308,6 @@ func (r *router) readDone(it *item, res LLMResult, err error) string {
 		return ""
 	}
 	it.entry.LLM = res
-	if res.Fast {
-		log.Printf("[tgsignal] ⚡ %d:%d fast read → %s %s (%s; queue %dms, API %dms, %s)", it.m.ChatID, it.m.MsgID, res.Kind, res.Action, res.Reason, res.QueueMS, res.APIMS, res.Provider)
-		return res.Reason
-	}
 	log.Printf("[tgsignal] 🗣 %d:%d in English: %q → %s %s (queue %dms, API %dms, %s)", it.m.ChatID, it.m.MsgID, res.English, res.Kind, res.Action, res.QueueMS, res.APIMS, res.Provider)
 	return res.English
 }

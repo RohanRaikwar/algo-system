@@ -501,13 +501,10 @@ func TestTGWaitActive(t *testing.T) {
 		t.Fatalf("expire %q", evs)
 	}
 
-	// A strategy that buys on price ignores Active, and Active never exits a held trade.
+	// Active on a trade bought on price buys and sells nothing (telegram_confirm_test.go).
 	s = newTG(t)
-	if _, _, err := s.FollowUp(active); err == nil {
-		t.Fatal("price strategy acted on Active")
-	}
 	s.OnTick(tgTick("45001", 12100, time.Minute))
-	if sig, _, err := s.FollowUp(active); sig != nil || err == nil || s.Position() == nil {
+	if sig, _, err := s.FollowUp(active); sig != nil || err != nil || s.Position() == nil {
 		t.Fatalf("Active on a held trade: %+v %v", sig, err)
 	}
 }

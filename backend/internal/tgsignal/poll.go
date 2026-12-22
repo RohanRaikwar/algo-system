@@ -18,7 +18,7 @@ import (
 // minutes idle, so a call could reach us minutes late. The poller asks
 // every TG_POLL_INTERVAL for each followed channel, with its own pts,
 // and hands what it finds to the same onMessage path; the router's
-// firstSeen drops whichever copy (push or poll) comes second.
+// newText drops whichever copy (push or poll) comes second.
 
 // diffAPI is the one Telegram call the poller makes per tick.
 type diffAPI interface {
@@ -36,6 +36,9 @@ type polledChannel struct {
 	// it is in flight.
 	last time.Time
 	busy bool
+	// ready is pts after the last finished request: its messages were
+	// handed on (pollPositions).
+	ready int
 }
 
 // channelPoller fetches each channel's difference and delivers messages.
@@ -43,13 +46,15 @@ type channelPoller struct {
 	api     diffAPI
 	chans   []*polledChannel
 	deliver func(m tg.MessageClass, edited bool)
-	limit   int
+	// gap reports a channel whose missed messages Telegram cannot replay.
+	gap   func(id int64)
+	limit int
 	// hot reports whether a channel has an open call (nil: every channel
 	// is hot). Hot channels are asked first, every budget.every; cold
 	// ones share what is left, at most every cold.
 	hot    func(id int64) bool
 	budget pollBudget
-	mu     sync.Mutex // guards chans' last/busy and budget
+	mu     sync.Mutex // guards chans' last/busy/ready and budget
 }
 
 // pollBudget is the account-wide request budget of the poller: rps
@@ -70,6 +75,9 @@ const (
 	pollRecoverEvery = 10 * time.Minute
 	pollRecoverStep  = 0.5
 	pollMinRPS       = 1.0
+	// pollColdShare of the budget is kept for cold channels when they need
+	// it: a new call there is worthless after TG_MAX_AGE.
+	pollColdShare = 0.25
 )
 
 func newPollBudget(rps float64, every, cold time.Duration) pollBudget {
@@ -99,13 +107,19 @@ func (b *pollBudget) recover(now time.Time) {
 }
 
 // intervals is how often a hot and a cold channel is asked with nHot and
-// nCold channels: hot every b.every unless the budget cannot carry them
-// (then they share it), cold sharing what is left and never more often
-// than b.cold.
+// nCold channels: hot every b.every unless their share of the budget cannot
+// carry them (then they stretch), cold sharing what is left and never more
+// often than b.cold. Cold channels keep pollColdShare of the budget, or
+// what they need at b.cold when that is less.
 func (b *pollBudget) intervals(nHot, nCold int) (hot, cold time.Duration) {
 	hot = max(b.every, time.Millisecond)
-	if nHot > 0 && float64(nHot)/hot.Seconds() > b.rps {
-		hot = time.Duration(float64(nHot) / b.rps * float64(time.Second))
+	forHot := b.rps
+	if nCold > 0 {
+		need := float64(nCold) / max(b.cold, hot).Seconds()
+		forHot -= min(need, b.rps*pollColdShare)
+	}
+	if nHot > 0 && float64(nHot)/hot.Seconds() > forHot {
+		hot = time.Duration(float64(nHot) / forHot * float64(time.Second))
 	}
 	cold = max(b.cold, hot)
 	if nCold > 0 {
@@ -167,7 +181,7 @@ func (p *channelPoller) pick(now time.Time) *polledChannel {
 func (p *channelPoller) done(c *polledChannel, now time.Time, flood time.Duration) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	c.busy = false
+	c.busy, c.ready = false, c.pts
 	if flood > 0 {
 		p.budget.flood(now, flood)
 	}
@@ -248,6 +262,9 @@ func (p *channelPoller) pollChannel(ctx context.Context, c *polledChannel) (time
 			}
 			for _, m := range r.Messages {
 				p.deliver(m, false)
+			}
+			if p.gap != nil {
+				p.gap(c.id)
 			}
 		}
 		if final {
@@ -351,14 +368,20 @@ func (svc *Service) runPoller(ctx context.Context, api *tg.Client) {
 	}
 	log.Printf("[tgsignal] 🔁 channel poll on for %v: at most %.1f requests/s, channels with an open call every %s in market hours, others at least every %s; %s outside",
 		ids, svc.cfg.PollRPS, svc.cfg.PollInterval, max(svc.cfg.PollInterval, svc.cfg.PollCold), svc.cfg.idle())
-	p := &channelPoller{api: api, chans: chans, limit: 100, hot: svc.h.ctxs.hasOpen,
+	p := &channelPoller{api: api, chans: chans, limit: 100, hot: svc.h.ctxs.hasOpen, gap: svc.h.pollGap,
 		budget:  newPollBudget(svc.cfg.PollRPS, svc.cfg.pollInterval(time.Now()), svc.cfg.PollCold),
 		deliver: func(m tg.MessageClass, edited bool) { svc.onPolled(m, edited) }}
 	if svc.status != nil {
 		svc.status.poller = p
 	}
+	pos := newPollPositions(svc)
+	if svc.cfg.CatchUp {
+		pos.resume(ctx, chans, time.Now())
+	}
 	var errMu sync.Mutex
 	lastErr := time.Time{}
+	var slow pollSlow
+	lastSlow := time.Time{}
 	for ctx.Err() == nil {
 		now := time.Now()
 		p.mu.Lock()
@@ -371,6 +394,9 @@ func (svc *Service) runPoller(ctx context.Context, api *tg.Client) {
 			go func() {
 				wait, err := p.pollChannel(ctx, c)
 				p.done(c, time.Now(), wait)
+				if err == nil && svc.status != nil {
+					svc.status.polled(time.Now())
+				}
 				if wait > 0 {
 					log.Printf("[tgsignal] ⚠️ channel poll: FLOOD_WAIT %s on channel %d: paused, budget halved", wait, c.id)
 				}
@@ -382,10 +408,41 @@ func (svc *Service) runPoller(ctx context.Context, api *tg.Client) {
 				}
 			}()
 		}
+		if now.Sub(lastSlow) >= 10*time.Second {
+			lastSlow = now
+			_, _, cold, _, _ := p.state()
+			market := svc.cfg.pollInterval(now) == svc.cfg.PollInterval
+			if msg := slow.check(cold, svc.cfg.MaxAge, market); msg != "" {
+				log.Printf("[tgsignal] ⚠️ %s", msg)
+				if svc.h.alert != nil {
+					svc.h.alert(msg)
+				}
+			}
+		}
+		if svc.cfg.CatchUp {
+			pos.save(ctx, p, now)
+		}
 		if !sleepCtx(ctx, tick) {
 			return
 		}
 	}
+}
+
+// pollSlow reports, once per spell, that quiet channels are asked too
+// rarely: a call only the poll finds comes near TG_MAX_AGE, after which it
+// is not traded.
+type pollSlow struct{ told bool }
+
+func (s *pollSlow) check(cold, maxAge time.Duration, market bool) string {
+	switch {
+	case !market || cold <= maxAge/2:
+		s.told = false
+	case !s.told:
+		s.told = true
+		return fmt.Sprintf("Telegram: channels without an open call are read only every %s (a call older than %s is not traded): too many channels for TG_POLL_RPS, or a FLOOD_WAIT",
+			cold.Round(time.Second), maxAge)
+	}
+	return ""
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) bool {

@@ -64,16 +64,16 @@ func TestTGTrailPointForPoint(t *testing.T) {
 	}
 }
 
-// A late fill moves entry and stop by the same amount: the distance stays
-// the call's 20 points, measured from the fill.
+// A late fill keeps the call's stop, so the trail keeps the distance from
+// our fill to it: 24 points.
 func TestTGTrailAfterLateFill(t *testing.T) {
 	s, _ := trailTG(t, nil)
 	s.FillEntry(SideCall, 12400)
-	if p := s.Position(); p.SL != 10400 || p.TrailRisk != 2000 {
+	if p := s.Position(); p.SL != 10000 || p.TrailRisk != 2400 {
 		t.Fatalf("after fill: stop %d risk %d", p.SL, p.TrailRisk)
 	}
-	if got := stopAfter(t, s, 13000); got != 11000 {
-		t.Fatalf("stop %d, want 11000", got)
+	if got := stopAfter(t, s, 13000); got != 10600 {
+		t.Fatalf("stop %d, want 10600", got)
 	}
 }
 

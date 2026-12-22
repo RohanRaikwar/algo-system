@@ -1,6 +1,8 @@
 package tgsignal
 
 import (
+	"regexp"
+
 	"trading-systemv1/internal/model"
 	"trading-systemv1/internal/tgsignal/lexicon"
 )
@@ -43,6 +45,12 @@ func saysNextDay(text string) bool {
 func saysActive(text string) bool {
 	return reActive.MatchString(text) || reActivePrice.MatchString(text) || lexStrict(text, lexicon.KindActive)
 }
+
+// reHeading is a post that only announces the next trade: an index name
+// and "entry", "trade" or "call" ("Nifty entry", then the call itself).
+var reHeading = regexp.MustCompile(`(?i)^[^\p{L}\p{N}]*(?:nifty(?:\s*50)?|bank\s*nifty|sensex)\s+(?:entry|trade|call)[^\p{L}\p{N}]*$`)
+
+func isHeading(text string) bool { return reHeading.MatchString(text) }
 
 // saysWait: not at this price ("Wait for price", "abhi mat lo").
 func saysWait(text string) bool {

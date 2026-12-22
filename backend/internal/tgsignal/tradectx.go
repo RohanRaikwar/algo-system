@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"trading-systemv1/internal/model"
+	"trading-systemv1/internal/tgcall"
 )
 
 // A trade context is one published call and every later message about it:
@@ -52,13 +54,23 @@ type tradeCtx struct {
 	// confirmSent: an activate was published and not refused; later price
 	// posts do not send another.
 	confirmSent bool
-	state       string // last stratengine event, "" before the first
+	// rebuy: the call was already bought and sold, and is armed again. Only
+	// the caller's clear Active (a local read) buys it again.
+	rebuy bool
+	// superseded: closed by a newer call on its contract; the caller's
+	// Active or price in its thread brings it back (reactivable).
+	superseded bool
+	state      string // last stratengine event, "" before the first
 	// verified: the LLM agreed with the call (or the call was read by the
 	// LLM, or the regex alone with no LLM). Until then a confirmation is
 	// held in queued, not sent. version counts edits of the call.
 	verified bool
 	version  int
 	queued   []inMsg
+	// sm is the call in the shared state machine, compared only
+	// (stateshadow.go); smDiff is the difference last reported.
+	sm     tgcall.State
+	smDiff string
 	// w orders the call's messages; only its mailbox touches it.
 	w *ctxWorker
 }
@@ -100,6 +112,9 @@ const closedCtxKept = time.Hour
 type contexts struct {
 	mu     sync.Mutex
 	byChat map[int64][]*tradeCtx
+	// onDiff, when set, gets each disagreement with the shared state
+	// machine. It runs under mu and must not block.
+	onDiff func(model.TGStateDiff)
 }
 
 func newContexts() *contexts { return &contexts{byChat: make(map[int64][]*tradeCtx)} }
@@ -142,12 +157,13 @@ func (cs *contexts) setEntry(tc *tradeCtx, entry int64) bool {
 }
 
 // hasOpen reports whether chat has a call that is not closed: armed,
-// waiting for its confirmation, or held.
+// waiting for its confirmation within its arm window, or held.
 func (cs *contexts) hasOpen(chat int64) bool {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
+	now := time.Now()
 	for _, tc := range cs.byChat[chat] {
-		if !tc.closed {
+		if !tc.closed && !tc.lapsed(now) {
 			return true
 		}
 	}
@@ -222,7 +238,7 @@ func (cs *contexts) isConfirmed(tc *tradeCtx) bool {
 func (cs *contexts) prune(chat int64, now time.Time) {
 	kept := cs.byChat[chat][:0]
 	for _, tc := range cs.byChat[chat] {
-		if tc.closed && now.Sub(tc.closeAt) > closedCtxKept {
+		if tc.closed && now.Sub(tc.closeAt) > closedCtxKept && !tc.reactivable(now) {
 			continue
 		}
 		kept = append(kept, tc)
@@ -473,6 +489,18 @@ func (cs *contexts) byCall(chat int64, id int) *tradeCtx {
 	return nil
 }
 
+// waits reports whether message id is a call still waiting for its entry.
+func (cs *contexts) waits(chat int64, id int, now time.Time) bool {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	for _, tc := range cs.byChat[chat] {
+		if tc.call.MsgID == id {
+			return !tc.closed && !tc.held && !tc.lapsed(now)
+		}
+	}
+	return false
+}
+
 // isFilled reports whether stratengine reported tc's entry filled.
 func (cs *contexts) isFilled(tc *tradeCtx) bool {
 	cs.mu.Lock()
@@ -496,7 +524,7 @@ func readAction(read string) string {
 
 // addPrice records a caller's price post. It reports whether it confirms
 // the call: at or above the entry, and no confirmation sent, the call not
-// active, held or closed. A confirming post marks the confirmation sent.
+// active or closed. A confirming post marks the confirmation sent.
 func (cs *contexts) addPrice(tc *tradeCtx, m inMsg, price int64) bool {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
@@ -512,10 +540,12 @@ func (cs *contexts) addPrice(tc *tradeCtx, m inMsg, price int64) bool {
 	return confirm
 }
 
-// canActivate: an activate would still mean something. The caller holds
+// canActivate: an activate would still mean something: it buys a waiting
+// call, or confirms a trade bought on price (held, never confirmed), so
+// its stop loss ends the call. The caller holds
 // cs.mu.
 func (tc *tradeCtx) canActivate() bool {
-	return !tc.confirmSent && !tc.active && !tc.held && !tc.closed
+	return !tc.confirmSent && !tc.active && !tc.closed
 }
 
 // claimActivate marks the confirmation sent if it may be; false = drop it.
@@ -565,9 +595,58 @@ func (cs *contexts) outcomeDetail(callKey, event, detail string, now time.Time) 
 	}
 }
 
+// applyOutcome is outcomeDetail for a whole outcome: its typed end of the
+// arm window wins over the detail text, which an older stratengine sends.
+func (cs *contexts) applyOutcome(o model.TGOutcome, at time.Time) {
+	cs.outcomeDetail(o.CallKey, o.Event, o.Detail, at)
+	chat, id, ok := splitCallKey(o.CallKey)
+	if !ok || o.ArmUntil.IsZero() {
+		return
+	}
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	for _, tc := range cs.byChat[chat] {
+		if tc.call.MsgID == id {
+			tc.armUntil = o.ArmUntil
+		}
+	}
+}
+
 // lapsed: tc was not bought within its arm window. The caller holds cs.mu.
 func (tc *tradeCtx) lapsed(now time.Time) bool {
 	return !tc.held && !tc.armUntil.IsZero() && now.After(tc.armUntil)
+}
+
+// reactivable: tc was replaced by a newer call on its contract, its arm
+// window still runs and no confirmation is on the way. The caller holds
+// cs.mu.
+func (tc *tradeCtx) reactivable(now time.Time) bool {
+	return tc.closed && tc.superseded && !tc.confirmSent && now.Before(tc.armUntil)
+}
+
+func (cs *contexts) canComeBack(tc *tradeCtx, now time.Time) bool {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	return tc.reactivable(now)
+}
+
+// comeBack marks the confirmation of a replaced call sent if it may be.
+func (cs *contexts) comeBack(tc *tradeCtx, now time.Time) bool {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	if !tc.reactivable(now) {
+		return false
+	}
+	tc.confirmSent = true
+	return true
+}
+
+// isRebuy reports whether a confirmation would buy tc's call again after
+// its first trade.
+func (cs *contexts) isRebuy(tc *tradeCtx) bool {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	return tc.rebuy && !tc.held
 }
 
 func (cs *contexts) outcome(callKey, event string, now time.Time) {
@@ -580,6 +659,7 @@ func (cs *contexts) outcome(callKey, event string, now time.Time) {
 	for _, tc := range cs.byChat[chat] {
 		if tc.call.MsgID == id {
 			tc.apply(event, now)
+			cs.shadow(tc, event, now)
 			return
 		}
 	}
@@ -601,7 +681,8 @@ func (tc *tradeCtx) apply(event string, now time.Time) {
 		// order) re-opens nothing.
 		reopen := (tc.closed && !now.Before(tc.closeAt)) || (tc.held && now.After(tc.heldAt))
 		if reopen {
-			tc.closed, tc.closeAt, tc.queued = false, time.Time{}, nil
+			tc.rebuy = tc.rebuy || tc.held
+			tc.closed, tc.closeAt, tc.queued, tc.superseded = false, time.Time{}, nil, false
 		}
 		if now.After(tc.armedAt) {
 			tc.armedAt = now
@@ -611,6 +692,9 @@ func (tc *tradeCtx) apply(event string, now time.Time) {
 		}
 	case TGEventActive:
 		tc.active = true
+	case TGEventConfirmedHeld:
+		tc.active = true
+		return // still held
 	case TGEventEntered:
 		tc.held = true
 		if now.After(tc.heldAt) {
@@ -621,18 +705,22 @@ func (tc *tradeCtx) apply(event string, now time.Time) {
 		if now.After(tc.heldAt) {
 			tc.heldAt = now
 		}
-	case TGEventExit, TGEventDropped, TGEventRefused, TGEventEntryRefused:
+	case TGEventExit, TGEventDropped, TGEventRefused, TGEventEntryRefused, TGEventSuperseded:
 		if now.Before(tc.armedAt) {
 			return // from before the call was armed again
 		}
 		if !tc.closed {
 			tc.closed, tc.closeAt = true, now
 		}
+		tc.superseded = event == TGEventSuperseded
+		if tc.superseded {
+			tc.confirmSent = false
+		}
 	case TGEventFollowUpIgnored:
 		// stratengine did not take the follow-up (e.g. an activate before
 		// the call was armed): a later price post may confirm again.
 		tc.confirmSent = false
-	case TGEventFirstTick, "TARGETS_SET":
+	case TGEventFirstTick, TGEventPastCheck, TGEventPastFalling, "TARGETS_SET":
 		return // not a state
 	}
 	tc.state = event
@@ -642,6 +730,8 @@ func (tc *tradeCtx) apply(event string, now time.Time) {
 const (
 	TGEventArmed           = "ARMED"
 	TGEventReplaced        = "REPLACED"
+	TGEventSuperseded      = "SUPERSEDED"
+	TGEventParked          = "PARKED"
 	TGEventActive          = "ACTIVE"
 	TGEventEntered         = "ENTERED"
 	TGEventFilled          = "FILLED"
@@ -651,6 +741,9 @@ const (
 	TGEventEntryRefused    = "ENTRY_REFUSED"
 	TGEventFollowUpIgnored = "FOLLOW_UP_IGNORED"
 	TGEventFirstTick       = "FIRST_TICK"
+	TGEventConfirmedHeld   = "CONFIRMED_IN_TRADE"
+	TGEventPastCheck       = "PAST_CHECK"
+	TGEventPastFalling     = "PAST_FALLING"
 )
 
 // ctxHeader starts a trade-context block; Read puts the new message after
@@ -767,37 +860,58 @@ func pricePost(text string) int64 {
 // with the chat's open context, besides llmKeywords.
 var reCtxWords = regexp.MustCompile(`(?i)\bactive\b`)
 
-// load reopens today's calls that were armed or held and not closed, with
-// their linked replies, after a restart.
+// parkedCtxAge is how far back load looks for parked calls: stratengine
+// drops them after as long (parkMaxAge).
+const parkedCtxAge = 3 * 24 * time.Hour
+
+// load reopens today's calls that were armed, held or parked and not
+// closed, with their linked replies, after a restart. Of earlier days only
+// calls parked for a later session (BTST) come back.
 func (cs *contexts) load(j *Journal, chats []int64, defs Defaults, now time.Time) (int, error) {
 	if j == nil {
 		return 0, nil
 	}
 	y, mo, d := now.In(time.Local).Date()
-	day := time.Date(y, mo, d, 0, 0, 0, 0, time.Local).UTC()
+	day := time.Date(y, mo, d, 0, 0, 0, 0, time.Local)
 	n := 0
 	for _, chat := range chats {
-		rows, err := j.since(chat, day)
+		rows, err := j.since(chat, now.Add(-parkedCtxAge).UTC())
 		if err != nil {
 			return n, err
 		}
 		var open []*tradeCtx
+		seen := make(map[int]bool) // calls the shadow compared
 		for _, r := range rows {
 			if r.verdict == VerdictSent {
 				c, ok := r.call(chat, defs)
-				if !ok || !reopen(r.outcome) {
+				earlier := r.sent.Before(day)
+				if ok && !earlier && !seen[r.msgID] {
+					seen[r.msgID] = true
+					cs.shadowReopen(c, r.outcome, r.sent)
+				}
+				if !ok || (earlier && !slices.Contains(outcomeEvents(r.outcome), TGEventParked)) {
 					continue
 				}
+				evs := timedOutcome(r.outcome, c.MsgID, r.sent, time.Local)
 				tc := &tradeCtx{call: c, msgIDs: map[int]bool{c.MsgID: true}, verified: true, w: newCtxWorker()}
-				for _, ev := range outcomeEvents(r.outcome) {
-					tc.apply(ev, now)
-				}
-				for _, ev := range timedOutcome(r.outcome, c.MsgID, r.sent, time.Local) {
-					if m := reArmWait.FindStringSubmatch(ev.detail); m != nil && (ev.event == TGEventArmed || ev.event == TGEventReplaced) {
-						mins, _ := strconv.Atoi(m[1])
-						tc.armUntil = ev.at.Add(time.Duration(mins) * time.Minute)
+				if earlier {
+					// Outcomes carry no date: the day of each is unknown.
+					for _, ev := range evs {
+						tc.apply(ev.event, now)
+					}
+				} else {
+					sort.SliceStable(evs, func(a, b int) bool { return evs[a].at.Before(evs[b].at) })
+					for _, ev := range evs {
+						tc.apply(ev.event, ev.at)
+						if until := armWindow(ev); !until.IsZero() && (ev.event == TGEventArmed || ev.event == TGEventReplaced) {
+							tc.armUntil = until
+						}
 					}
 				}
+				if !reopen(evs) && (earlier || !tc.reactivable(now)) {
+					continue
+				}
+				tc.sm = replayState(r.outcome, c.MsgID, r.sent, time.Local)
 				open = append(open, tc)
 				continue
 			}
@@ -815,21 +929,35 @@ func (cs *contexts) load(j *Journal, chats []int64, defs Defaults, now time.Time
 			}
 		}
 		cs.mu.Lock()
-		cs.byChat[chat] = append(cs.byChat[chat], open...)
+		known := make(map[int]bool)
+		for _, tc := range cs.byChat[chat] {
+			known[tc.call.MsgID] = true
+		}
+		for _, tc := range open {
+			// A chat removed and added again still has its contexts.
+			if !known[tc.call.MsgID] {
+				cs.byChat[chat] = append(cs.byChat[chat], tc)
+				n++
+			}
+		}
 		cs.mu.Unlock()
-		n += len(open)
 	}
 	return n, nil
 }
 
-// reopen: the outcome log shows the call armed or held and not closed.
-func reopen(outcome string) bool {
+// reopen: a call's events, in the order they happened, leave it armed, held
+// or parked. After its end only being armed or parked again opens it.
+func reopen(evs []timedEvent) bool {
+	evs = slices.Clone(evs)
+	slices.SortStableFunc(evs, func(a, b timedEvent) int { return a.at.Compare(b.at) })
 	live, over := false, false
-	for _, ev := range outcomeEvents(outcome) {
-		switch ev {
-		case TGEventArmed, "REPLACED", TGEventEntered, TGEventActive:
+	for _, ev := range evs {
+		switch ev.event {
+		case TGEventArmed, TGEventReplaced, TGEventParked:
+			live, over = true, false
+		case TGEventEntered, TGEventActive:
 			live = true
-		case TGEventExit, TGEventDropped, TGEventRefused, TGEventEntryRefused:
+		case TGEventExit, TGEventDropped, TGEventRefused, TGEventEntryRefused, TGEventSuperseded:
 			over = true
 		}
 	}

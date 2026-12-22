@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -82,7 +83,11 @@ func main() {
 
 	// Pipeline, indicator and order stats come from snapshots the owning
 	// processes write to Redis; heartbeats say which services are up.
-	hbAgg := heartbeat.NewAggregator(rdb, heartbeat.KnownServices)
+	services := slices.Clone(heartbeat.KnownServices)
+	if os.Getenv("TG_API_ID") != "" {
+		services = append(services, heartbeat.TGSignal, heartbeat.LLMReader)
+	}
+	hbAgg := heartbeat.NewAggregator(rdb, services)
 	hub.Heartbeats = hbAgg
 
 	go hub.Run(ctx)

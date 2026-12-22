@@ -86,7 +86,7 @@ func TestFollowUpModifyEntryWithoutEntryIsSetTargets(t *testing.T) {
 	if f.Action != model.TGSetTargets || !slices.Equal(f.Targets, []int64{22500, 25000}) {
 		t.Fatalf("%+v", f)
 	}
-	if err := (LLMResult{Kind: "follow_up", Action: "modify_entry"}).valid(false); err != nil {
+	if err := (LLMResult{Kind: "follow_up", Action: "modify_entry"}).valid(); err != nil {
 		t.Fatal(err)
 	}
 }

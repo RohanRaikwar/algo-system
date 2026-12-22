@@ -32,6 +32,7 @@ echo "  Go: $(go version)"
 systemctl enable redis-server
 systemctl start redis-server
 echo "  Redis: $(redis-cli ping)"
+bash "$(dirname "$0")/redis-persistence.sh"
 
 # ── Create app user & directories ──
 APP_USER="trading"

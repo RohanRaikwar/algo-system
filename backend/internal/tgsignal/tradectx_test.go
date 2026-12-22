@@ -275,3 +275,43 @@ func TestPricePost(t *testing.T) {
 		}
 	}
 }
+
+// A parked (BTST) call keeps its context over a restart, also the next
+// morning, so its caller's cancel still reaches it. Another call of an
+// earlier day does not come back.
+func TestContextLoadParked(t *testing.T) {
+	h, _, j := newTestHandler(t, nil)
+	h.onMessage(context.Background(), msg(1, realCall), tNow)
+	h.onMessage(context.Background(), msg(5, strings.Replace(realCall, "22750", "22800", 1)), tNow)
+	h.onMessage(context.Background(), msg(7, strings.Replace(realCall, "22750", "22850", 1)), tNow)
+	for id, out := range map[int]string{1: "15:30:00 PARKED: BTST", 5: "15:30:00 ARMED", 7: "15:30:00 PARKED: BTST | 15:40:00 DROPPED: cancelled"} {
+		if err := j.AddOutcome(42, id, out); err != nil {
+			t.Fatal(err)
+		}
+	}
+	load := func(now time.Time) *contexts {
+		cs := newContexts()
+		if _, err := cs.load(j, []int64{42}, Defaults{SLPct: 10}, now); err != nil {
+			t.Fatal(err)
+		}
+		return cs
+	}
+	if cs := load(tNow); cs.byCall(42, 1) == nil || cs.byCall(42, 5) == nil || cs.byCall(42, 7) != nil {
+		t.Fatal("same day: want the parked and the armed call")
+	}
+	next := tNow.AddDate(0, 0, 1)
+	if cs := load(next); len(cs.byChat[42]) != 1 || cs.byCall(42, 1) == nil {
+		t.Fatalf("next day: %d calls, want the parked one", len(cs.byChat[42]))
+	}
+	// Armed at the open and bought: a restart after that still knows it.
+	if err := j.AddOutcome(42, 1, "09:15:01 ARMED: waits 90m | 09:16:00 ENTERED"); err != nil {
+		t.Fatal(err)
+	}
+	cs := load(next)
+	if tc := cs.byCall(42, 1); tc == nil || !cs.isHeld(tc) {
+		t.Fatal("next day: bought call not reopened as held")
+	}
+	if cs := load(tNow.AddDate(0, 0, 5)); len(cs.byChat[42]) != 0 {
+		t.Fatal("parked call reopened after it expired")
+	}
+}

@@ -51,17 +51,45 @@ export interface Group {
     openTrades: number;
 }
 
+/** Bought on price and stopped out: bought again only on the caller's Active or price. */
+const STOPPED_WAITING = 'Stopped out, waiting for caller';
+const NOT_FILLED: TradeStatus = { label: 'Not filled', tone: 'muted', open: false };
+
+/**
+ * The EXITs of buys whose order never filled (no FILLED since the ENTERED
+ * before them). Rows written before stratengine reported these as
+ * ENTRY_REFUSED show them as sales.
+ */
+export function unfilledExits(events: TradeEvent[]): Set<TradeEvent> {
+    const out = new Set<TradeEvent>();
+    let waiting = false;
+    for (const e of events) {
+        if (e.event === 'ENTERED') waiting = true;
+        else if (e.event === 'FILLED' || e.event === 'PARTIAL_FILLED') waiting = false;
+        else if (e.event === 'EXIT') {
+            if (waiting) out.add(e);
+            waiting = false;
+        }
+    }
+    return out;
+}
+
 /**
  * Status of a call from its events, in order. A call never armed (refused
  * or not taken by the readers) gets its verdict's status.
  */
 export function tradeStatus(events: TradeEvent[], verdict = 'SENT'): TradeStatus {
     let st: TradeStatus | null = null;
+    const notFilled = unfilledExits(events);
     for (const e of events) {
         switch (e.event) {
             case 'ARMED':
             case 'REPLACED':
                 // A re-arm (edit) after a drop or refusal waits again; it never undoes a held position.
+                if (st?.label === 'Stopped out' && /waits for the caller's Active/.test(e.detail)) {
+                    st = { label: STOPPED_WAITING, tone: 'warn', open: true };
+                    break;
+                }
                 if (!st?.open || st.label === 'Waiting for entry' || st.label === 'Waiting for caller') {
                     st = / for Active$/.test(e.detail)
                         ? { label: 'Waiting for caller', tone: 'accent', open: true }
@@ -69,7 +97,7 @@ export function tradeStatus(events: TradeEvent[], verdict = 'SENT'): TradeStatus
                 }
                 break;
             case 'ACTIVE':
-                if (st?.label === 'Waiting for caller' || !st) st = { label: 'Confirmed, buying', tone: 'accent', open: true };
+                if (!st || st.label === 'Waiting for caller' || st.label === 'Waiting for entry' || st.label === STOPPED_WAITING) st = { label: 'Confirmed, buying', tone: 'accent', open: true };
                 break;
             case 'FIRST_TICK':
                 if (!st) st = { label: 'Waiting for entry', tone: 'accent', open: true };
@@ -83,16 +111,33 @@ export function tradeStatus(events: TradeEvent[], verdict = 'SENT'): TradeStatus
                 st = { label: 'Partly sold', tone: 'profit', open: true };
                 break;
             case 'EXIT':
-                // Reasons from strategy/telegram_signal.go: "TG TARGET …", "TG SL …", "TG RAISED STOP …", "TG MANUAL STOP …".
-                if (/\bTARGET\b/.test(e.detail)) st = { label: 'Closed at target', tone: 'profit', open: false };
-                else if (/\bTG (SL|RAISED STOP|MANUAL STOP)\b/.test(e.detail)) st = { label: 'Stopped out', tone: 'loss', open: false };
-                else st = { label: 'Closed', tone: 'warn', open: false };
+                if (notFilled.has(e)) {
+                    st = NOT_FILLED;
+                    break;
+                }
+                {
+                    // exit_kind from stratengine; events older than it are read from the reason text.
+                    const kind = e.stage?.exit_kind
+                        ?? (/\bTARGET\b/.test(e.detail) ? 'target' : /\bTG (SL|RAISED STOP|MANUAL STOP)\b/.test(e.detail) ? 'stop' : '');
+                    if (kind === 'target') st = { label: 'Closed at target', tone: 'profit', open: false };
+                    else if (kind === 'stop') st = { label: 'Stopped out', tone: 'loss', open: false };
+                    else st = { label: 'Closed', tone: 'warn', open: false };
+                }
+                break;
+            case 'SUPERSEDED':
+                st = { label: 'Replaced by newer call', tone: 'muted', open: false };
                 break;
             case 'DROPPED':
                 st = { label: 'Dropped', tone: 'loss', open: false };
                 break;
-            case 'REFUSED':
             case 'ENTRY_REFUSED':
+                if (/\b(not filled|unfilled)\b/.test(e.detail)) {
+                    st = NOT_FILLED;
+                    break;
+                }
+                st = { label: 'Refused', tone: 'loss', open: false };
+                break;
+            case 'REFUSED':
                 st = { label: 'Refused', tone: 'loss', open: false };
                 break;
             case 'PARKED':
@@ -123,6 +168,7 @@ export function llmStatus(m: TelegramMessage): LLMStatus {
         case 'LLM_STALE': return { label: 'LLM too slow', tone: 'warn' };
         case 'AUDIT_DISAGREE': return { label: 'LLM disagrees', tone: 'warn' };
         case 'AMBIGUOUS_EXIT': return { label: 'Exit fits several calls', tone: 'warn' };
+        case 'LATE_EXIT': return { label: 'Exit came too late', tone: 'warn' };
         case 'ERROR': return { label: 'Read error', tone: 'loss' };
     }
     if (/LLM agree/i.test(reason)) return { label: 'LLM agreed', tone: 'profit' };
@@ -180,7 +226,9 @@ export function buildTrades(messages: TelegramMessage[], chatId: number, now = D
                 t.exchange = st.exchange;
             }
         }
+        const notFilled = t.status.label === NOT_FILLED.label;
         for (const e of t.events) {
+            if (e.event === 'SL_RAISED' && notFilled) continue; // nothing was held
             if ((e.event === 'LATE_FILL' || e.event === 'REBASED') && t.levels) {
                 // The stop moved with a late fill or a buy below the stop.
                 const m = /stop (?:\d+→)?(\d+)/.exec(e.detail.replace(/^.*?: /, ''));
@@ -294,7 +342,11 @@ export function tradeTimeline(t: Trade): TradeEvent[] {
             at: arrivedAt(v),
         };
     });
-    const timed = t.events.map(e => ({ ev: e, at: eventMs(e, day) }));
+    const notFilled = unfilledExits(t.events);
+    const timed = t.events.map(e => ({
+        ev: notFilled.has(e) ? { ...e, event: 'ENTRY_REFUSED', detail: `not filled: ${e.detail}` } : e,
+        at: eventMs(e, day),
+    }));
     const dated = [...rows, ...timed.filter(r => !Number.isNaN(r.at))].sort((a, b) => a.at - b.at);
     return [...dated.map(r => r.ev), ...timed.filter(r => Number.isNaN(r.at)).map(r => r.ev)];
 }

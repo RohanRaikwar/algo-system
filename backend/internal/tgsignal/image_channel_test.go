@@ -11,14 +11,13 @@ import (
 
 const imageChat = 42
 
-// fakeImages counts each tier's calls; ocrText and visionRes answer.
+// fakeImages counts downloads and OCR runs; ocrText answers.
 type fakeImages struct {
-	fetches, ocrs, visions atomic.Int32
-	ocrText                func(img []byte) string
-	visionRes              visionRead
+	fetches, ocrs atomic.Int32
+	ocrText       func(img []byte) string
 }
 
-func (f *fakeImages) tools(maxPerDay int) *imageTools {
+func (f *fakeImages) tools() *imageTools {
 	return &imageTools{
 		fetch: func(_ context.Context, ref *photoRef) ([]byte, error) {
 			f.fetches.Add(1)
@@ -28,11 +27,6 @@ func (f *fakeImages) tools(maxPerDay int) *imageTools {
 			f.ocrs.Add(1)
 			return f.ocrText(img), nil
 		},
-		vision: func(context.Context, []byte) (visionRead, error) {
-			f.visions.Add(1)
-			return f.visionRes, nil
-		},
-		maxPerDay: maxPerDay,
 	}
 }
 
@@ -40,7 +34,7 @@ func newImagePipeline(t *testing.T, f *fakeImages) (*handler, *safeSink, *Journa
 	h, s, j := newPipeline(t, &scriptReader{res: joinReader}, true)
 	h.frags = newFragments(2 * time.Minute)
 	h.defs = prodDefaults
-	h.img = f.tools(2)
+	h.img = f.tools()
 	return h, s, j
 }
 
@@ -69,8 +63,8 @@ func TestImageTextThenScreenshot(t *testing.T) {
 	h.r.dispatch(photoAt(2, 2, "", tNow.Add(20*time.Second)), tNow.Add(20*time.Second))
 	h.r.waitIdle()
 	c, _ := s.counts()
-	if c != 1 || f.visions.Load() != 0 {
-		t.Fatalf("calls %d, vision reads %d", c, f.visions.Load())
+	if c != 1 {
+		t.Fatalf("calls %d", c)
 	}
 	if got := s.calls[0]; got.MsgID != 1 || got.Underlying != "NIFTY" || got.Strike != 26000 || got.OptionType != "CE" || got.TriggerPaise != 20000 {
 		t.Fatalf("call %+v", got)
@@ -146,62 +140,32 @@ func TestImageResultCaptionSkipped(t *testing.T) {
 	}
 }
 
-// A paired image that is a P&L card or has no contract: no call; a
-// result never reaches the model.
+// A paired image that is a P&L card or has no contract: no call.
 func TestImagePairedResultNoCall(t *testing.T) {
 	f := &fakeImages{ocrText: func([]byte) string { return "NIFTY 26000 CE\nTARGET HIT 240 ✅\nProfit booked +12,400" }}
 	h, s, _ := newImagePipeline(t, f)
 	h.r.dispatch(at(1, "Buy Above ₹200++", tNow), tNow)
 	h.r.dispatch(photo(2, 2, ""), tNow)
 	h.r.waitIdle()
-	if c, _ := s.counts(); c != 0 || f.visions.Load() != 0 {
-		t.Fatalf("calls %d, vision reads %d", c, f.visions.Load())
+	if c, _ := s.counts(); c != 0 {
+		t.Fatalf("calls %d", c)
 	}
 }
 
-// OCR finds no contract on a paired screenshot: the model is asked for
-// the contract, once, and it joins the text.
-func TestImageVisionContract(t *testing.T) {
-	f := &fakeImages{
-		ocrText:   func([]byte) string { return "N1FTY 26O00 C€\n205.5" },
-		visionRes: visionRead{Kind: "other", Underlying: "NIFTY", Strike: 26000, OptionType: "CE"},
-	}
-	h, s, _ := newImagePipeline(t, f)
+// OCR finds no contract on a paired screenshot: no call, and the image says
+// why.
+func TestImageNoContractNoCall(t *testing.T) {
+	f := &fakeImages{ocrText: func([]byte) string { return "N1FTY 26O00 C€\n205.5" }}
+	h, s, j := newImagePipeline(t, f)
 	h.r.dispatch(at(1, "Buy Above ₹200++", tNow), tNow)
 	h.r.dispatch(photo(2, 2, ""), tNow)
 	h.r.waitIdle()
-	if c, _ := s.counts(); c != 1 || f.visions.Load() != 1 {
-		t.Fatalf("calls %d, vision reads %d", c, f.visions.Load())
+	if c, _ := s.counts(); c != 0 || f.ocrs.Load() != 1 {
+		t.Fatalf("calls %d, OCR reads %d", c, f.ocrs.Load())
 	}
-	if got := s.calls[0]; got.MsgID != 1 || got.Strike != 26000 || got.TriggerPaise != 20000 {
-		t.Fatalf("call %+v", got)
-	}
-
-	// The model says it is a result: no call.
-	f2 := &fakeImages{
-		ocrText:   func([]byte) string { return "garbled" },
-		visionRes: visionRead{Kind: "result", Underlying: "NIFTY", Strike: 26000, OptionType: "CE"},
-	}
-	h2, s2, _ := newImagePipeline(t, f2)
-	h2.r.dispatch(at(1, "Buy Above ₹200++", tNow), tNow)
-	h2.r.dispatch(photo(2, 2, ""), tNow)
-	h2.r.waitIdle()
-	if c, _ := s2.counts(); c != 0 {
-		t.Fatalf("result read traded: %+v", s2.calls)
-	}
-}
-
-// The daily cap stops model reads; OCR still runs.
-func TestImageVisionCap(t *testing.T) {
-	f := &fakeImages{ocrText: func([]byte) string { return "garbled" }, visionRes: visionRead{Kind: "chart"}}
-	h, _, _ := newImagePipeline(t, f) // cap 2
-	h.r.dispatch(at(1, "Buy Above ₹200++", tNow), tNow)
-	for i := 2; i <= 5; i++ {
-		h.r.dispatch(photo(i, int64(i), ""), tNow)
-	}
-	h.r.waitIdle()
-	if f.visions.Load() != 2 || f.ocrs.Load() != 4 {
-		t.Fatalf("vision reads %d (cap 2), OCR %d", f.visions.Load(), f.ocrs.Load())
+	var n int
+	if err := j.db.QueryRow(`SELECT count(*) FROM messages WHERE msg_id = 2 AND reason || outcome LIKE '%no contract read by OCR%'`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("not noted: %d %v", n, err)
 	}
 }
 
@@ -223,7 +187,6 @@ func TestImageRepostReadOnce(t *testing.T) {
 func TestImageQueueFullNoted(t *testing.T) {
 	f := &fakeImages{ocrText: func([]byte) string { return "chart" }}
 	h, _, _ := newImagePipeline(t, f)
-	h.img.vision = nil
 	gate := make(chan struct{})
 	var fetching atomic.Int32
 	fetch := h.img.fetch

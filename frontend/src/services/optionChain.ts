@@ -1,4 +1,5 @@
 /** Option chain and on-click option chart API (gateway option_data.go). */
+import { authFetch } from './authFetch';
 
 const BASE = import.meta.env.VITE_API_URL || '';
 
@@ -62,7 +63,7 @@ export class OptionAPIError extends Error {
 }
 
 async function getJSON<T>(path: string): Promise<T> {
-    const res = await fetch(`${BASE}${path}`);
+    const res = await authFetch(`${BASE}${path}`);
     const body = await res.json().catch(() => ({}));
     if (!res.ok) {
         const b = body as { error?: string; retry_after?: number };
@@ -95,7 +96,7 @@ export function fetchOptionCandles(exchange: string, token: string, tf: number):
 
 /** Renews the live lease of a charted option; the server drops its feed a minute after the last renewal. */
 export async function watchOption(exchange: string, token: string): Promise<void> {
-    await fetch(`${BASE}/api/options/watch`, {
+    await authFetch(`${BASE}/api/options/watch`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ exchange, token }),

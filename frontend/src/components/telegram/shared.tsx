@@ -18,6 +18,7 @@ export const VERDICT: Record<string, { tone: BadgeTone; label: string }> = {
     LLM_STALE: { tone: 'warn', label: 'LLM too slow' },
     AUDIT_DISAGREE: { tone: 'warn', label: 'Fast exit: LLM disagrees' },
     AMBIGUOUS_EXIT: { tone: 'loss', label: 'Exit not acted on: which call?' },
+    LATE_EXIT: { tone: 'loss', label: 'Exit came too late: not acted on' },
     OLD: { tone: 'muted', label: 'Too old' },
 };
 

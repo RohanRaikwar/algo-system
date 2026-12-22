@@ -9,9 +9,9 @@ import (
 )
 
 // A range call ("BUY. Range 120-23", EntryHighPaise 12300) caps the entry
-// LIMIT at the range top, even when the per-index cap would allow more or
-// less: the caller's range is the limit.
-func TestTGRangeTopIsCap(t *testing.T) {
+// LIMIT at the middle of the range, rounded up to a rupee, plus the cap:
+// 121.50 → 122 + 5 = 127. Never below the caller's own range top.
+func TestTGRangeMiddlePlusCap(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		high    int64
@@ -19,10 +19,12 @@ func TestTGRangeTopIsCap(t *testing.T) {
 		want    string
 		limit   int64
 	}{
-		{"inside range", 12300, 12250, "ENTERED", 12300},
-		{"at range top", 12300, 12300, "ENTERED", 12300},
-		{"above narrow range, under default cap", 12300, 12350, "DROPPED", 0},
-		{"wide range above default cap", 12800, 12700, "ENTERED", 12800},
+		{"inside range", 12300, 12250, "ENTERED", 12700},
+		{"above the range, at the limit", 12300, 12700, "ENTERED", 12700},
+		{"above the limit", 12300, 12750, "DROPPED", 0},
+		{"middle is a full rupee", 12400, 12100, "ENTERED", 12700},
+		{"range 120-128", 12800, 12700, "ENTERED", 12900},
+		{"very wide range keeps its top", 14000, 13900, "ENTERED", 14000},
 		{"no range: default cap", 0, 12450, "ENTERED", 12500},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -110,12 +112,12 @@ func TestTGChannelCapPriceMode(t *testing.T) {
 	if sig := s.OnTick(tgTick("45001", 18300, time.Second)); sig == nil || sig.EntryLimitPaise != 18100 {
 		t.Fatalf("above the cap: %+v", sig)
 	}
-	// The range top still wins over the channel cap.
+	// The channel cap goes on top of the middle of a range: 121.50 → 122 + 10.
 	s = NewTelegramSignal("TG_X", 65, TelegramSignalConfig{EntryCapPaise: 500})
 	s.SetEntryCap(1000)
 	c := tgArm().Call
 	c.EntryHighPaise = c.TriggerPaise + 300
-	if got := s.capFor(c); got != 300 {
+	if got := s.capFor(c); got != 1200 {
 		t.Fatalf("capFor with range = %d", got)
 	}
 	c.EntryHighPaise = 0

@@ -54,6 +54,9 @@ const (
 	// and was not acted on (no LLM, the LLM said not this call, or failed).
 	// Noted on every open call and alerted: a trade may still be open.
 	VerdictAmbiguousExit = "AMBIGUOUS_EXIT"
+	// VerdictLateExit: an exit or cancel that reached us too late to act on
+	// while a call it may be about was open; the operator was alerted.
+	VerdictLateExit = "LATE_EXIT"
 )
 
 // OpenJournal opens (or creates) the review log.

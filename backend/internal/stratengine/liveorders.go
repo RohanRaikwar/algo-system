@@ -21,6 +21,8 @@ type liveOrdersView struct {
 	liveOrdersMu       sync.Mutex
 	liveOrders         map[string]*liveOrderRuntime
 	lastLiveOrdersJSON string
+	// liveOrdersDirty asks liveOrdersLoop to publish a price change.
+	liveOrdersDirty chan struct{}
 }
 
 type liveOrderRuntime struct {
@@ -144,7 +146,31 @@ func (svc *Service) removeLiveOrder(strategyName string, side strategy.PositionS
 	svc.liveOrdersMu.Unlock()
 }
 
-func (svc *Service) updateLiveOrdersFromTick(ctx context.Context, tick model.Tick) {
+// liveOrdersEvery is the shortest time between two dashboard publishes of
+// price changes; the newest prices always go out.
+const liveOrdersEvery = 200 * time.Millisecond
+
+// liveOrdersLoop publishes the live orders after price changes, off the
+// tick path: a slow Redis delays the dashboard, never a stop.
+func (svc *Service) liveOrdersLoop(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-svc.liveOrdersDirty:
+		}
+		pctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		svc.publishLiveOrders(pctx)
+		cancel()
+		if !sleepCtx(ctx, liveOrdersEvery) {
+			return
+		}
+	}
+}
+
+// updateLiveOrdersFromTick takes a price into the live orders. It runs on
+// the tick path: memory only.
+func (svc *Service) updateLiveOrdersFromTick(tick model.Tick) {
 	if tick.Token == "" || tick.Price <= 0 {
 		return
 	}
@@ -178,7 +204,10 @@ func (svc *Service) updateLiveOrdersFromTick(ctx context.Context, tick model.Tic
 	svc.liveOrdersMu.Unlock()
 
 	if changed {
-		svc.publishLiveOrders(ctx)
+		select {
+		case svc.liveOrdersDirty <- struct{}{}:
+		default: // already asked
+		}
 	}
 }
 

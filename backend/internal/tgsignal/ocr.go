@@ -22,8 +22,7 @@ const ocrTimeout = 8 * time.Second
 var ocrSlots = make(chan struct{}, 2)
 
 // tesseractOCR runs the tesseract binary (installed in the runtime image)
-// on the image bytes. nil when the binary is missing: images then go
-// straight to the vision tier.
+// on the image bytes. nil when the binary is missing: no image is read.
 func tesseractOCR() imageOCR {
 	bin, err := exec.LookPath("tesseract")
 	if err != nil {
@@ -78,12 +77,12 @@ func ExplainImage(ctx context.Context, img []byte) (text, verdict string) {
 	text = tidyLines(raw)
 	switch {
 	case text == "":
-		return text, "no text: with a call text, the vision model is asked for the contract"
+		return text, "no text: the call text gets no contract"
 	case reImageResult.MatchString(text):
 		return text, "result or promo: never part of a call"
 	}
 	if f, ok := fragmentOf(inMsg{}, contractLine(text), true, time.Now()); ok && f.contract {
 		return text, "contract for a call text: " + f.text
 	}
-	return text, "no contract: with a call text, the vision model is asked for it"
+	return text, "no contract: the call text gets none"
 }

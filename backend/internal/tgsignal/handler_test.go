@@ -258,7 +258,8 @@ func TestHandlerStatusAndDashboardList(t *testing.T) {
 	r := &fakeReader{res: llmCall(22750, "PE", "191", "182")}
 	r.res.English, r.res.Usage = "Buy Nifty PE 22750", Usage{Total: 700}
 	h, _, _ := newTestHandler(t, r)
-	h.status = newStatusTracker(Config{ChatIDs: []int64{42}, LLM: true, LLMModel: "m", LLMBaseURL: "https://api.groq.com/openai/v1"})
+	h.status = newStatusTracker(Config{ChatIDs: []int64{42}})
+	h.status.sched, h.status.llmOn = h.sched, h.llmOn
 	var shown []model.TGMessageView
 	h.sink = func(v model.TGMessageView) { shown = append(shown, v) }
 
@@ -270,7 +271,7 @@ func TestHandlerStatusAndDashboardList(t *testing.T) {
 		t.Fatalf("shown %+v", shown)
 	}
 	st := h.status.snapshot(time.Now())
-	if st.LLM.Provider != "api.groq.com" || !st.LLM.OK || st.LLM.TokensToday != 700 || st.Verdicts[VerdictSent] != 1 || st.Verdicts[VerdictFollowUp] != 1 {
+	if !st.LLM.Enabled || st.LLM.Provider != "reader" || !st.LLM.OK || st.LLM.TokensToday != 700 || st.Verdicts[VerdictSent] != 1 || st.Verdicts[VerdictFollowUp] != 1 {
 		t.Fatalf("status %+v", st)
 	}
 }

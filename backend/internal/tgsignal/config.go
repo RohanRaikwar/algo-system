@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -31,36 +33,25 @@ type Config struct {
 	// MaxAge drops messages older than this, so calls recovered after a
 	// restart or reconnect are never traded late.
 	MaxAge time.Duration
+	// LateExitMax is how long after it was posted a clear exit in a held
+	// call's thread still sells (TG_LATE_EXIT_MAX, default 5m); 0 = older
+	// than MaxAge only alerts.
+	LateExitMax time.Duration
+	// CatchUp fetches what was posted while tgsignal was down
+	// (TG_CATCHUP, default on; needs the channel poll).
+	CatchUp bool
 	// JournalPath is the review log (SQLite): every message and verdict.
 	JournalPath string
 
-	// LLM reader (TG_LLM=on): any OpenAI-compatible chat API.
-	LLM        bool
-	LLMBaseURL string
-	LLMAPIKey  string
-	LLMModel   string
-	LLMReason  string // reasoning_effort for reasoning models, "" = none
-	// LLM budget and concurrency (TG_LLM_TPM, TG_LLM_RPM,
-	// TG_LLM_CONCURRENCY). 0 TPM/RPM = no budget.
-	LLMTPM, LLMRPM, LLMWorkers int
-	// LLMTPD is each key's tokens-per-day limit (TG_LLM_TPD, 0 = learnt
-	// from the provider's first tokens-per-day 429). LLMNoiseDayPct: noise
-	// reads skip a key past this share of it (TG_LLM_NOISE_DAY_PCT, 80,
-	// 0 = no gate).
-	LLMTPD, LLMNoiseDayPct int
+	// The LLM companies, their keys and limits, the on/off switch and the
+	// rest time come from the dashboard (llmconf, in MEGA), never from the
+	// env. LLMWorkers is how many reads run at once (TG_LLM_CONCURRENCY).
+	// LLMNoiseDayPct: noise reads skip a company past this share of its
+	// tokens per day (TG_LLM_NOISE_DAY_PCT, 80, 0 = no gate).
+	LLMWorkers, LLMNoiseDayPct int
 	// LLMCacheTTL reuses the reading of an identical prompt (same text,
 	// same context) this long; 0 = off.
 	LLMCacheTTL time.Duration
-	// LLMExtra are more LLM APIs or keys (TG_LLM_2_*, TG_LLM_3_*, …, and
-	// the older TG_LLM_FALLBACK_*). Each has its own budget; the
-	// scheduler sends a read to the first one with budget left, so they
-	// add up. A missing base URL or model takes the primary's.
-	LLMExtra []LLMEndpoint
-	// LLMCtx is the fast model that reads messages in a call's trade
-	// context (TG_LLM_CTX_MODEL, …): its own queue, a small prompt, and the
-	// main model only when it is unsure. Model "" = off (main model reads).
-	LLMCtx       LLMEndpoint
-	LLMCtxReason string
 	// DefaultSLPct gives a call without a stop ("Stoploss : PAID") a stop
 	// this % below its entry. 0 = such calls are refused.
 	DefaultSLPct int64
@@ -85,13 +76,6 @@ type Config struct {
 	// FragmentWindow joins a call split over several posts sent within
 	// it (TG_FRAGMENT_WINDOW, default 2m, 0 = off).
 	FragmentWindow time.Duration
-	// Vision reads call images (contract, levels) for the fragment join
-	// (TG_VISION_MODEL; off when empty). Base URL and key default to the
-	// main LLM's.
-	VisionBaseURL, VisionAPIKey, VisionModel string
-	// VisionMaxPerDay caps vision-model reads per chat a day; local OCR
-	// reads first and is not capped (TG_VISION_MAX_PER_DAY, default 40).
-	VisionMaxPerDay int
 	// Learn: the lexicon learns post shapes from the LLM's reads
 	// (TG_LEARN, default on; "off" disables). A shape acts locally once
 	// the LLM read it as one action LearnMinAgree times (TG_LEARN_MIN_AGREE,
@@ -107,6 +91,12 @@ type Config struct {
 	// PollIdle outside them (TG_POLL_IDLE, default 30s). Telegram does
 	// not push every update of a large channel.
 	PollInterval, PollIdle time.Duration
+	// LLMVerifyMax is how long a call (buy on price) or the caller's
+	// confirmation waits for the LLM's check of the call
+	// (TG_LLM_VERIFY_MAX, default 3s; 0 = until the LLM answers or gives
+	// up). After it the regex read stands, as in an LLM outage; a late
+	// disagreement still cancels a call not confirmed or bought.
+	LLMVerifyMax time.Duration
 	// PollCold is how often a channel with no open call (armed, waiting
 	// or held) is polled in market hours (TG_POLL_COLD, default 2s; 0 or
 	// at most PollInterval = every round). Fewer requests per round keep
@@ -155,47 +145,28 @@ func LoadConfig() Config {
 		SessionB64:     config.GetEnv("TG_SESSION_B64", ""),
 		ChatIDs:        ids,
 		MaxAge:         maxAge,
+		LateExitMax:    envDuration("TG_LATE_EXIT_MAX", 5*time.Minute),
+		CatchUp:        !strings.EqualFold(config.GetEnv("TG_CATCHUP", "on"), "off"),
 		JournalPath:    config.GetEnv("TG_JOURNAL_PATH", "data/tgsignal.db"),
 		MegaEmail:      config.GetEnv("MEGA_EMAIL", ""),
 		MegaPassword:   config.GetEnv("MEGA_PASSWORD", ""),
 		MegaRootDir:    config.GetEnv("MEGA_ROOT_DIR", "algo-archive"),
-		LLM:            strings.EqualFold(config.GetEnv("TG_LLM", "off"), "on"),
-		LLMBaseURL:     config.GetEnv("TG_LLM_BASE_URL", "https://api.groq.com/openai/v1"),
-		LLMAPIKey:      config.GetEnv("TG_LLM_API_KEY", ""),
-		LLMModel:       config.GetEnv("TG_LLM_MODEL", ""),
-		LLMReason:      config.GetEnv("TG_LLM_REASONING", ""),
-		LLMTPM:         config.GetEnvInt("TG_LLM_TPM", 8000),
-		LLMRPM:         config.GetEnvInt("TG_LLM_RPM", 30),
 		LLMWorkers:     config.GetEnvInt("TG_LLM_CONCURRENCY", 4),
-		LLMTPD:         config.GetEnvInt("TG_LLM_TPD", 0),
 		LLMNoiseDayPct: config.GetEnvInt("TG_LLM_NOISE_DAY_PCT", noiseDayPct),
 		LLMCacheTTL:    10 * time.Minute,
 
-		LLMExtra: loadLLMExtra(),
-		LLMCtx: LLMEndpoint{
-			Env:     "TG_LLM_CTX",
-			BaseURL: config.GetEnv("TG_LLM_CTX_BASE_URL", ""),
-			APIKey:  config.GetEnv("TG_LLM_CTX_API_KEY", ""),
-			Model:   config.GetEnv("TG_LLM_CTX_MODEL", ""),
-			TPM:     config.GetEnvInt("TG_LLM_CTX_TPM", 0),
-			RPM:     config.GetEnvInt("TG_LLM_CTX_RPM", 0),
-		},
-		LLMCtxReason:    config.GetEnv("TG_LLM_CTX_REASONING", ""),
-		LLMTargetMaxR:   int64(config.GetEnvInt("TG_LLM_TARGET_MAX_R", 6)),
-		LLMHedgeAfter:   envDuration("TG_LLM_HEDGE_AFTER", 800*time.Millisecond),
-		FragmentWindow:  envDuration("TG_FRAGMENT_WINDOW", 2*time.Minute),
-		VisionBaseURL:   config.GetEnv("TG_VISION_BASE_URL", config.GetEnv("TG_LLM_BASE_URL", "https://api.groq.com/openai/v1")),
-		VisionAPIKey:    config.GetEnv("TG_VISION_API_KEY", config.GetEnv("TG_LLM_API_KEY", "")),
-		VisionModel:     config.GetEnv("TG_VISION_MODEL", ""),
-		VisionMaxPerDay: config.GetEnvInt("TG_VISION_MAX_PER_DAY", 40),
-		Learn:           !strings.EqualFold(config.GetEnv("TG_LEARN", "on"), "off"),
-		LearnMinAgree:   max(config.GetEnvInt("TG_LEARN_MIN_AGREE", 5), 2),
-		LearnMinDays:    max(config.GetEnvInt("TG_LEARN_MIN_DAYS", 2), 1),
-		DefaultSLPct:    int64(config.GetEnvInt("TG_DEFAULT_SL_PCT", 0)),
-		PollInterval:    envDuration("TG_POLL_INTERVAL", time.Second),
-		PollIdle:        envDuration("TG_POLL_IDLE", 30*time.Second),
-		PollCold:        envDuration("TG_POLL_COLD", 2*time.Second),
-		PollRPS:         envFloat("TG_POLL_RPS", 8),
+		LLMTargetMaxR:  int64(config.GetEnvInt("TG_LLM_TARGET_MAX_R", 6)),
+		LLMHedgeAfter:  envDuration("TG_LLM_HEDGE_AFTER", 800*time.Millisecond),
+		LLMVerifyMax:   envDuration("TG_LLM_VERIFY_MAX", 3*time.Second),
+		FragmentWindow: envDuration("TG_FRAGMENT_WINDOW", 2*time.Minute),
+		Learn:          !strings.EqualFold(config.GetEnv("TG_LEARN", "on"), "off"),
+		LearnMinAgree:  max(config.GetEnvInt("TG_LEARN_MIN_AGREE", 5), 2),
+		LearnMinDays:   max(config.GetEnvInt("TG_LEARN_MIN_DAYS", 2), 1),
+		DefaultSLPct:   int64(config.GetEnvInt("TG_DEFAULT_SL_PCT", 0)),
+		PollInterval:   envDuration("TG_POLL_INTERVAL", time.Second),
+		PollIdle:       envDuration("TG_POLL_IDLE", 30*time.Second),
+		PollCold:       envDuration("TG_POLL_COLD", 2*time.Second),
+		PollRPS:        envFloat("TG_POLL_RPS", 8),
 
 		DefaultSLPoints:     slPoints,
 		DefaultTargetPoints: tgtPoints,
@@ -215,87 +186,23 @@ func (c Config) Validate() error {
 		return fmt.Errorf("TG_SESSION_PATH cannot be empty")
 	case c.DefaultSLPct < 0 || c.DefaultSLPct >= 100:
 		return fmt.Errorf("TG_DEFAULT_SL_PCT %d must be 0-99", c.DefaultSLPct)
-	case c.LLM && (c.LLMAPIKey == "" || c.LLMModel == ""):
-		return fmt.Errorf("TG_LLM=on needs TG_LLM_API_KEY and TG_LLM_MODEL")
-	}
-	for _, e := range c.LLMExtra {
-		if e.APIKey == "" {
-			return fmt.Errorf("%s_API_KEY is empty", e.Env)
-		}
 	}
 	return nil
 }
 
-// LLMEndpoint is one extra LLM API or key.
-type LLMEndpoint struct {
-	Env     string // env prefix, e.g. TG_LLM_2
-	BaseURL string // "" = TG_LLM_BASE_URL
-	APIKey  string
-	Model   string // "" = TG_LLM_MODEL
-	TPM     int    // 0 = TG_LLM_TPM
-	RPM     int    // 0 = TG_LLM_RPM
-	TPD     int    // 0 = TG_LLM_TPD
-}
+// oldLLMEnv are the env settings the dashboard replaced. They do nothing.
+var oldLLMEnv = regexp.MustCompile(`^TG_LLM(_SERVICE|_REST|(_CTX|_FALLBACK|_[2-9])?_(BASE_URL|API_KEY|MODEL|REASONING|TPM|RPM|TPD|RPD))?$`)
 
-// llmExtraMax is the highest TG_LLM_<n>_ prefix read.
-const llmExtraMax = 9
-
-// loadLLMExtra reads TG_LLM_FALLBACK_* then TG_LLM_2_* … TG_LLM_9_*; an
-// endpoint with neither key nor base URL is skipped.
-func loadLLMExtra() []LLMEndpoint {
-	prefixes := []string{"TG_LLM_FALLBACK"}
-	for n := 2; n <= llmExtraMax; n++ {
-		prefixes = append(prefixes, fmt.Sprintf("TG_LLM_%d", n))
-	}
-	var out []LLMEndpoint
-	for _, p := range prefixes {
-		e := LLMEndpoint{
-			Env:     p,
-			BaseURL: config.GetEnv(p+"_BASE_URL", ""),
-			APIKey:  config.GetEnv(p+"_API_KEY", ""),
-			Model:   config.GetEnv(p+"_MODEL", ""),
-			TPM:     config.GetEnvInt(p+"_TPM", 0),
-			RPM:     config.GetEnvInt(p+"_RPM", 0),
-			TPD:     config.GetEnvInt(p+"_TPD", 0),
-		}
-		if e.APIKey != "" || e.BaseURL != "" {
-			out = append(out, e)
+// unusedLLMEnv names the old LLM settings still in environ (KEY=value).
+func unusedLLMEnv(environ []string) []string {
+	var out []string
+	for _, kv := range environ {
+		if name, _, _ := strings.Cut(kv, "="); oldLLMEnv.MatchString(name) {
+			out = append(out, name)
 		}
 	}
+	slices.Sort(out)
 	return out
-}
-
-// ctxOn reports whether a fast trade-context model is configured.
-func (c Config) ctxOn() bool { return c.LLM && c.LLMCtx.Model != "" }
-
-// ctxEndpoint is the trade-context endpoint with blanks (key included)
-// filled from the primary.
-func (c Config) ctxEndpoint() LLMEndpoint {
-	e := c.LLMCtx.withDefaults(c)
-	if e.APIKey == "" {
-		e.APIKey = c.LLMAPIKey
-	}
-	return e
-}
-
-// withDefaults fills an extra endpoint's blanks from the primary.
-func (e LLMEndpoint) withDefaults(c Config) LLMEndpoint {
-	if e.BaseURL == "" {
-		e.BaseURL = c.LLMBaseURL
-	}
-	if e.Model == "" {
-		e.Model = c.LLMModel
-	}
-	if e.TPM == 0 {
-		e.TPM = c.LLMTPM
-	}
-	if e.RPM == 0 {
-		e.RPM = c.LLMRPM
-	}
-	if e.TPD == 0 {
-		e.TPD = c.LLMTPD
-	}
-	return e
 }
 
 // normalizeChatID turns a Bot API id ("-1001234567890", "-123") or a bare

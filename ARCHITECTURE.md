@@ -43,8 +43,11 @@ Angel One WS ──▶ mdengine ──▶ ticks + 1s candles ──▶ Redis
                             frontend (vite/React)
 
 Telegram ──▶ tgsignal ──▶ Redis Streams ──▶ stratengine
-                          (stream:tgsignal / stream:tgfollowup)
+                          (stream:tgevents)
 ```
+
+The Telegram path in detail (message reading, call lifecycle, failure behaviour):
+[`docs/telegram-architecture.md`](docs/telegram-architecture.md).
 
 `api_gateway` never calls into `stratengine`. State reaches the dashboard by
 `stratengine` writing a Redis key (for REST) and publishing the same payload (for
@@ -60,6 +63,7 @@ WS push); the gateway subscribes and fans out.
 | `analyst` | Market-state and support/resistance detection |
 | `api_gateway` | REST + WebSocket to the browser (`GATEWAY_ADDR`, default `:9090`) |
 | `tgsignal` | Telegram ingest: regex + lexicon + LLM reading of calls/follow-ups/images |
+| `llmreader` | LLM queue for tgsignal: provider keys, rate limits, failover (tgsignal reads by itself while it is down) |
 
 Support binaries: `exitwatch`, `archiver`, `backfill` (container start).
 Diagnostics under `cmd/tools/`.
@@ -85,7 +89,7 @@ Browser-facing pub/sub (gateway forwards those in `dynamicPubSubPatterns`,
 `pub:candle` is subscribed explicitly per configured token (`buildChannels`), not
 via the pattern list. `pub:market:state`, `pub:poscontext` and all `cmd:*`/`config:*`
 are internal-only. Telegram calls/follow-ups flow over Redis **Streams**
-(`stream:tgsignal`, `stream:tgfollowup`, field `p`), read from the last applied id
+(`stream:tgevents`, field `p`), read from the last applied id
 so a restart loses nothing.
 
 A new browser channel must be added to `dynamicPubSubPatterns`, classified in
@@ -110,7 +114,7 @@ carry a sequence number and fit this replay contract.
 | `gateway` | REST + WS fan-out, sequencing, replay, snapshot |
 | `orderexec` | Order execution, the live-order gate, chase/resting/protection, margin, reconcile, rate limiter |
 | `oms` | Order journal: state machine + ledger + SQLite audit trail |
-| `tgsignal` | Telegram reading: regex, lexicon (+ self-learning), LLM scheduler, image OCR/vision, attribution |
+| `tgsignal` | Telegram reading: regex, lexicon (+ self-learning), LLM scheduler, image OCR, attribution |
 | `instruments` | Instrument master + strike picker |
 | `underlying` | Per-index `Profile` (NIFTY/SENSEX/BANKNIFTY): token, segment, strike step, lot, expiry |
 | `exitpolicy` / `exitwatch` | Exit policy config and the watcher that enforces levels |

@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 	"trading-systemv1/internal/clockcheck"
+	"trading-systemv1/internal/heartbeat"
 
 	"github.com/go-redis/redis/v8"
 	"github.com/gotd/td/session"
@@ -20,6 +21,7 @@ import (
 	"github.com/gotd/td/tg"
 
 	"trading-systemv1/internal/model"
+	redisstore "trading-systemv1/internal/store/redis"
 )
 
 // Service follows the configured Telegram chats as the logged-in user,
@@ -31,6 +33,10 @@ type Service struct {
 	journal *Journal
 	status  *statusTracker
 	h       *handler
+	// out sends calls and follow-ups, again when Redis is away.
+	out *outbox
+	// lastOutcome is the newest outcome applied (onOutcome; one reader).
+	lastOutcome string
 	// stageMu serializes addStage's read-modify-write (outcomeLoop and
 	// the handler's notes both append).
 	stageMu sync.Mutex
@@ -43,6 +49,8 @@ type Service struct {
 	// backup mirrors the followed-channel list to durable cross-VM storage
 	// (MEGA) and restores it on a fresh Redis; nil without MEGA credentials.
 	backup channelStore
+	// companies keeps the LLM companies of the dashboard current.
+	companies *llmCompanies
 	// lexBackup does the same for the learnt lexicon shapes (tgsignal:lexlearn).
 	lexBackup channelStore
 	// lexBackupLast is the last learnt-shape blob mirrored to MEGA, so an
@@ -72,22 +80,12 @@ func New(cfg Config) (*Service, error) {
 		log.Printf("[tgsignal] ☁️ channel list + learnt lexicon backed up to MEGA (mega:/%s/state/)", cfg.MegaRootDir)
 	}
 
-	var reader CallReader
-	if cfg.LLM {
-		r := NewOpenAIReader(cfg.LLMBaseURL, cfg.LLMAPIKey, cfg.LLMModel, cfg.LLMReason)
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		err := r.CheckModel(ctx)
-		cancel()
-		if err != nil {
-			return nil, fmt.Errorf("LLM %s: %w", cfg.LLMBaseURL, err)
-		}
-		reader = r
-		log.Printf("[tgsignal] 🧠 LLM reader on: %s at %s", cfg.LLMModel, cfg.LLMBaseURL)
-	} else {
-		log.Printf("[tgsignal] LLM reader off (TG_LLM=off): regex only, follow-ups ignored")
-	}
+	svc.out = newOutbox(svc.sendItem, svc.noteOutbox)
 	svc.status = newStatusTracker(cfg)
-	svc.h = newHandler(cfg, reader, journal, svc.publishCall, svc.publishFollowUp)
+	svc.h = newHandler(cfg, nil, journal, svc.publishCall, svc.publishFollowUp)
+	svc.h.ctxs.onDiff = svc.sendStateDiff
+	svc.h.prepare = svc.publishPrepare
+	svc.h.started, svc.h.lateExitMax = time.Now(), cfg.LateExitMax
 	svc.h.status, svc.h.sink = svc.status, svc.showMessage
 	svc.h.note = func(key, line string) { svc.addOutcome(context.Background(), key, line) }
 	svc.h.alert = operatorAlert()
@@ -106,66 +104,47 @@ func New(cfg Config) (*Service, error) {
 			}
 			return downloadPhoto(ctx, api, ref)
 		},
-		ocr:       tesseractOCR(),
-		maxPerDay: cfg.VisionMaxPerDay,
+		ocr: tesseractOCR(),
 	}
 	svc.status.img = svc.h.img
-	if cfg.VisionModel != "" {
-		v := newVisionReader(cfg.VisionBaseURL, cfg.VisionAPIKey, cfg.VisionModel)
-		svc.h.img.vision = v.Read
-	}
-	log.Printf("[tgsignal] 🖼 images of vision chats: OCR %v, vision model %q (max %d/chat/day)",
-		svc.h.img.ocr != nil, cfg.VisionModel, cfg.VisionMaxPerDay)
-	if cfg.LLM {
-		for _, e := range cfg.LLMExtra {
-			e = e.withDefaults(cfg)
-			reason := ""
-			if e.Model == cfg.LLMModel {
-				reason = cfg.LLMReason // reasoning_effort only for the same model
-			}
-			r := NewOpenAIReader(e.BaseURL, e.APIKey, e.Model, reason)
-			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			err := r.CheckModel(ctx)
-			cancel()
-			if err != nil {
-				log.Printf("[tgsignal] ⚠️ LLM %s (%s at %s) skipped: %v", e.Env, e.Model, e.BaseURL, err)
-				continue
-			}
-			name := hostOf(e.BaseURL) + " " + e.Env
-			svc.h.sched.addProvider(name, r, llmLimits{TPM: e.TPM, RPM: e.RPM, TPD: e.TPD})
-			log.Printf("[tgsignal] 🧠 LLM %s: %s at %s (%d tokens/min)", e.Env, e.Model, e.BaseURL, e.TPM)
-		}
-	}
-	if cfg.ctxOn() {
-		e := cfg.ctxEndpoint()
-		r := NewFastContextReader(e.BaseURL, e.APIKey, e.Model, cfg.LLMCtxReason)
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		err := r.CheckModel(ctx)
-		cancel()
-		if err != nil {
-			log.Printf("[tgsignal] ⚠️ fast context LLM %s at %s skipped (main model reads context): %v", e.Model, e.BaseURL, err)
-		} else {
-			svc.h.setContextReader(hostOf(e.BaseURL)+" ctx", r, llmLimits{TPM: e.TPM, RPM: e.RPM, Workers: cfg.LLMWorkers})
-			log.Printf("[tgsignal] ⚡ fast context LLM: %s at %s (%d tokens/min)", e.Model, e.BaseURL, e.TPM)
-		}
-	}
-	if n, err := svc.h.ctxs.load(journal, cfg.ChatIDs, cfg.Defaults(), time.Now()); err != nil {
-		log.Printf("[tgsignal] trade contexts from the journal: %v", err)
-	} else if n > 0 {
-		log.Printf("[tgsignal] reopened %d trade context(s) from today's journal", n)
-	}
+	log.Printf("[tgsignal] 🖼 call screenshots: local OCR %v", svc.h.img.ocr != nil)
+	svc.companies = newLLMCompanies(cfg, svc.rdb, svc.h.sched)
+	svc.h.remote = newLLMRemote(svc.rdb, svc.h.sched)
+	svc.status.remote, svc.status.llmOn = svc.h.remote, svc.h.llmOn
 	return svc, nil
 }
 
 func (svc *Service) publishCall(sig model.TGSignal) error {
 	sig.RecvLagMS = recvLagMS(sig.SentAt, sig.ReceivedAt)
-	return svc.publishJSON(model.TGSignalChannel, model.TGSignalStream, sig)
+	return svc.publishJSON(outItem{channel: model.TGSignalChannel, stream: model.TGSignalStream, chat: sig.ChatID, msgID: sig.MsgID,
+		what: "call", expires: expiresAt(sig.ReceivedAt, sig.ForNextDay)}, sig)
+}
+
+// publishPrepare sends c on model.TGPrepareChannel in the background: the
+// LLM read must not wait for it, and losing it only costs time.
+func (svc *Service) publishPrepare(c model.TGSignal) {
+	go func() {
+		b, err := json.Marshal(c)
+		if err != nil {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if err := svc.rdb.Publish(ctx, model.TGPrepareChannel, b).Err(); err != nil {
+			log.Printf("[tgsignal] prepare %s: %v", c.Key(), err)
+		}
+	}()
 }
 
 func (svc *Service) publishFollowUp(f model.TGFollowUp) error {
 	f.PublishedAt = time.Now()
 	f.RecvLagMS = recvLagMS(f.SentAt, f.ReceivedAt)
-	return svc.publishJSON(model.TGFollowUpChannel, model.TGFollowUpStream, f)
+	expires := expiresAt(f.ReceivedAt, f.Action.Closes())
+	if f.Late() {
+		expires = f.LateUntil
+	}
+	return svc.publishJSON(outItem{channel: model.TGFollowUpChannel, stream: model.TGFollowUpStream, chat: f.ChatID, msgID: f.MsgID,
+		what: string(f.Action), closes: f.Action.Closes(), expires: expires}, f)
 }
 
 // recvLagMS is model.TGRecvLagMS with this host's last measured clock
@@ -178,22 +157,64 @@ func recvLagMS(sent, recv time.Time) int64 {
 // calls and follow-ups.
 const tgStreamMaxLen = 2000
 
-// publishJSON appends v to stream (stratengine's durable read) and, for
-// one release, also publishes it on channel. Both go in one round trip.
-func (svc *Service) publishJSON(channel, stream string, v any) error {
+// publishJSON sends v as it. Redis being away is no error: the message
+// waits in the outbox and is sent again.
+func (svc *Service) publishJSON(it outItem, v any) error {
 	payload, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	it.payload = payload
+	svc.out.publish(context.Background(), it)
+	return nil
+}
+
+// tgResendLook is how many of a stream's newest entries a resend checks
+// for a message that arrived although its send failed (a timeout).
+const tgResendLook = 100
+
+// sendItem appends it to the event stream stratengine reads and, for a
+// switch back (STRAT_TG_EVENTS=off), to the older stream of its kind, both
+// or neither; it is also published on its channel. Only the streams decide
+// whether it was sent.
+func (svc *Service) sendItem(ctx context.Context, it outItem, retry bool) error {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	pipe := svc.rdb.Pipeline()
-	add := pipe.XAdd(ctx, &redis.XAddArgs{Stream: stream, MaxLen: tgStreamMaxLen, Approx: true, Values: map[string]any{"p": payload}})
-	pipe.Publish(ctx, channel, payload)
-	if _, err := pipe.Exec(ctx); err != nil {
+	typ := model.TGEventFollowUp
+	if it.stream == model.TGSignalStream {
+		typ = model.TGEventCall
+	}
+	event, err := json.Marshal(model.TGEvent{V: model.TGEventVersion, Type: typ, Key: model.TGMsgKey(it.chat, it.msgID), Data: it.payload})
+	if err != nil {
 		return err
 	}
-	return add.Err()
+	if retry {
+		last, err := svc.rdb.XRevRangeN(ctx, model.TGEventStream, "+", "-", tgResendLook).Result()
+		if err != nil {
+			return err
+		}
+		for _, m := range last {
+			if p, ok := m.Values["p"].(string); ok && p == string(event) {
+				return nil
+			}
+		}
+	}
+	pipe := svc.rdb.TxPipeline()
+	var adds []*redis.StringCmd
+	for _, e := range []struct {
+		stream  string
+		payload []byte
+	}{{model.TGEventStream, event}, {it.stream, it.payload}} {
+		adds = append(adds, pipe.XAdd(ctx, &redis.XAddArgs{Stream: e.stream, MaxLen: tgStreamMaxLen, Approx: true, Values: map[string]any{"p": e.payload}}))
+	}
+	pipe.Publish(ctx, it.channel, it.payload)
+	_, _ = pipe.Exec(ctx)
+	for _, add := range adds {
+		if err := add.Err(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Run connects and follows the chats until ctx ends. Telegram reconnects
@@ -202,6 +223,7 @@ func (svc *Service) Run(ctx context.Context) error {
 	defer svc.rdb.Close()
 	defer svc.journal.Close()
 	svc.chatsChanged = make(chan struct{}, 1)
+	svc.catchUpOutcomes(ctx) // before loadChannels reopens the calls
 	svc.loadChannels(ctx)
 	svc.restoreLexShapes(ctx)
 	svc.loadShapes(ctx)
@@ -209,7 +231,12 @@ func (svc *Service) Run(ctx context.Context) error {
 	go svc.lexLearnLoop(ctx)
 	go svc.lexBackupLoop(ctx)
 	go svc.outcomeLoop(ctx)
+	go svc.out.run(ctx)
+	svc.h.sayNoQuota()
+	go svc.h.remote.run(ctx)
+	go svc.companies.run(ctx)
 	go svc.statusLoop(ctx)
+	go heartbeat.NewPublisher(heartbeat.TGSignal, svc.rdb).Run(ctx)
 	defer svc.publishStatus() // final "disconnected" state
 
 	d := tg.NewUpdateDispatcher()
@@ -258,6 +285,7 @@ func (svc *Service) Run(ctx context.Context) error {
 		svc.status.telegramUp(name, time.Now())
 		svc.publishStatus()
 		svc.api.Store(client.API())
+		svc.waitLLM(ctx, llmStartWait)
 		pollCtx, stopPoll := context.WithCancel(ctx)
 		defer stopPoll()
 		go svc.pollerLoop(pollCtx, client.API())
@@ -266,6 +294,22 @@ func (svc *Service) Run(ctx context.Context) error {
 		svc.status.telegramDown(err)
 		return err
 	})
+}
+
+// llmStartWait is how long the first messages wait for the LLM settings.
+const llmStartWait = 5 * time.Second
+
+// waitLLM waits until the LLM companies are known, so the messages caught up
+// after a restart are read by it, at most max: an exit must not wait for MEGA.
+func (svc *Service) waitLLM(ctx context.Context, max time.Duration) {
+	t := time.NewTimer(max)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+	case <-svc.companies.first:
+	case <-t.C:
+		log.Printf("[tgsignal] ⚠️ LLM settings not read after %s: starting on the built-in rules", max)
+	}
 }
 
 func (svc *Service) onMessage(_ context.Context, m tg.MessageClass, edited bool) {
@@ -311,10 +355,13 @@ func toInMsg(msg *tg.Message, edited bool) (inMsg, bool) {
 	default:
 		return in, false
 	}
+	if ed, ok := msg.GetEditDate(); ok {
+		in.Version = time.Unix(int64(ed), 0)
+	}
 	if edited {
 		in.Posted = in.Sent
-		if ed, ok := msg.GetEditDate(); ok {
-			in.Sent = time.Unix(int64(ed), 0)
+		if !in.Version.IsZero() {
+			in.Sent = in.Version
 		}
 	}
 	if r, ok := msg.ReplyTo.(*tg.MessageReplyHeader); ok {
@@ -325,38 +372,58 @@ func toInMsg(msg *tg.Message, edited bool) (inMsg, bool) {
 	return in, true
 }
 
-// outcomeLoop writes stratengine's outcomes into the review log.
-func (svc *Service) outcomeLoop(ctx context.Context) {
-	for ctx.Err() == nil {
-		sub := svc.rdb.Subscribe(ctx, model.TGOutcomeChannel)
-		for msg := range sub.Channel() {
-			var o model.TGOutcome
-			if err := json.Unmarshal([]byte(msg.Payload), &o); err != nil {
-				continue
-			}
-			chat, id, ok := splitCallKey(o.CallKey)
-			if !ok {
-				continue
-			}
-			at := o.TS
-			if at.IsZero() {
-				at = time.Now()
-			}
-			svc.h.ctxs.outcomeDetail(o.CallKey, o.Event, o.Detail, at)
-			line := outcomeLine(o)
-			if err := svc.journal.AddOutcome(chat, id, line); err != nil {
-				log.Printf("[tgsignal] journal outcome: %v", err)
-			}
-			svc.addOutcome(ctx, o.CallKey, line)
-			svc.addStage(ctx, o.CallKey, model.TGStage{Event: o.Event, MS: o.MS, TS: o.TS, Detail: o.Detail, Exchange: o.Exchange, Token: o.Token})
-		}
-		_ = sub.Close()
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(2 * time.Second):
-		}
+// catchUpOutcomes applies the outcomes stratengine sent while tgsignal was
+// down. It runs before the calls are reopened from the journal, which needs
+// them there: a call whose ARMED was missed would not reopen.
+func (svc *Service) catchUpOutcomes(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	n, err := redisstore.CatchUpStream(ctx, svc.rdb, "tgsignal", model.TGOutcomeStream, model.TGOutcomeStreamLastKey,
+		func(p string) { svc.onOutcome(ctx, p, false) })
+	if err != nil {
+		log.Printf("[tgsignal] ⚠️ outcomes of the downtime: %v", err)
 	}
+	if n > 0 {
+		log.Printf("[tgsignal] applied %d outcome(s) sent while tgsignal was down", n)
+	}
+}
+
+// outcomeLoop applies stratengine's outcomes as they come.
+func (svc *Service) outcomeLoop(ctx context.Context) {
+	redisstore.FollowStream(ctx, svc.rdb, "tgsignal", model.TGOutcomeStream, model.TGOutcomeStreamLastKey,
+		func(p string) { svc.onOutcome(ctx, p, true) })
+}
+
+// onOutcome writes one outcome into the review log, the call's trade
+// context and its timeline. live: it was not read late after a downtime, so
+// its delay counts. A repeat of the last outcome (a send tried again after
+// a timeout) is dropped.
+func (svc *Service) onOutcome(ctx context.Context, payload string, live bool) {
+	if payload == svc.lastOutcome {
+		return
+	}
+	svc.lastOutcome = payload
+	var o model.TGOutcome
+	if err := json.Unmarshal([]byte(payload), &o); err != nil {
+		return
+	}
+	chat, id, ok := splitCallKey(o.CallKey)
+	if !ok {
+		return
+	}
+	at, now := o.TS, time.Now()
+	if at.IsZero() {
+		at = now
+	} else if live && svc.status != nil {
+		svc.status.outcome(now.Sub(at), now)
+	}
+	svc.h.ctxs.applyOutcome(o, at)
+	line := outcomeLine(o)
+	if err := svc.journal.AddOutcome(chat, id, line); err != nil {
+		log.Printf("[tgsignal] journal outcome: %v", err)
+	}
+	svc.addOutcome(ctx, o.CallKey, line)
+	svc.addStage(ctx, o.CallKey, model.TGStage{Event: o.Event, MS: o.MS, TS: o.TS, Detail: o.Detail, Exchange: o.Exchange, Token: o.Token, ExitKind: o.ExitKind})
 }
 
 // outcomeLine is "15:04:05 EVENT +1234ms: detail" (no +ms when unknown).
@@ -387,6 +454,7 @@ func (svc *Service) statusLoop(ctx context.Context) {
 	t := time.NewTicker(15 * time.Second)
 	defer t.Stop()
 	for {
+		svc.readStateDiffs(ctx)
 		svc.publishStatus()
 		select {
 		case <-ctx.Done():

@@ -27,9 +27,52 @@ describe('tradeStatus', () => {
         expect(tradeStatus([ev('ARMED'), ev('ENTERED'), ev('FIRST_TICK')]).label).toBe('In trade');
     });
 
+    it('stopped out and replaced calls wait for the caller', () => {
+        const stopped = [ev('ARMED'), ev('ENTERED'), ev('FILLED'), ev('EXIT', 'TG SL premium=100 sl=103 entry=105'),
+            ev('ARMED', "stopped out before the caller's Active: waits for the caller's Active until 11:30")];
+        expect(tradeStatus(stopped)).toEqual({ label: 'Stopped out, waiting for caller', tone: 'warn', open: true });
+        expect(tradeStatus([...stopped, ev('ACTIVE')]).label).toBe('Confirmed, buying');
+        expect(tradeStatus([...stopped, ev('DROPPED')]).label).toBe('Dropped');
+        const replaced = [ev('ARMED'), ev('SUPERSEDED', 'replaced by call 42:9 on the same contract X')];
+        expect(tradeStatus(replaced)).toEqual({ label: 'Replaced by newer call', tone: 'muted', open: false });
+        expect(tradeStatus([...replaced, ev('ARMED', 'the caller replied to the replaced call'), ev('ACTIVE')]).label).toBe('Confirmed, buying');
+    });
+
     it('uses the verdict when there is no event', () => {
         expect(tradeStatus([], 'DISAGREE').label).toBe('Not taken: readers disagree');
         expect(tradeStatus([], 'SENT').open).toBe(true);
+    });
+});
+
+describe('orders that never filled', () => {
+    // #5847, 22 Dec: signal above the buy limit, target reached 0.8 s later.
+    const old = [ev('ARMED'), ev('ENTERED'), ev('EXIT', 'TG TARGET premium=15045 target=15000 sell=15000 entry=14000'), ev('SL_RAISED', 'T1 15000 reached: cost → stop 14000 (was 13000)')];
+
+    it('are not trades, in old rows and new ones', () => {
+        expect(tradeStatus(old)).toEqual({ label: 'Not filled', tone: 'muted', open: false });
+        expect(tradeStatus([ev('ARMED'), ev('ENTERED'), ev('ENTRY_REFUSED', 'not filled: TG TARGET premium=15045 target=15000')]).label).toBe('Not filled');
+        expect(tradeStatus([ev('ENTERED'), ev('ENTRY_REFUSED', 'no contract')]).label).toBe('Refused');
+    });
+
+    it('a fill makes it a trade, also one reported after the withdrawal', () => {
+        expect(tradeStatus([ev('ENTERED'), ev('FILLED'), ev('EXIT', 'TG TARGET premium=15045 target=15000')]).label).toBe('Closed at target');
+        expect(tradeStatus([ev('ENTERED'), ev('ENTRY_REFUSED', 'not filled: x'), ev('FILLED'), ev('EXIT', 'sold at 15000')]).label).toBe('Closed');
+    });
+
+    it('a re-armed call is judged by its own buy', () => {
+        expect(tradeStatus([ev('ENTERED'), ev('EXIT', 'TG SL premium=1'), ev('ARMED', 'x'), ev('ENTERED'), ev('FILLED')]).label).toBe('In trade');
+    });
+
+    it('a confirmation in the trade changes no status', () => {
+        const ok = ev('CONFIRMED_IN_TRADE', 'caller 1:9');
+        expect(tradeStatus([ev('ARMED'), ev('ENTERED'), ev('FILLED'), ok]).label).toBe('In trade');
+        expect(tradeStatus([ev('ARMED', 'x, waits 90m'), ev('ACTIVE', 'caller 1:9')]).label).toBe('Confirmed, buying');
+    });
+
+    it('a falling price is only a warning', () => {
+        const falling = ev('PAST_FALLING', 'last 10 candles: falling from 15200, now 14400');
+        expect(tradeStatus([ev('ARMED'), falling])).toEqual(tradeStatus([ev('ARMED')]));
+        expect(tradeStatus([ev('ARMED'), ev('ENTERED'), ev('FILLED'), falling]).label).toBe('In trade');
     });
 });
 
@@ -133,6 +176,17 @@ describe('wait for Active status', () => {
         expect(t.levels).toEqual({ entry: 10500, stop: 10700 });
     });
 
+    it('keeps the stop on a late fill', () => {
+        const t = buildTrades([m({
+            msg_id: 10, verdict: 'SENT', received_at: at('04:53:22'),
+            timeline: [
+                { event: 'ARMED', ms: 4, ts: at('04:53:24.004'), detail: 'X above 16000 SL 14500 (REGEX_FIRST), waits 90m for Active' },
+                { event: 'LATE_FILL', ms: 9, ts: at('04:55:00.000'), detail: 'fill 16386 is 386 above entry 16000: stop 14500 unchanged, targets unchanged [17500]' },
+            ],
+        })], 42)[0];
+        expect(t.levels).toEqual({ entry: 16000, stop: 14500 });
+    });
+
     it('shows the stop moved by a buy below the stop', () => {
         const t = buildTrades([m({
             msg_id: 10, verdict: 'SENT', received_at: at('04:53:22'),
@@ -187,6 +241,23 @@ describe('ambiguous exit', () => {
         expect(llmStatus(m({ verdict: 'AMBIGUOUS_EXIT' })).tone).toBe('warn');
         expect(VERDICT.AMBIGUOUS_EXIT?.tone).toBe('loss');
         expect(QUIET.has('AMBIGUOUS_EXIT')).toBe(false);
+    });
+});
+
+describe('typed exit kind', () => {
+    const exit = (exit_kind: string, detail: string) => [ev('FILLED'), { ...ev('EXIT', detail), stage: { event: 'EXIT', ms: 0, exit_kind } }];
+    it('wins over the reason text', () => {
+        expect(tradeStatus(exit('target', 'reworded')).label).toBe('Closed at target');
+        expect(tradeStatus(exit('stop', 'reworded')).label).toBe('Stopped out');
+        expect(tradeStatus(exit('caller', 'said TARGET done')).label).toBe('Closed');
+    });
+});
+
+describe('late exit', () => {
+    it('is a warning, not a quiet verdict', () => {
+        expect(llmStatus(m({ verdict: 'LATE_EXIT' }))).toEqual({ label: 'Exit came too late', tone: 'warn' });
+        expect(VERDICT.LATE_EXIT?.tone).toBe('loss');
+        expect(QUIET.has('LATE_EXIT')).toBe(false);
     });
 });
 

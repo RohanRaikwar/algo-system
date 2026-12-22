@@ -15,6 +15,10 @@ type statusTracker struct {
 	st    model.TGStatus
 	day   string
 	sched *llmScheduler // nil = no LLM queue to show
+	// remote is the llmreader service, nil = not used.
+	remote *llmRemote
+	// llmOn says whether messages go to the LLM now.
+	llmOn func() bool
 	// poller is the channel poller, nil until it runs.
 	poller *channelPoller
 	// img is the image read, nil when off.
@@ -26,11 +30,6 @@ type statusTracker struct {
 func newStatusTracker(cfg Config) *statusTracker {
 	t := &statusTracker{}
 	t.st.Telegram.Chats = append([]int64(nil), cfg.ChatIDs...)
-	t.st.LLM.Enabled = cfg.LLM
-	if cfg.LLM {
-		t.st.LLM.Model = cfg.LLMModel
-		t.st.LLM.Provider = hostOf(cfg.LLMBaseURL)
-	}
 	t.st.Verdicts = map[string]int{}
 	return t
 }
@@ -41,6 +40,7 @@ func (t *statusTracker) rollDay(now time.Time) {
 		t.day = d
 		t.st.Verdicts = map[string]int{}
 		t.st.Reads = nil
+		t.st.Outcomes = nil
 		t.st.LLM.ReadsToday, t.st.LLM.ErrorsToday, t.st.LLM.TokensToday, t.st.LLM.AvgTokens = 0, 0, 0, 0
 	}
 }
@@ -79,6 +79,13 @@ func (t *statusTracker) telegramDown(err error) {
 	}
 }
 
+// polled notes that Telegram answered a channel poll.
+func (t *statusTracker) polled(now time.Time) {
+	t.mu.Lock()
+	t.st.Telegram.LastPollAt = now
+	t.mu.Unlock()
+}
+
 func (t *statusTracker) message(now time.Time) {
 	t.mu.Lock()
 	t.st.Telegram.LastMessageAt = now
@@ -90,6 +97,34 @@ func (t *statusTracker) verdict(v string, now time.Time) {
 	defer t.mu.Unlock()
 	t.rollDay(now)
 	t.st.Verdicts[v]++
+}
+
+// outcome counts one stratengine outcome that took lag to reach us.
+func (t *statusTracker) outcome(lag time.Duration, now time.Time) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.rollDay(now)
+	if t.st.Outcomes == nil {
+		t.st.Outcomes = &model.TGOutcomeLag{}
+	}
+	o := t.st.Outcomes
+	o.Count++
+	o.LastLagMS = max(lag.Milliseconds(), 0)
+	o.MaxLagMS = max(o.MaxLagMS, o.LastLagMS)
+}
+
+// stateDiffs keeps today's disagreements with the shared call state, read
+// from the list both services write (newest last).
+func (t *statusTracker) stateDiffs(ds []model.TGStateDiff, now time.Time) {
+	n, last := 0, (*model.TGStateDiff)(nil)
+	for i := range ds {
+		if ds[i].TS.In(now.Location()).Format("2006-01-02") == now.Format("2006-01-02") {
+			n, last = n+1, &ds[i]
+		}
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.st.StateDiffs, t.st.StateDiffLast = n, last
 }
 
 // reading counts one published reading of chat: by code, or only by the
@@ -134,10 +169,18 @@ func (t *statusTracker) snapshot(now time.Time) model.TGStatus {
 	t.rollDay(now)
 	s := t.st
 	s.UpdatedAt = now
+	s.LLM.Enabled = t.llmOn != nil && t.llmOn()
 	if t.sched != nil {
 		q := t.sched.stats()
+		if t.remote != nil {
+			s.LLM.Service = "down"
+			if rq, ok := t.remote.queueStats(); ok {
+				q, s.LLM.Service = rq, "up"
+			}
+		}
 		s.LLM.Queue, s.LLM.Running, s.LLM.BudgetTokens, s.LLM.ProviderInUse = q.Queue, q.Running, q.Budget, q.Provider
 		s.LLM.Providers, s.LLM.Health = q.Providers, q.Health
+		s.LLM.Provider, s.LLM.Model = q.First, q.Models
 	}
 	if t.poller != nil {
 		rps, hot, cold, floodAt, flood := t.poller.state()
@@ -158,6 +201,10 @@ func (t *statusTracker) snapshot(now time.Time) model.TGStatus {
 		for k, v := range t.st.Telegram.ChatTitles {
 			s.Telegram.ChatTitles[k] = v
 		}
+	}
+	if t.st.Outcomes != nil {
+		o := *t.st.Outcomes
+		s.Outcomes = &o
 	}
 	if len(t.st.Reads) > 0 {
 		s.Reads = make(map[string]model.TGReadCount, len(t.st.Reads))

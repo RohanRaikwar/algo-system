@@ -61,12 +61,16 @@ The kill switch blocks **new entries only**: BUY signals are dropped in `straten
 | `redis-cli PUBLISH cmd:config_update '{"killSwitch":true}'` | Immediate. stratengine only honours `killSwitch` from this payload. | **Not** persisted, so it is lost on stratengine restart |
 | Dashboard / `POST /api/trading/config` | Immediate. It also `SET`s `trading:config`, which stratengine reloads on start. | Persisted in Redis. Lost if Redis restarts without persistence. |
 
-The POST endpoint validates the whole config (quantity 1–10, target 0.5–10 %, hard SL 5–50 %), so a bare `{"killSwitch":true}` is rejected. Use read-modify-write:
+The POST endpoint validates the whole config (quantity 1–10, target 0.5–10 %, hard SL 5–50 %), so a bare `{"killSwitch":true}` is rejected. Use read-modify-write. With `TG_ADMIN_PIN` set, every `/api` path but the login needs a session token, so log in first (`read` asks for the PIN and keeps it out of the shell history):
 
 ```bash
-curl -s localhost:9090/api/trading/config | jq '.killSwitch=true' \
-  | curl -s -X POST -H 'Content-Type: application/json' -d @- localhost:9090/api/trading/config
+read -rsp 'Dashboard PIN: ' PIN; echo
+TOKEN=$(jq -n --arg p "$PIN" '{password:$p}' | curl -s -d @- localhost:9090/api/auth/login | jq -r .token)
+curl -sf -H "Authorization: Bearer $TOKEN" localhost:9090/api/trading/config | jq '.killSwitch=true' \
+  | curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d @- localhost:9090/api/trading/config
 ```
+
+If it prints `{"error":"unauthorized"}` or nothing, the switch is **not** on: use the `redis-cli PUBLISH` row above, which needs no login.
 
 To stop entries fast and durably, do both: PUBLISH now, and set the env var before the next restart. Confirm with the stratengine log line `🛑 dashboard kill switch → true (effective=true)`, then `KILL SWITCH: blocked entry signal ...` on the next BUY.
 
@@ -457,6 +461,9 @@ Related writes that are **not** counted in this metric:
 
 **Check:**
 
+- `redis-cli GET stream:tgevents:last` and `redis-cli XREVRANGE stream:tgevents + - COUNT 1`: the last Telegram event applied and the newest one. The same id means `stratengine` is up to date.
+- `redis-cli HGETALL tgsignal:pendingexits`: callers' exits not finished. Normally empty; an entry older than 3 minutes has raised a `PENDING EXIT` alert, so check that position in Angel One.
+- `deploy/backend/redis-persistence.sh --check` (on the VM): is the append-only file on? Without `--check` it turns it on, without a Redis restart. Never turn it on by editing `redis.conf` and restarting: Redis would come up empty.
 - `redis-cli PING`, `INFO persistence`, `CONFIG GET save`, `CONFIG GET appendonly`, `INFO memory`.
 - `journalctl -u redis-server`.
 - `mdengine_redis_write_duration_seconds` p99 (this measures PublishTick).

@@ -13,12 +13,25 @@ export function getToken(): string {
     }
 }
 
-export function setToken(tok: string) {
+export function setToken(tok: string): Promise<void> {
     try {
         if (tok) localStorage.setItem(TOKEN_KEY, tok);
         else localStorage.removeItem(TOKEN_KEY);
     } catch {
         /* private mode: token lives only in memory for this tab via the store */
+    }
+    return shareTokenWithWorker(tok);
+}
+
+/** Copies the token to where public/sw.js can read it (a service worker has
+ *  no localStorage): cache "levels-auth", key "/session". Empty removes it. */
+export async function shareTokenWithWorker(tok = getToken()): Promise<void> {
+    try {
+        const c = await caches.open('levels-auth');
+        if (tok) await c.put('/session', new Response(tok));
+        else await c.delete('/session');
+    } catch {
+        /* no cache storage (plain http, private mode): the app re-registers alerts when opened */
     }
 }
 

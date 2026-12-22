@@ -3,7 +3,7 @@
 // Manual check of the LLM prompt against this group's real message formats.
 // It calls the live API (costs tokens), so it is behind a build tag:
 //
-//	set -a; source ../.env.prod; set +a
+//	EVAL_BASE_URL=… EVAL_API_KEY=… EVAL_MODEL=… \
 //	go test -tags llmeval ./internal/tgsignal/ -run TestLLMEval -v
 //
 // Run it after any change to llmSystemPrompt. Every call must come out
@@ -15,7 +15,6 @@ import (
 	"fmt"
 	"os"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 )
@@ -38,7 +37,7 @@ Caller price posts: 31.00 … 34.60 (5 posts)
 The new message replies to nothing; this is the chat's only open call.`
 
 func TestLLMEval(t *testing.T) {
-	r := NewOpenAIReader(os.Getenv("TG_LLM_BASE_URL"), os.Getenv("TG_LLM_API_KEY"), os.Getenv("TG_LLM_MODEL"), os.Getenv("TG_LLM_REASONING"))
+	r := NewOpenAIReader(os.Getenv("EVAL_BASE_URL"), os.Getenv("EVAL_API_KEY"), os.Getenv("EVAL_MODEL"), "")
 	disc := "\n\n\nWait for entry\n\nDisclaimer: Investments in securities markets are subject to market risks. All trade ideas and information shared are for educational and informational purposes only and do not constitute investment advice"
 	call := "F&O | ⚡ INTRADAY\n\n🟢 BUY NIFTY PE 22800\n\n💰 Entry: Near Above 172.00\n🎯 Target:1st: ₹184.00 ,2nd:194\n🛑 Stop Loss: ₹166.00" + disc
 	for _, c := range []struct{ text, reply string }{
@@ -71,54 +70,8 @@ func TestLLMEval(t *testing.T) {
 	}
 }
 
-// TestLLMEvalFastContext reads trade-context messages with the fast model
-// (TG_LLM_CTX_MODEL, key and URL default to the primary's) and prints
-// each reading with its API time. Want: activate for "Entry active ho gyi
-// le lo"/"Active", exit for the niklo/bahar lines, move_sl for "Sl ctc",
-// noise (or about_call false) for the rest.
-//
-//	go test -tags llmeval ./internal/tgsignal/ -run TestLLMEvalFastContext -v
-func TestLLMEvalFastContext(t *testing.T) {
-	c := LoadConfig()
-	if c.LLMCtx.Model == "" {
-		t.Skip("TG_LLM_CTX_MODEL not set")
-	}
-	e := c.ctxEndpoint()
-	r := NewFastContextReader(e.BaseURL, e.APIKey, e.Model, c.LLMCtxReason)
-	held := strings.Replace(evalCtx, "waiting for the caller to confirm the entry", "bought, position open", 1)
-	for _, m := range []struct{ text, ctx string }{
-		{"Abi active nhi hua h wait karna", evalCtx},
-		{"Active hone ka wait karna", evalCtx},
-		{"Entry active ho gyi le lo", evalCtx},
-		{"Active 🔥🔥", evalCtx},
-		{"Gold buy 2400 sl 2390", evalCtx},
-		{"Sl ctc kar lena", held},
-		{"Kuchh profit book kar lena", held},
-		{"jaldi niklo bhai", held},
-		{"bahar aa jao sab", held},
-		{"First target done ✔️", held},
-		{"Safe trader exit kar sakte h", held},
-		// Emoji-only replies: want target_hit, sl_hit, cancel, noise.
-		{"✅✅", held},
-		{"😵", held},
-		{"❌", evalCtx},
-		{"🔥🔥🔥", held},
-		// Dec 8, unreplied: want noise about=true, noise about=true, exit.
-		{"Trade reverse from support", evalCtxUnreplied},
-		{"Buy 1/2 lots only", evalCtxUnreplied},
-		{"Exit 28-29", evalCtxUnreplied},
-		// Dec 9 TRADING PATHSALA #140663: want new_call, trigger 390, confidence high.
-		{"SENSEX 84400 CE\n\nWatch Above 390\n\nTGT VIP\n\nSL VIP", ""},
-	} {
-		start := time.Now()
-		res, err := r.Read(context.Background(), m.text, m.ctx)
-		fmt.Printf("%-40.40q %5dms  %s %s about=%v conf=%s err=%v (%s)\n", m.text, time.Since(start).Milliseconds(), res.Kind, res.Action, res.AboutCall, res.Confidence, err, res.Reason)
-		time.Sleep(2 * time.Second)
-	}
-}
-
 // TestLLMEvalProvider reads the eval messages and Dec 7's misses with any
-// OpenAI-compatible provider (a second model for TG_LLM_<n>_*) and prints
+// OpenAI-compatible provider (before it is added on the dashboard) and prints
 // each verdict with its API time.
 //
 //	EVAL_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai \

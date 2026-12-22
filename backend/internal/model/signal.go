@@ -82,6 +82,9 @@ type Signal struct {
 	Lots     int64 `json:"lots,omitempty"`
 	ExitLots int64 `json:"exit_lots,omitempty"`
 
+	// CallKey is the Telegram call this signal trades (TGSignal.Key).
+	CallKey string `json:"call_key,omitempty"`
+
 	// BookOnly closes a position in stratengine's book, journal and
 	// dashboard without an order: the entry it closes never filled.
 	BookOnly bool `json:"-"`

@@ -31,6 +31,13 @@ const (
 	TGWaitPrice TGFollowUpAction = "wait_price"
 )
 
+// Closes reports an action that ends the call: it sells a held trade and
+// drops a waiting call. Such a follow-up is applied at any age within its
+// day (stratengine) and kept that long when Redis is away (tgsignal).
+func (a TGFollowUpAction) Closes() bool {
+	return a == TGExit || a == TGSLHit || a == TGTargetHit || a == TGCancel
+}
+
 // TGFollowUp is the caller's message about an earlier call. ReplyToMsgID
 // links it to the call: the message replied to, or the call itself when
 // tgsignal linked the message through the call's trade context. Without
@@ -55,7 +62,13 @@ type TGFollowUp struct {
 	PublishedAt time.Time `json:"published_at,omitzero"`
 	// RecvLagMS as TGSignal.RecvLagMS.
 	RecvLagMS int64 `json:"recv_lag_ms,omitempty"`
+	// LateUntil marks a clear exit that reached tgsignal after TG_MAX_AGE:
+	// it sells only until then, and only a trade entered before SentAt.
+	LateUntil time.Time `json:"late_until,omitzero"`
 }
+
+// Late reports an exit that arrived late (LateUntil).
+func (f TGFollowUp) Late() bool { return !f.LateUntil.IsZero() }
 
 // CallKey is the TGSignal.Key of the call replied to, "" without a reply.
 func (f TGFollowUp) CallKey() string {
@@ -109,6 +122,10 @@ type TGOutcome struct {
 	// (empty when unknown), for the dashboard's live price.
 	Exchange string `json:"exchange,omitempty"`
 	Token    string `json:"token,omitempty"`
+	// ArmUntil (ARMED, REPLACED) is when the call stops waiting.
+	ArmUntil time.Time `json:"arm_until,omitzero"`
+	// ExitKind (EXIT): target, stop, caller, eod, manual or other.
+	ExitKind string `json:"exit_kind,omitempty"`
 }
 
 // ascending reports targets that are above 0 and strictly ascending.
