@@ -91,6 +91,7 @@ func New(cfg Config) (*Service, error) {
 	}
 	svc.status = newStatusTracker(cfg)
 	svc.h = newHandler(cfg, reader, journal, svc.publishCall, svc.publishFollowUp)
+	svc.h.started, svc.h.lateExitMax = time.Now(), cfg.LateExitMax
 	svc.h.status, svc.h.sink = svc.status, svc.showMessage
 	svc.h.note = func(key, line string) { svc.addOutcome(context.Background(), key, line) }
 	svc.h.alert = operatorAlert()
@@ -162,13 +163,13 @@ func New(cfg Config) (*Service, error) {
 
 func (svc *Service) publishCall(sig model.TGSignal) error {
 	sig.RecvLagMS = recvLagMS(sig.SentAt, sig.ReceivedAt)
-	return svc.publishJSON(model.TGSignalChannel, model.TGSignalStream, sig)
+	return svc.publishJSON(model.TGSignalChannel, model.TGSignalStream, model.TGEventCall, sig.Key(), sig)
 }
 
 func (svc *Service) publishFollowUp(f model.TGFollowUp) error {
 	f.PublishedAt = time.Now()
 	f.RecvLagMS = recvLagMS(f.SentAt, f.ReceivedAt)
-	return svc.publishJSON(model.TGFollowUpChannel, model.TGFollowUpStream, f)
+	return svc.publishJSON(model.TGFollowUpChannel, model.TGFollowUpStream, model.TGEventFollowUp, f.Key(), f)
 }
 
 // recvLagMS is model.TGRecvLagMS with this host's last measured clock
@@ -181,22 +182,26 @@ func recvLagMS(sent, recv time.Time) int64 {
 // calls and follow-ups.
 const tgStreamMaxLen = 2000
 
-// publishJSON appends v to stream (stratengine's durable read) and, for
-// one release, also publishes it on channel. Both go in one round trip.
-func (svc *Service) publishJSON(channel, stream string, v any) error {
+// publishJSON appends v to the event stream stratengine reads and, for a
+// switch back (STRAT_TG_EVENTS=off), to the older stream of its kind, both
+// or neither; it is also published on channel. One round trip.
+func (svc *Service) publishJSON(channel, stream, typ, key string, v any) error {
 	payload, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	event, err := json.Marshal(model.TGEvent{V: model.TGEventVersion, Type: typ, Key: key, Data: payload})
 	if err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	pipe := svc.rdb.Pipeline()
-	add := pipe.XAdd(ctx, &redis.XAddArgs{Stream: stream, MaxLen: tgStreamMaxLen, Approx: true, Values: map[string]any{"p": payload}})
+	pipe := svc.rdb.TxPipeline()
+	pipe.XAdd(ctx, &redis.XAddArgs{Stream: model.TGEventStream, MaxLen: tgStreamMaxLen, Approx: true, Values: map[string]any{"p": event}})
+	pipe.XAdd(ctx, &redis.XAddArgs{Stream: stream, MaxLen: tgStreamMaxLen, Approx: true, Values: map[string]any{"p": payload}})
 	pipe.Publish(ctx, channel, payload)
-	if _, err := pipe.Exec(ctx); err != nil {
-		return err
-	}
-	return add.Err()
+	_, err = pipe.Exec(ctx)
+	return err
 }
 
 // Run connects and follows the chats until ctx ends. Telegram reconnects

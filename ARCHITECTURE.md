@@ -43,7 +43,7 @@ Angel One WS ──▶ mdengine ──▶ ticks + 1s candles ──▶ Redis
                             frontend (vite/React)
 
 Telegram ──▶ tgsignal ──▶ Redis Streams ──▶ stratengine
-                          (stream:tgsignal / stream:tgfollowup)
+                          (stream:tgevents)
 ```
 
 `api_gateway` never calls into `stratengine`. State reaches the dashboard by
@@ -85,7 +85,7 @@ Browser-facing pub/sub (gateway forwards those in `dynamicPubSubPatterns`,
 `pub:candle` is subscribed explicitly per configured token (`buildChannels`), not
 via the pattern list. `pub:market:state`, `pub:poscontext` and all `cmd:*`/`config:*`
 are internal-only. Telegram calls/follow-ups flow over Redis **Streams**
-(`stream:tgsignal`, `stream:tgfollowup`, field `p`), read from the last applied id
+(`stream:tgevents`, field `p`), read from the last applied id
 so a restart loses nothing.
 
 A new browser channel must be added to `dynamicPubSubPatterns`, classified in

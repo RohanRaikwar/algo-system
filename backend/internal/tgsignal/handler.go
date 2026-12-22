@@ -41,7 +41,13 @@ const maxEditAge = 30 * time.Minute
 type handler struct {
 	chats  *chatSet // followed chats (dashboard list; swapped live)
 	maxAge time.Duration
-	defs   Defaults // stop and targets for calls that leave them out
+	// lateExitMax is how long after it was posted a clear exit in a held
+	// call's thread still sells (TG_LATE_EXIT_MAX); 0 = never, alert only.
+	lateExitMax time.Duration
+	// started is when this process started: a message sent before it may
+	// have been handled by the one before (alreadyHandled).
+	started time.Time
+	defs    Defaults // stop and targets for calls that leave them out
 	// targetMaxR caps LLM targets at entry + this × risk (0 = no cap).
 	targetMaxR int64
 	reader     CallReader // nil = regex only

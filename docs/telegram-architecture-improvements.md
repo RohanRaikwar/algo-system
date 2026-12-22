@@ -1,6 +1,6 @@
 # Telegram system: proposed architecture improvements
 
-**Status:** proposal, 2026-12-22. Phases 0 and 1 are built (see [section 6](#6-roadmap)); phases 2–4 are not. The findings below describe the code before phase 0.
+**Status:** proposal, 2026-12-22. Phases 0–2 are built (see [section 6](#6-roadmap)); phases 3 and 4 are not. The findings below describe the code before phase 0.
 
 How the system works today is in [`telegram-architecture.md`](telegram-architecture.md). This document covers what to change, why, and in what order.
 
@@ -223,6 +223,16 @@ Not covered: outcomes still waiting in memory when `stratengine` is killed while
 
 **Deploying phase 1:** restart `stratengine` and `tgsignal` together, with the market closed. The new `tgsignal` reads outcomes only from the stream, which the old `stratengine` does not write.
 
+**Built in phase 2:**
+
+- `stream:tgevents` carries calls and follow-ups together (`model.TGEvent`, `stratengine/tg_events.go`). The two older streams are still written. `STRAT_TG_EVENTS=off` and a restart of `stratengine` switch back; either reader starts where the other stopped.
+- `tgsignal:pollpos` keeps how far each channel was read, saved only once the messages up to there are handled (`tgsignal/pollpos.go`). A restart fetches the rest, at most 3 days back. `TG_CATCHUP=off` turns it off.
+- A clear late exit sells (`lateExitSell`): the whole post is an exit by the built-in rules, it is not an edit, it replies in the thread of a held call, and it was posted at most `TG_LATE_EXIT_MAX` (5 min) ago. `stratengine` checks that it was posted after the trade began. Everything else alerts.
+
+Not covered: a stop move, new targets or "Active" posted during a downtime is journaled and not applied. Catch-up needs the channel poll, so basic groups are not caught up.
+
+**Deploying phase 2:** restart `stratengine` and `tgsignal` together, with the market closed. The new `stratengine` reads only the new stream, which the old `tgsignal` does not write. Before going back to a build without phase 2, set `STRAT_TG_EVENTS=off` and restart `stratengine` once, so the older streams' positions are brought up to date.
+
 Phase 1 comes before phase 2 because catch-up needs to know which calls are really open, and that depends on reliable outcomes.
 
 **Switching streams in phase 2:** do it with the market closed. `tgsignal` writes both the old and the new streams, and a setting picks the one `stratengine` reads. Only one may be applied at a time. Before switching either way, set the reader's start position so that old entries are not applied again.
@@ -258,8 +268,8 @@ Pending exits and state differences should normally be zero, so both can raise a
 ## 8. Decisions needed
 
 1. **Should a clear late exit sell automatically, or only alert?**
-   Recommended: alert only in phase 0. Sell automatically from phase 2, once the thread and send-time checks exist.
+   Decided: sell. Built in phase 2.
 2. **How late may an exit be and still sell?**
-   Recommended: the same trading day, as `stratengine` allows now. A shorter limit lowers the risk of selling long after the caller's price, but leaves more to the operator.
+   Decided: a short limit; after it the operator closes by hand. Set to 5 minutes (`TG_LATE_EXIT_MAX`).
 3. **How much Redis data may a VM crash lose?**
    Recommended: about one second, using the append-only file with `appendfsync everysec`. Losing nothing needs a disk sync on every write, which would slow the live price path.

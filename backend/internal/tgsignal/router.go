@@ -107,13 +107,21 @@ func (r *router) dispatch(m inMsg, now time.Time) {
 	if photo {
 		r.readImage(m, now) // a captioned image: the caption runs as text too
 	}
+	if h.alreadyHandled(m) {
+		return
+	}
 	if h.status != nil {
 		h.status.message(now)
 	}
 	entry := Entry{ChatID: m.ChatID, MsgID: m.MsgID, ReplyTo: m.ReplyTo, Edited: m.Edited, SentAt: m.Sent, Text: m.Text, ReceivedAt: now}
 	if age := now.Sub(m.Sent); age > h.maxAge {
 		entry.Reason = fmt.Sprintf("%s old", age.Round(time.Second))
-		r.tooOld(m, entry, now, true)
+		if r.lateExitSell(m, entry, now) {
+			return
+		}
+		// Posts of a downtime are for the journal, not the dashboard's
+		// latest messages; a late exit is always shown.
+		r.tooOld(m, entry, now, !m.Sent.Before(h.started))
 		return
 	}
 	if m.Edited && !m.Posted.IsZero() && now.Sub(m.Posted) > maxEditAge {

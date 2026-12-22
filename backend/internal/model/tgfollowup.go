@@ -55,7 +55,13 @@ type TGFollowUp struct {
 	PublishedAt time.Time `json:"published_at,omitzero"`
 	// RecvLagMS as TGSignal.RecvLagMS.
 	RecvLagMS int64 `json:"recv_lag_ms,omitempty"`
+	// LateUntil marks a clear exit that reached tgsignal after TG_MAX_AGE:
+	// it sells only until then, and only a trade entered before SentAt.
+	LateUntil time.Time `json:"late_until,omitzero"`
 }
+
+// Late reports an exit that arrived late (LateUntil).
+func (f TGFollowUp) Late() bool { return !f.LateUntil.IsZero() }
 
 // CallKey is the TGSignal.Key of the call replied to, "" without a reply.
 func (f TGFollowUp) CallKey() string {

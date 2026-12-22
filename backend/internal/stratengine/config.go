@@ -89,7 +89,10 @@ type Config struct {
 	RangeCostMultiple int64   // expected option gain at target ≥ this × round-trip slippage
 
 	// ── TELEGRAM_SIGNAL: option calls from a Telegram group (cmd:tgsignal) ──
-	TGEnabled   bool
+	TGEnabled bool
+	// TGEvents reads calls and follow-ups from one ordered stream
+	// (STRAT_TG_EVENTS, default on; off = the two older streams).
+	TGEvents    bool
 	TGTargetPct int64 // fixed premium target above entry, % (0 = none; the ladder manages profit)
 	// TGLadderTrailPct trails the stop this % below the best premium once
 	// past the caller's last target (T1 → cost, T[i] → T[i-1] before). 0 = off.
@@ -252,6 +255,7 @@ func LoadConfig() Config {
 		TGBreakevenByIndex:    parsePointsByIndex("STRAT_TG_BREAKEVEN_POINTS", config.GetEnv("STRAT_TG_BREAKEVEN_POINTS", defaultTGBreakevenPoints), defaultTGBreakevenPoints),
 		TGTrailLockPct:        config.GetEnvInt64("STRAT_TG_TRAIL_LOCK_PCT", 50),
 		TGArmMin:              config.GetEnvInt("STRAT_TG_ARM_MIN", 30),
+		TGEvents:              config.GetEnvBool("STRAT_TG_EVENTS", true),
 		TGTurnWatch:           config.GetEnvBool("STRAT_TG_TURN_WATCH", true),
 		TGTurnWindow:          getEnvDuration("STRAT_TG_TURN_WINDOW", 10*time.Minute),
 		TGTurnLookback:        config.GetEnvInt("STRAT_TG_TURN_LOOKBACK", 10),

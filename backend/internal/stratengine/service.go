@@ -399,8 +399,7 @@ func (svc *Service) Run(ctx context.Context) error {
 	// ── Telegram group calls (cmd:tgsignal) for TELEGRAM_SIGNAL ──
 	if len(svc.tgAll()) > 0 {
 		go svc.tgChannelsLoop(ctx)
-		go svc.tgSignalLoop(ctx)
-		go svc.tgFollowUpLoop(ctx)
+		go svc.startTGReaders(ctx)
 	}
 
 	// ── Unified exit layer: minute evaluation + config reload ──

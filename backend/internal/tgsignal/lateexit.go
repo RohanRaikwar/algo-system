@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"log"
 	"time"
+
+	"trading-systemv1/internal/model"
 )
 
 // A message older than TG_MAX_AGE (or an edit of a post older than
@@ -12,6 +14,9 @@ import (
 // buy: it is reported like an ambiguous exit (ambiguous.go), never dropped
 // silently. Verdict LATE_EXIT, a note on each of those calls and one
 // operator alert; nothing is sold.
+//
+// One late exit does sell (lateExitSell): an unmistakable one, in the held
+// call's own thread, at most TG_LATE_EXIT_MAX after it was posted.
 
 // tooOld logs a message that came too late to act on. show also puts it on
 // the dashboard. The journal and dashboard work runs off the Telegram
@@ -78,4 +83,46 @@ func (r *router) lateExit(m inMsg, ids []int, why string) {
 			m.ChatID, text, m.MsgID, why, list))
 	}
 	log.Printf("[tgsignal] ⚠️ %d:%d LATE_EXIT %q (%s), open calls %s", m.ChatID, m.MsgID, text, why, list)
+}
+
+// lateExitSell sells on a late exit nobody can mistake: the whole post is
+// an exit by the built-in rules (no LLM, no learnt phrase, no edit), it
+// replies in the thread of a call we hold, and it was posted at most
+// lateExitMax ago. stratengine knows when the trade began and refuses the
+// exit when it was posted before that (TGFollowUp.LateUntil). False: not
+// such an exit, tooOld reports it.
+func (r *router) lateExitSell(m inMsg, entry Entry, now time.Time) bool {
+	h := r.h
+	age := now.Sub(m.Sent)
+	if age > h.lateExitMax || m.Edited || m.ReplyTo == 0 || !saysExit(m.Text) {
+		return false
+	}
+	if _, learned := learnedShapeOf(m.Text); learned {
+		return false
+	}
+	tc, link := h.ctxs.link(m, now)
+	if tc == nil || link != linkReply || !h.ctxs.isHeld(tc) {
+		return false
+	}
+	if !h.firstSeen(seenKey(m), now) {
+		return true // the other source's copy
+	}
+	it := r.newItem(m, now, entry)
+	r.add(2) // the item, and the notes below
+	tc.w.box.push(func() {
+		defer r.add(-1)
+		if !h.ctxs.isHeld(tc) { // closed meanwhile
+			r.finish(it, decision{verdict: VerdictContext, reason: "late exit, call already closed", callMsgID: tc.call.MsgID}, "")
+			return
+		}
+		ago := age.Round(time.Second)
+		line := fmt.Sprintf("LATE_EXIT_SENT: msg %d %q posted %s ago, exit sent", m.MsgID, clip(m.Text, 80), ago)
+		r.localAct(tc, it, model.TGFollowUp{Action: fastExitAction(m.Text), LateUntil: m.Sent.Add(h.lateExitMax)}, fmt.Sprintf("late exit (%s old)", ago))
+		h.noteOutcome(m.ChatID, tc.call.MsgID, line)
+		if h.alert != nil {
+			h.alert(fmt.Sprintf("Telegram chat %d: exit %q for call %d came %s late; exit sent, check it closed", m.ChatID, clip(m.Text, 80), tc.call.MsgID, ago))
+		}
+		log.Printf("[tgsignal] ⏰ %d:%d %s", m.ChatID, m.MsgID, line)
+	})
+	return true
 }

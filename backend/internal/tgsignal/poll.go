@@ -36,6 +36,9 @@ type polledChannel struct {
 	// it is in flight.
 	last time.Time
 	busy bool
+	// ready is pts after the last finished request: its messages were
+	// handed on (pollPositions).
+	ready int
 }
 
 // channelPoller fetches each channel's difference and delivers messages.
@@ -43,13 +46,15 @@ type channelPoller struct {
 	api     diffAPI
 	chans   []*polledChannel
 	deliver func(m tg.MessageClass, edited bool)
-	limit   int
+	// gap reports a channel whose missed messages Telegram cannot replay.
+	gap   func(id int64)
+	limit int
 	// hot reports whether a channel has an open call (nil: every channel
 	// is hot). Hot channels are asked first, every budget.every; cold
 	// ones share what is left, at most every cold.
 	hot    func(id int64) bool
 	budget pollBudget
-	mu     sync.Mutex // guards chans' last/busy and budget
+	mu     sync.Mutex // guards chans' last/busy/ready and budget
 }
 
 // pollBudget is the account-wide request budget of the poller: rps
@@ -167,7 +172,7 @@ func (p *channelPoller) pick(now time.Time) *polledChannel {
 func (p *channelPoller) done(c *polledChannel, now time.Time, flood time.Duration) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	c.busy = false
+	c.busy, c.ready = false, c.pts
 	if flood > 0 {
 		p.budget.flood(now, flood)
 	}
@@ -248,6 +253,9 @@ func (p *channelPoller) pollChannel(ctx context.Context, c *polledChannel) (time
 			}
 			for _, m := range r.Messages {
 				p.deliver(m, false)
+			}
+			if p.gap != nil {
+				p.gap(c.id)
 			}
 		}
 		if final {
@@ -351,11 +359,15 @@ func (svc *Service) runPoller(ctx context.Context, api *tg.Client) {
 	}
 	log.Printf("[tgsignal] 🔁 channel poll on for %v: at most %.1f requests/s, channels with an open call every %s in market hours, others at least every %s; %s outside",
 		ids, svc.cfg.PollRPS, svc.cfg.PollInterval, max(svc.cfg.PollInterval, svc.cfg.PollCold), svc.cfg.idle())
-	p := &channelPoller{api: api, chans: chans, limit: 100, hot: svc.h.ctxs.hasOpen,
+	p := &channelPoller{api: api, chans: chans, limit: 100, hot: svc.h.ctxs.hasOpen, gap: svc.h.pollGap,
 		budget:  newPollBudget(svc.cfg.PollRPS, svc.cfg.pollInterval(time.Now()), svc.cfg.PollCold),
 		deliver: func(m tg.MessageClass, edited bool) { svc.onPolled(m, edited) }}
 	if svc.status != nil {
 		svc.status.poller = p
+	}
+	pos := newPollPositions(svc)
+	if svc.cfg.CatchUp {
+		pos.resume(ctx, chans, time.Now())
 	}
 	var errMu sync.Mutex
 	lastErr := time.Time{}
@@ -381,6 +393,9 @@ func (svc *Service) runPoller(ctx context.Context, api *tg.Client) {
 					log.Printf("[tgsignal] ⚠️ channel poll: channel %d: %v", c.id, err)
 				}
 			}()
+		}
+		if svc.cfg.CatchUp {
+			pos.save(ctx, p, now)
 		}
 		if !sleepCtx(ctx, tick) {
 			return

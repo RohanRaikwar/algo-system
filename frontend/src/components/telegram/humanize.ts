@@ -68,6 +68,8 @@ export const STEP: Record<string, string> = {
     ENTRY_REFUSED: 'Entry refused',
     EDIT_IGNORED: 'Edit ignored',
     FOLLOW_UP_IGNORED: 'Follow-up ignored',
+    LATE_EXIT: 'Exit came too late',
+    LATE_EXIT_SENT: 'Late exit sent',
     NOTE: 'Note',
 };
 

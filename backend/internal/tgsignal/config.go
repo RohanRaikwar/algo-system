@@ -31,6 +31,13 @@ type Config struct {
 	// MaxAge drops messages older than this, so calls recovered after a
 	// restart or reconnect are never traded late.
 	MaxAge time.Duration
+	// LateExitMax is how long after it was posted a clear exit in a held
+	// call's thread still sells (TG_LATE_EXIT_MAX, default 5m); 0 = older
+	// than MaxAge only alerts.
+	LateExitMax time.Duration
+	// CatchUp fetches what was posted while tgsignal was down
+	// (TG_CATCHUP, default on; needs the channel poll).
+	CatchUp bool
 	// JournalPath is the review log (SQLite): every message and verdict.
 	JournalPath string
 
@@ -155,6 +162,8 @@ func LoadConfig() Config {
 		SessionB64:     config.GetEnv("TG_SESSION_B64", ""),
 		ChatIDs:        ids,
 		MaxAge:         maxAge,
+		LateExitMax:    envDuration("TG_LATE_EXIT_MAX", 5*time.Minute),
+		CatchUp:        !strings.EqualFold(config.GetEnv("TG_CATCHUP", "on"), "off"),
 		JournalPath:    config.GetEnv("TG_JOURNAL_PATH", "data/tgsignal.db"),
 		MegaEmail:      config.GetEnv("MEGA_EMAIL", ""),
 		MegaPassword:   config.GetEnv("MEGA_PASSWORD", ""),

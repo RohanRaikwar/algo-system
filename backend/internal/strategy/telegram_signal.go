@@ -534,6 +534,16 @@ func (s *TelegramSignal) FollowUp(f model.TGFollowUp) (*Signal, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
+	if f.Late() {
+		// Sent before this trade began (the call was sold and bought again
+		// since), it is about the earlier one. SentAt is in whole seconds.
+		if !held {
+			return nil, "", fmt.Errorf("late exit: the call is not held")
+		}
+		if !f.SentAt.After(s.pos.EnteredTS) {
+			return nil, "", fmt.Errorf("late exit posted before this trade began")
+		}
+	}
 	reason := fmt.Sprintf("TG CALLER %s msg=%s", strings.ToUpper(string(f.Action)), f.Key())
 	if f.Action == model.TGActivate {
 		return s.activate(held, armIdx, f)

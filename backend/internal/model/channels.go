@@ -94,6 +94,15 @@ const (
 	TGFollowUpStream        = "stream:tgfollowup"
 	TGSignalStreamLastKey   = "stream:tgsignal:last"
 	TGFollowUpStreamLastKey = "stream:tgfollowup:last"
+	// TGEventStream carries calls and follow-ups together in the order they
+	// were sent, payload TGEvent, so a cancel is never read before its call.
+	// The two streams above are still written, for a switch back
+	// (STRAT_TG_EVENTS=off).
+	TGEventStream        = "stream:tgevents"
+	TGEventStreamLastKey = "stream:tgevents:last"
+	// TGPollPosKey holds how far tgsignal has read each Telegram channel
+	// (hash: chat id → position), to fetch what was posted while it was down.
+	TGPollPosKey = "tgsignal:pollpos"
 	// TGOutcomeChannel reports what stratengine did with each call
 	// (armed, entered, exited, refused) back to tgsignal's review log,
 	// payload TGOutcome.
