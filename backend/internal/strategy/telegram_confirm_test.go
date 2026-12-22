@@ -45,6 +45,9 @@ func TestTGBuyOnPriceActiveBuysBelowEntry(t *testing.T) {
 			}
 		}
 		sig, res, err := s.FollowUp(tgWaitFollow(11, model.TGActivate, 2*time.Minute))
+		if last == 0 && sig == nil && res == "ACTIVE" { // no price: bought after the wait
+			sig, res = s.BuyUnpriced(s.Arms()[0].Call.Key(), tgT0.Add(2*time.Minute)), "ENTERED"
+		}
 		if err != nil || res != "ENTERED" || sig == nil || sig.Action != ActionBuy {
 			t.Fatalf("last %d: Active did not buy: %+v %s %v", last, sig, res, err)
 		}

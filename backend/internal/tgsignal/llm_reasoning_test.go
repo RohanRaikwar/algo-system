@@ -7,7 +7,7 @@ func TestQwen3DefaultsToNoReasoning(t *testing.T) {
 	if r.reasoning != "none" {
 		t.Fatalf("reasoning = %q, want none", r.reasoning)
 	}
-	if got := r.maxTokens(false); got != llmMaxTokens {
+	if got := r.maxTokens(); got != llmMaxTokens {
 		t.Fatalf("maxTokens = %d, want %d", got, llmMaxTokens)
 	}
 	if r := NewOpenAIReader("u", "k", "qwen/qwen3.8-27b", "default"); r.reasoning != "default" {

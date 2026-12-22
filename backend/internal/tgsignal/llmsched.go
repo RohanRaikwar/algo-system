@@ -4,8 +4,13 @@ import (
 	"container/list"
 	"context"
 	"errors"
+	"fmt"
 	"hash/fnv"
 	"log"
+	"math"
+	"regexp"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -42,9 +47,37 @@ var ErrLLMStale = errors.New("LLM read not started before its deadline")
 // noiseDayPct % of its daily tokens: the rest is kept for trade reads.
 var ErrLLMDaySaved = errors.New("LLM read skipped: day budget kept for trade reads")
 
+// ErrLLMNoQuota is a read no provider can take before its deadline: every
+// one is out of its limit. It fails at once, as an outage.
+var ErrLLMNoQuota = errors.New("every LLM provider is out of quota")
+
+// noiseDayReqPct and auditDayReqPct of a provider's requests per day are
+// kept for trade reads: noise and audit reads do not start below them. A
+// free key has as few as 100 a day (one freed every 14m24s once they are
+// used), and chat alone would use them by noon.
+const (
+	noiseDayReqPct = 50
+	auditDayReqPct = 20
+)
+
+// noQuotaEvery is the shortest time between two no-quota reports.
+const noQuotaEvery = time.Hour
+
 // noiseDayPct: a noise read (dashboard only) does not use a provider that
 // has used this share of its daily token limit (TG_LLM_NOISE_DAY_PCT).
 const noiseDayPct = 80
+
+// lowReservePct of each provider's minute budget is left for trade reads:
+// low reads (audits, noise) do not start below it.
+const lowReservePct = 30
+
+// lowPrio reports a read nothing trades on: it uses at most lowWorkers
+// workers and leaves lowReservePct of the minute budget.
+func lowPrio(p llmPrio) bool { return p >= prioAudit }
+
+// lowWorkers is how many workers low reads may use at once: two always
+// stay free for trade reads.
+func (s *llmScheduler) lowWorkers() int { return max(1, s.workers-2) }
 
 // llmJob is one read. done is called once, from a scheduler goroutine; it
 // must not block.
@@ -59,9 +92,10 @@ type llmJob struct {
 	key      uint64
 	cost     int
 	tries    int
-	tried    uint64                   // providers that read it, by index bit
+	tried    map[*llmProvider]bool    // providers that read it
 	badModel map[string]bool          // models that gave a bad reply to it
 	waiters  []func(LLMResult, error) // identical prompts read once
+	dropErr  error                    // why next gave it up
 }
 
 // Attempts per job across providers, and the reading cache size.
@@ -70,10 +104,18 @@ const (
 	llmCacheSize = 512
 )
 
+// triedBy notes that p reads j. The caller holds the scheduler's mu.
+func (j *llmJob) triedBy(p *llmProvider) {
+	if j.tried == nil {
+		j.tried = make(map[*llmProvider]bool)
+	}
+	j.tried[p] = true
+}
+
 // prioTimeout is one attempt's timeout by priority: an urgent read that
 // hangs moves to the next provider long before the call goes stale.
 var prioTimeout = [numPrios]time.Duration{
-	prioExit: 4 * time.Second, prioConfirm: 4 * time.Second, prioVerify: 6 * time.Second,
+	prioExit: 4 * time.Second, prioConfirm: 4 * time.Second, prioVerify: 2500 * time.Millisecond,
 	prioNew: 8 * time.Second, prioAudit: 20 * time.Second, prioNoise: 20 * time.Second,
 }
 
@@ -120,6 +162,16 @@ func (b *tokenBucket) wait(n float64) time.Duration {
 	return time.Duration((n - b.level) / b.perSec * float64(time.Second))
 }
 
+// resize changes the limit to perMinute and keeps what is used.
+func (b *tokenBucket) resize(perMinute int) {
+	if b.cap == 0 || perMinute == 0 {
+		*b = newBucket(perMinute)
+		return
+	}
+	b.level = min(b.level+float64(perMinute)-b.cap, float64(perMinute))
+	b.cap, b.perSec = float64(perMinute), float64(perMinute)/60
+}
+
 func (b *tokenBucket) take(n float64) {
 	if b.cap > 0 {
 		b.level -= min(n, b.cap)
@@ -153,6 +205,25 @@ func (d *dayUse) total(now time.Time) int {
 	return n
 }
 
+// wait is how long until n more fit in limit, 0 if they fit now.
+func (d *dayUse) wait(n, limit int, now time.Time) time.Duration {
+	over := d.total(now) + min(n, limit) - limit
+	if over <= 0 {
+		return 0
+	}
+	h := now.Unix() / 3600
+	for age := int64(23); age >= 0; age-- { // the oldest hour frees first
+		i := (h - age) % 24
+		if d.hours[i] != h-age {
+			continue
+		}
+		if over -= d.slots[i]; over <= 0 {
+			return time.Unix((h-age+24)*3600, 0).Sub(now)
+		}
+	}
+	return time.Hour
+}
+
 // raiseTo lifts the 24-hour total to at least n (the provider's own count,
 // from a tokens-per-day 429); the difference goes to the current hour.
 func (d *dayUse) raiseTo(n int, now time.Time) {
@@ -163,7 +234,8 @@ func (d *dayUse) raiseTo(n int, now time.Time) {
 
 // llmProvider is one API (primary or fallback) with its own budget.
 type llmProvider struct {
-	idx     int
+	ident   string // what its limits count for; "" = never kept over a change
+	lim     llmLimits
 	name    string
 	model   string // "" if the reader does not say
 	reader  CallReader
@@ -172,9 +244,20 @@ type llmProvider struct {
 	reqs    tokenBucket
 	blocked time.Time // after a 429: not before this
 	// Daily tokens: used in the last 24 h, and the limit (0 = unknown;
-	// TG_LLM_TPD, else learnt from a tokens-per-day 429).
+	// set on the dashboard, else learnt from a tokens-per-day 429).
 	day      dayUse
 	dayLimit int
+	// dayReqs are the requests per day, once the provider stated its limit
+	// (cap 0 = unknown). Groq frees them one by one over the day.
+	dayReqs tokenBucket
+	lastErr string // kind of the last failure
+
+	// company: its keys rest together after a 429 (limited). okMS is this
+	// one's recent time to answer (0 = unknown); limits how many 429s in a
+	// row it gave.
+	company string
+	okMS    int64
+	limits  int
 
 	// health: the last healthWindow reads, true = bad reply.
 	window    [healthWindow]bool
@@ -207,7 +290,44 @@ func (p *llmProvider) record(bad bool, now time.Time) bool {
 	return true
 }
 
+// setDayReqs takes the provider's own count of its requests per day.
+func (p *llmProvider) setDayReqs(limit, left int, now time.Time) {
+	p.dayReqs = tokenBucket{cap: float64(limit), level: float64(left), perSec: float64(limit) / (24 * 60 * 60), last: now}
+}
+
+// slowMS: a company that needs longer than this on average takes a trade
+// read only when no faster one has room.
+const slowMS = 1500
+
+// noteMS takes ms into p's recent time to answer.
+func (p *llmProvider) noteMS(ms int64) {
+	if p.okMS == 0 {
+		p.okMS = ms
+		return
+	}
+	p.okMS = (3*p.okMS + ms) / 4
+}
+
+// limitBackoff is how long a provider that gave n 429s in a row is left
+// alone when it does not say itself: 1 min from the third, doubling to 15.
+func limitBackoff(n int) time.Duration {
+	if n < 3 {
+		return 0
+	}
+	return min(time.Minute<<min(n-3, 4), 15*time.Minute)
+}
+
 func (p *llmProvider) sick(now time.Time) bool { return now.Before(p.sickUntil) }
+
+// dayTokensWait is how long until the tokens per day set on the dashboard
+// are no longer used up. A limit only learnt from a 429 gates chat alone (dayFull): the
+// company itself says when it is over.
+func (p *llmProvider) dayTokensWait(now time.Time) time.Duration {
+	if p.lim.TPD <= 0 {
+		return 0
+	}
+	return p.day.wait(1, p.lim.TPD, now)
+}
 
 // dayFull reports a provider that has used pct % of its known daily limit.
 func (p *llmProvider) dayFull(pct int, now time.Time) bool {
@@ -224,12 +344,19 @@ type llmScheduler struct {
 	providers []*llmProvider
 	workers   int
 	running   int
-	wake      chan struct{}
-	lastUsed  string
-	cacheTTL  time.Duration // 0 = no cache
-	now       func() time.Time
+	// lowRunning is how many workers run a low read (lowPrio) now.
+	lowRunning int
+	wake       chan struct{}
+	lastUsed   string
+	cacheTTL   time.Duration // 0 = no cache
+	now        func() time.Time
 	// cost estimates a request before it is sent (estimate by default).
 	cost func(text, ctxText string) int
+	// on: the LLM is switched on with a company set up (it may still be
+	// unreachable). known: the settings were read. down are the companies
+	// that could not be reached. All three from setProviders.
+	on, known bool
+	down      []model.TGLLMProviderStatus
 	// hedgeAfter: an exit, confirm or verify read still unanswered after
 	// this is also sent to a second provider; the first valid reply wins.
 	// 0 = off.
@@ -237,6 +364,13 @@ type llmScheduler struct {
 	// noisePct: noise reads skip a provider past this share of its daily
 	// tokens (noiseDayPct; 0 = no gate).
 	noisePct int
+	// onNoQuota (optional) is told, at most every noQuotaEvery, that no
+	// provider can take a trade read for wait.
+	onNoQuota func(wait time.Duration)
+	noQuotaAt time.Time
+	// rest is how long a company is left alone after a 429 that does not
+	// say how long to wait (limited).
+	rest time.Duration
 }
 
 type cacheEntry struct {
@@ -256,6 +390,15 @@ type llmLimits struct {
 	// TPD is the provider's tokens-per-day limit, 0 = unknown (learnt
 	// from its first tokens-per-day 429).
 	TPD int
+	// RPD is its requests-per-day limit, 0 = unknown (learnt from Groq's
+	// headers or a requests-per-day 429).
+	RPD int
+	// Company groups the keys of one company: a 429 on one rests them all.
+	// "" = the provider's name.
+	Company string
+	// Account tells the keys of one company apart (a hash, never the key).
+	// Models of one account have their own limits and rest one by one.
+	Account string
 }
 
 func newLLMScheduler(lim llmLimits) *llmScheduler {
@@ -277,10 +420,100 @@ func (s *llmScheduler) addProvider(name string, r CallReader, lim llmLimits) {
 	if m, ok := r.(interface{ ModelName() string }); ok {
 		model = m.ModelName()
 	}
-	s.providers = append(s.providers, &llmProvider{
-		idx: len(s.providers), name: name, model: model, reader: r, cb: circuitbreaker.NewCircuitBreaker(3, 30*time.Second),
+	if lim.Company == "" {
+		lim.Company = name
+	}
+	s.on, s.known = true, true
+	s.providers = append(s.providers, s.newProvider(name, model, r, lim))
+}
+
+func (s *llmScheduler) newProvider(name, model string, r CallReader, lim llmLimits) *llmProvider {
+	p := &llmProvider{
+		lim: lim, name: name, company: lim.Company, model: model, reader: r, cb: circuitbreaker.NewCircuitBreaker(3, 30*time.Second),
 		tokens: newBucket(lim.TPM), reqs: newBucket(lim.RPM), dayLimit: lim.TPD,
-	})
+	}
+	if lim.RPD > 0 {
+		p.setDayReqs(lim.RPD, lim.RPD, s.now())
+	}
+	return p
+}
+
+// llmCompany is one provider the settings ask for.
+type llmCompany struct {
+	ident  string // same ident = same account and model: its counts stay
+	name   string
+	reader CallReader
+	model  string
+	lim    llmLimits
+}
+
+// setProviders replaces the providers while reads run. A provider that
+// stays keeps its used-up counts, blocks and health; a removed one ends the
+// read it has and gets no more.
+func (s *llmScheduler) setProviders(list []llmCompany, down []model.TGLLMProviderStatus, rest time.Duration, on bool) {
+	s.mu.Lock()
+	now := s.now()
+	old := make(map[string]*llmProvider, len(s.providers))
+	for _, p := range s.providers {
+		if p.ident != "" {
+			old[p.ident] = p
+		}
+	}
+	next := make([]*llmProvider, 0, len(list))
+	for _, c := range list {
+		p := old[c.ident]
+		switch {
+		case p == nil:
+			p = s.newProvider(c.name, c.model, c.reader, c.lim)
+			p.ident = c.ident
+		default:
+			if p.name != c.name { // a running read still logs the old name
+				q := *p
+				q.name, p = c.name, &q
+			}
+			p.relimit(c.lim, now)
+		}
+		next = append(next, p)
+	}
+	s.providers, s.down, s.rest, s.on, s.known, s.noQuotaAt = next, down, rest, on, true, time.Time{}
+	s.mu.Unlock()
+	s.poke()
+}
+
+// relimit takes limits changed on the dashboard and keeps what is used. A
+// 429's block ends: the next read shows whether it still holds.
+func (p *llmProvider) relimit(lim llmLimits, now time.Time) {
+	old := p.lim
+	if lim == old {
+		return
+	}
+	p.lim = lim
+	if lim.TPM != old.TPM {
+		p.tokens.resize(lim.TPM)
+	}
+	if lim.RPM != old.RPM {
+		p.reqs.resize(lim.RPM)
+	}
+	if lim.TPD != old.TPD {
+		p.dayLimit = lim.TPD
+	}
+	if lim.RPD != old.RPD {
+		p.dayReqs.refill(now)
+		usedReqs := int(math.Round(p.dayReqs.cap - p.dayReqs.level))
+		p.dayReqs = tokenBucket{} // unknown again
+		if lim.RPD > 0 {
+			p.setDayReqs(lim.RPD, max(lim.RPD-usedReqs, 0), now)
+		}
+	}
+	p.blocked, p.limits = time.Time{}, 0
+}
+
+// state says whether the settings were read, whether the LLM is on, and how
+// many companies can read.
+func (s *llmScheduler) state() (known, on bool, n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.known, s.on, len(s.providers)
 }
 
 // estimate is a request's token cost before it is sent: about 4 bytes a
@@ -363,17 +596,15 @@ func (s *llmScheduler) poke() {
 func (s *llmScheduler) work() {
 	for {
 		s.mu.Lock()
-		j, p, wait, stale, saved := s.next(s.now())
+		j, p, wait, dropped := s.next(s.now())
 		if j == nil && wait == 0 {
 			s.running--
 			s.mu.Unlock()
-			finishAll(stale, LLMResult{}, ErrLLMStale)
-			finishAll(saved, LLMResult{}, ErrLLMDaySaved)
+			finishDropped(dropped)
 			return
 		}
 		s.mu.Unlock()
-		finishAll(stale, LLMResult{}, ErrLLMStale)
-		finishAll(saved, LLMResult{}, ErrLLMDaySaved)
+		finishDropped(dropped)
 		if j == nil {
 			t := time.NewTimer(wait)
 			select {
@@ -383,40 +614,63 @@ func (s *llmScheduler) work() {
 			t.Stop()
 			continue
 		}
+		low := lowPrio(j.prio) // counted by next
 		s.run(j, p)
+		if low {
+			s.mu.Lock()
+			s.lowRunning--
+			s.mu.Unlock()
+		}
 	}
 }
 
 // next takes the most urgent job a provider can run now. Priority is
 // strict: while the head job waits for budget, nothing below it runs.
 // It returns the wait when a job is queued but cannot run yet, and the
-// jobs past their deadline (removed), and the noise jobs no provider may
-// take because every one is past its daily share (removed, saved). The
-// caller holds s.mu.
-func (s *llmScheduler) next(now time.Time) (*llmJob, *llmProvider, time.Duration, []*llmJob, []*llmJob) {
-	var stale, saved []*llmJob
+// jobs it gave up (removed, dropErr set): past their deadline, noise no
+// provider may take because every one is past its daily share, and reads no
+// provider has quota for before their deadline. The caller holds s.mu.
+func (s *llmScheduler) next(now time.Time) (*llmJob, *llmProvider, time.Duration, []*llmJob) {
+	var dropped []*llmJob
+	drop := func(j *llmJob, err error) {
+		delete(s.queued, j.key)
+		j.dropErr = err
+		dropped = append(dropped, j)
+	}
+	if len(s.providers) == 0 { // switched off, or none reachable: nothing to wait for
+		for p, q := range s.queues {
+			for _, j := range q {
+				drop(j, ErrLLMNoQuota)
+			}
+			s.queues[p] = nil
+		}
+		return nil, nil, 0, dropped
+	}
 	if q := s.queues[prioNoise]; len(q) > 0 && s.noiseBlocked(now) {
 		for _, j := range q {
-			delete(s.queued, j.key)
+			drop(j, ErrLLMDaySaved)
 		}
-		saved = q
 		s.queues[prioNoise] = nil
 	}
 	for p := range s.queues {
 		kept := s.queues[p][:0]
 		for _, j := range s.queues[p] {
 			if now.After(j.deadline) {
-				delete(s.queued, j.key)
-				stale = append(stale, j)
+				drop(j, ErrLLMStale)
 				continue
 			}
 			kept = append(kept, j)
 		}
 		s.queues[p] = kept
 	}
-	for p := range s.queues {
+	for p := 0; p < len(s.queues); {
 		if len(s.queues[p]) == 0 {
+			p++
 			continue
+		}
+		low := lowPrio(llmPrio(p))
+		if low && s.lowRunning >= s.lowWorkers() {
+			break // a worker that ends a low read takes the next one
 		}
 		j := s.queues[p][0]
 		wait := time.Duration(-1)
@@ -429,13 +683,29 @@ func (s *llmScheduler) next(now time.Time) (*llmJob, *llmProvider, time.Duration
 			}
 			pr.tokens.refill(now)
 			pr.reqs.refill(now)
-			w := max(pr.blocked.Sub(now), pr.tokens.wait(float64(j.cost)), pr.reqs.wait(1), 0)
+			keepTokens, keepReqs := 0.0, 0.0
+			if low {
+				keepTokens, keepReqs = pr.tokens.cap*lowReservePct/100, pr.reqs.cap*lowReservePct/100
+			}
+			keepDay := 0.0
+			switch {
+			case llmPrio(p) == prioNoise && s.noisePct > 0:
+				keepDay = pr.dayReqs.cap * noiseDayReqPct / 100
+			case llmPrio(p) == prioAudit:
+				keepDay = pr.dayReqs.cap * auditDayReqPct / 100
+			}
+			pr.dayReqs.refill(now)
+			w := max(pr.blocked.Sub(now), pr.tokens.wait(float64(j.cost)+keepTokens), pr.reqs.wait(1+keepReqs), pr.dayReqs.wait(1+keepDay), pr.dayTokensWait(now), 0)
 			if w == 0 {
+				if low {
+					s.lowRunning++
+				}
 				pr.tokens.take(float64(j.cost))
 				pr.reqs.take(1)
-				j.tried |= 1 << pr.idx
+				pr.dayReqs.take(1)
+				j.triedBy(pr)
 				s.queues[p] = s.queues[p][1:]
-				return j, pr, 0, stale, saved
+				return j, pr, 0, dropped
 			}
 			if wait < 0 || w < wait {
 				wait = w
@@ -444,9 +714,24 @@ func (s *llmScheduler) next(now time.Time) (*llmJob, *llmProvider, time.Duration
 		if wait <= 0 {
 			wait = time.Second // no provider
 		}
-		return nil, nil, max(wait, 5*time.Millisecond), stale, saved
+		if now.Add(wait).After(j.deadline) {
+			// Out of quota for longer than the read is worth: fail now, so
+			// the regex read goes out at once and the queue moves on.
+			s.queues[p] = s.queues[p][1:]
+			if llmPrio(p) == prioNoise {
+				drop(j, ErrLLMDaySaved)
+				continue
+			}
+			drop(j, ErrLLMNoQuota)
+			if !low && s.onNoQuota != nil && (s.noQuotaAt.IsZero() || now.Sub(s.noQuotaAt) >= noQuotaEvery) {
+				s.noQuotaAt = now
+				go s.onNoQuota(wait)
+			}
+			continue
+		}
+		return nil, nil, max(wait, 5*time.Millisecond), dropped
 	}
-	return nil, nil, 0, stale, saved
+	return nil, nil, 0, dropped
 }
 
 // noiseBlocked reports that every provider is past its daily share for
@@ -467,7 +752,8 @@ func (s *llmScheduler) noiseBlocked(now time.Time) bool {
 // it before ones that have, and among those not tried, another model
 // before one whose model already gave j a bad reply (three keys of one
 // model tend to make the same mistake); healthy before sick. A sick
-// provider is left out while a healthy one exists. The caller holds s.mu.
+// provider is left out while a healthy one exists. Within each group the
+// order is the dashboard's (inOrder). The caller holds s.mu.
 func (s *llmScheduler) order(j *llmJob, now time.Time) []*llmProvider {
 	healthy := false
 	for _, p := range s.providers {
@@ -476,9 +762,10 @@ func (s *llmScheduler) order(j *llmJob, now time.Time) []*llmProvider {
 			break
 		}
 	}
-	out := make([]*llmProvider, 0, len(s.providers))
+	providers := s.inOrder(j)
+	out := make([]*llmProvider, 0, len(providers))
 	for _, rank := range []int{0, 1, 2} {
-		for _, p := range s.providers {
+		for _, p := range providers {
 			if s.rank(j, p) != rank || (healthy && p.sick(now)) {
 				continue
 			}
@@ -491,11 +778,29 @@ func (s *llmScheduler) order(j *llmJob, now time.Time) []*llmProvider {
 	return out
 }
 
+// inOrder is the providers as listed on the dashboard, so the first free one
+// reads; for a trade read the slow ones after all others. The caller holds
+// s.mu.
+func (s *llmScheduler) inOrder(j *llmJob) []*llmProvider {
+	if lowPrio(j.prio) {
+		return s.providers
+	}
+	out := make([]*llmProvider, 0, len(s.providers))
+	for _, slow := range []bool{false, true} {
+		for _, p := range s.providers {
+			if (p.okMS > slowMS) == slow {
+				out = append(out, p)
+			}
+		}
+	}
+	return out
+}
+
 // rank orders providers for j: 0 untried with a fresh model, 1 untried
 // with a model that already failed j, 2 tried.
 func (s *llmScheduler) rank(j *llmJob, p *llmProvider) int {
 	switch {
-	case j.tried&(1<<p.idx) != 0:
+	case j.tried[p]:
 		return 2
 	case p.model != "" && j.badModel[p.model]:
 		return 1
@@ -556,12 +861,14 @@ func (s *llmScheduler) hedgeProvider(j *llmJob, first *llmProvider) *llmProvider
 			}
 			p.tokens.refill(now)
 			p.reqs.refill(now)
-			if p.tokens.wait(float64(j.cost)) > 0 || p.reqs.wait(1) > 0 {
+			p.dayReqs.refill(now)
+			if p.tokens.wait(float64(j.cost)) > 0 || p.reqs.wait(1) > 0 || p.dayReqs.wait(1) > 0 || p.dayTokensWait(now) > 0 {
 				continue
 			}
 			p.tokens.take(float64(j.cost))
 			p.reqs.take(1)
-			j.tried |= 1 << p.idx
+			p.dayReqs.take(1)
+			j.triedBy(p)
 			return p
 		}
 	}
@@ -570,6 +877,8 @@ func (s *llmScheduler) hedgeProvider(j *llmJob, first *llmProvider) *llmProvider
 
 // hedges reports whether j may be sent to a second provider.
 func (s *llmScheduler) hedges(j *llmJob) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	return s.hedgeAfter > 0 && j.prio <= prioVerify && len(s.providers) > 1
 }
 
@@ -586,6 +895,7 @@ func (s *llmScheduler) run(j *llmJob, p *llmProvider) {
 		cancels = append(cancels, cancel)
 		go func() { results <- s.try(ctx, j, pr) }()
 	}
+	first := s.now()
 	launch(p)
 	pending := 1
 	var hedgeC <-chan time.Time
@@ -635,6 +945,7 @@ func (s *llmScheduler) run(j *llmJob, p *llmProvider) {
 		if hedged {
 			a.p.hedgeWins++
 			if a.p != p {
+				p.noteMS(max(p.okMS, now.Sub(first).Milliseconds())) // it had not answered yet
 				log.Printf("[tgsignal] ⚡ hedge won by %s (%dms)", a.p.name, res.APIMS)
 			}
 		}
@@ -673,7 +984,7 @@ func (s *llmScheduler) run(j *llmJob, p *llmProvider) {
 // holds s.mu.
 func (s *llmScheduler) untried(j *llmJob) bool {
 	for _, p := range s.providers {
-		if j.tried&(1<<p.idx) == 0 {
+		if !j.tried[p] {
 			return true
 		}
 	}
@@ -694,16 +1005,20 @@ func (s *llmScheduler) noteAttempt(a attempt) {
 	p.msTotal += a.end.Sub(a.start).Milliseconds()
 	if a.err != nil {
 		p.fails++
+		p.lastErr = failKind(a.err)
+	}
+	if a.err == nil || errors.Is(a.err, context.DeadlineExceeded) {
+		p.noteMS(a.end.Sub(a.start).Milliseconds())
 	}
 	if a.err == nil {
+		p.limits = 0
 		p.day.add(a.res.Usage.Total, now)
+	}
+	if r := a.res.rate; r.dayReqLimit > 0 {
+		p.setDayReqs(r.dayReqLimit, r.dayReqLeft, now)
 	}
 	var re *rateError
 	if errors.As(a.err, &re) {
-		p.blocked = now.Add(re.wait)
-		if re.rate.ok && re.rate.reset > re.wait {
-			p.blocked = now.Add(re.rate.reset)
-		}
 		if re.dayLimit > 0 {
 			// A tokens-per-day 429: Groq's own count and wait. The key is
 			// not tried again before it said, so the others take the reads.
@@ -711,9 +1026,14 @@ func (s *llmScheduler) noteAttempt(a attempt) {
 				p.dayLimit = re.dayLimit
 			}
 			p.day.raiseTo(re.dayUsed, now)
-			if t := now.Add(re.dayWait); t.After(p.blocked) {
-				p.blocked = t
-			}
+		}
+		if re.rate.dayReqLimit > 0 {
+			p.setDayReqs(re.rate.dayReqLimit, re.rate.dayReqLeft, now)
+		}
+		if re.limited {
+			s.limited(p, re, now)
+		} else {
+			p.block(now.Add(max(re.wait, re.dayWait)))
 		}
 	}
 	bad := isBadReply(a.err)
@@ -723,6 +1043,46 @@ func (s *llmScheduler) noteAttempt(a attempt) {
 	if p.record(bad, now) {
 		log.Printf("[tgsignal] 🚑 LLM %s: over %d%% bad replies, skipped for %s while another provider is up", p.name, healthBadPct, healthSickFor)
 	}
+}
+
+// otherModelOf reports p and q as two models of one account.
+func (p *llmProvider) otherModelOf(q *llmProvider) bool {
+	return p.lim.Account != "" && p.lim.Account == q.lim.Account && p.model != q.model
+}
+
+// block leaves p alone until t. It never shortens a longer block.
+func (p *llmProvider) block(t time.Time) {
+	if t.After(p.blocked) {
+		p.blocked = t
+	}
+}
+
+// limited rests p after a 429, with the other keys of its company (a second
+// account is no way around a company's limit), but not with other models of
+// the same key, which have limits of their own: for as long as the company
+// said, else until its token budget is full again, else for the rest time of
+// the dashboard. Several 429s in a row rest it longer (limitBackoff): its
+// stated wait was not enough. The caller holds s.mu.
+func (s *llmScheduler) limited(p *llmProvider, re *rateError, now time.Time) {
+	p.limits++
+	wait, why := max(re.stated, re.dayWait), "its own wait"
+	if wait == 0 && re.rate.ok {
+		wait, why = re.rate.reset, "until its tokens are back"
+	}
+	if wait == 0 {
+		wait, why = max(re.wait, s.rest), "no wait stated"
+	}
+	if b := limitBackoff(p.limits); b > wait {
+		wait, why = b, fmt.Sprintf("%d limit errors in a row", p.limits)
+	}
+	until := now.Add(wait)
+	p.block(until)
+	for _, q := range s.providers {
+		if q.company == p.company && !p.otherModelOf(q) {
+			q.block(until)
+		}
+	}
+	log.Printf("[tgsignal] 😴 LLM %s: rate limit, rests %s (%s), the next free company reads", p.name, wait.Round(time.Second), why)
 }
 
 // store caches a reading. The caller holds s.mu.
@@ -738,6 +1098,37 @@ func (s *llmScheduler) store(key uint64, res LLMResult, now time.Time) {
 		e := s.lru.Back()
 		s.lru.Remove(e)
 		delete(s.cache, e.Value.(*cacheEntry).key)
+	}
+}
+
+// failKind names a failed attempt for the dashboard: never the reply's text,
+// which holds the account's id.
+func failKind(err error) string {
+	var re *rateError
+	switch {
+	case errors.As(err, &re) && re.rate.dayReqLimit > 0 && re.dayWait > 0:
+		return "requests per day used up"
+	case errors.As(err, &re) && re.dayLimit > 0:
+		return "tokens per day used up"
+	case errors.As(err, &re) && re.refused != "":
+		return re.refused
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case isBadReply(err):
+		return "bad reply"
+	}
+	if m := reHTTPStatus.FindString(err.Error()); m != "" {
+		return m
+	}
+	return "network"
+}
+
+var reHTTPStatus = regexp.MustCompile(`HTTP \d{3}`)
+
+// finishDropped answers the jobs next gave up.
+func finishDropped(jobs []*llmJob) {
+	for _, j := range jobs {
+		finishAll([]*llmJob{j}, LLMResult{}, j.dropErr)
 	}
 }
 
@@ -759,6 +1150,8 @@ type llmQueueStats struct {
 	Budget    int // tokens all providers have now, -1 = no budget
 	Provider  string
 	Providers int
+	First     string // the first provider's name
+	Models    string // the models in use, without repeats
 	Health    []model.TGLLMProviderStatus
 }
 
@@ -768,12 +1161,31 @@ func (s *llmScheduler) stats() llmQueueStats {
 	st := llmQueueStats{Queue: map[string]int{}, Running: s.running, Budget: -1, Provider: s.lastUsed, Providers: len(s.providers)}
 	for _, p := range s.providers {
 		h := model.TGLLMProviderStatus{Name: p.name, Reads: p.reads, Fails: p.fails, Bad: p.bad, HedgeWins: p.hedgeWins, Sick: p.sick(s.now()),
-			DayTokens: p.day.total(s.now()), DayLimit: p.dayLimit}
+			DayTokens: p.day.total(s.now()), DayLimit: p.dayLimit, LastError: p.lastErr}
+		if p.dayReqs.cap > 0 {
+			p.dayReqs.refill(s.now())
+			h.DayReqLimit, h.DayReqsLeft = int(p.dayReqs.cap), int(max(p.dayReqs.level, 0))
+		}
+		now := s.now()
+		if t := now.Add(max(p.blocked.Sub(now), p.dayReqs.wait(1), p.dayTokensWait(now))); t.After(now) {
+			h.LimitedUntil = t
+		}
 		if p.reads > 0 {
 			h.AvgMS = p.msTotal / int64(p.reads)
 		}
 		st.Health = append(st.Health, h)
 	}
+	st.Health = append(st.Health, s.down...)
+	var models []string
+	for i, p := range s.providers {
+		if i == 0 {
+			st.First = p.name
+		}
+		if p.model != "" && !slices.Contains(models, p.model) {
+			models = append(models, p.model)
+		}
+	}
+	st.Models = strings.Join(models, ", ")
 	for p, q := range s.queues {
 		if len(q) > 0 {
 			st.Queue[prioNames[p]] = len(q)

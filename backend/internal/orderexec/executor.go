@@ -60,6 +60,12 @@ type Config struct {
 	// below -MaxDayLossTotalPaise. 0 = off.
 	MaxDayLossTotalPaise int64
 
+	// MaxOpenTrades refuses a BUY while this many trades are open over all
+	// strategies; MaxSameContract while this many hold the same contract.
+	// Paper and real count apart. Exits are never blocked. 0 = off.
+	MaxOpenTrades   int64
+	MaxSameContract int64
+
 	// RequireJournal refuses real entries while no order ledger is set
 	// (SetOrderLedger), so no real order is sent without a durable record.
 	RequireJournal bool
@@ -887,7 +893,13 @@ func (oe *OrderExecutor) ExecuteSignal(sig model.Signal) {
 			oe.refuseEntry(sig, "opposite-side position open")
 			return
 		}
-		oe.inflight[posKey] = inflightBuy{strategy: sig.StrategyName, side: sig.Side, real: sendReal}
+		if why := oe.accountLimit(fnoToken, fnoSymbol, sendReal); why != "" {
+			oe.mu.Unlock()
+			log.Printf("%s 🚫 BLOCKED: %s BUY %s for %s: %s", prefix, sig.Side, fnoSymbol, sig.StrategyName, why)
+			oe.refuseEntry(sig, why)
+			return
+		}
+		oe.inflight[posKey] = inflightBuy{strategy: sig.StrategyName, side: sig.Side, real: sendReal, token: fnoToken, symbol: fnoSymbol}
 		oe.mu.Unlock()
 		defer func() {
 			oe.mu.Lock()

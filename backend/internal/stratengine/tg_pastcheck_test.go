@@ -189,6 +189,7 @@ func TestBuyDoesNotWaitForCandles(t *testing.T) {
 			t.Fatal(err)
 		}
 		if waitActive {
+			tg.OnTick(pastTick(12000, now))
 			svc.applyTGFollowUp(context.Background(), activeMsg(now, 3), now)
 		} else {
 			tg.OnTick(pastTick(12100, now))
@@ -317,4 +318,26 @@ func TestReadTrendCandleByCandle(t *testing.T) {
 	if got != want {
 		t.Fatalf("got  %s\nwant %s", got, want)
 	}
+}
+
+// Active with a silent feed: bought after TGPriceWait, reported unchecked.
+func TestActiveWithoutPriceStillBuys(t *testing.T) {
+	svc, tg, log, now := pastService(t, true, func() ([]int64, error) { return nil, nil })
+	tg.SetOnEvent(func(_, event, detail string) { log.add("", event, detail) })
+	if _, err := svc.armTGSignal(context.Background(), tgCall(now), now); err != nil {
+		t.Fatal(err)
+	}
+	svc.applyTGFollowUp(context.Background(), activeMsg(now, 3), now)
+	if tg.Position() != nil {
+		t.Fatal("bought at once without a price")
+	}
+	select {
+	case sig := <-svc.tfEngine.Signals():
+		if sig.Action != strategy.ActionBuy || tg.Position() == nil {
+			t.Fatalf("signal %+v", sig)
+		}
+	case <-time.After(strategy.TGPriceWait + 2*time.Second):
+		t.Fatal("a silent feed blocked the caller's Active")
+	}
+	log.wait(t, strategy.TGNoPriceCheck, 1)
 }

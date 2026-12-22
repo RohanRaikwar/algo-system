@@ -22,8 +22,11 @@ type inMsg struct {
 	Sent    time.Time // send time, or edit time for an edit
 	Posted  time.Time // original send time (edits only)
 	Edited  bool
+	// Version is when this text was written: the edit time when the
+	// message has one, also on a copy not delivered as an edit. Zero = Sent.
+	Version time.Time
 	// Photo is the message's photo, nil if none (read for the fragment
-	// join when TG_VISION_MODEL is set).
+	// join with a call text).
 	Photo *photoRef
 	// Received is when tgsignal got the message; set on a confirmation
 	// held for the LLM check, so its follow-up keeps the arrival time.
@@ -44,6 +47,9 @@ type handler struct {
 	// lateExitMax is how long after it was posted a clear exit in a held
 	// call's thread still sells (TG_LATE_EXIT_MAX); 0 = never, alert only.
 	lateExitMax time.Duration
+	// verifyMax is how long a call or its confirmation waits for the LLM's
+	// check (TG_LLM_VERIFY_MAX); 0 = until the LLM answers or gives up.
+	verifyMax time.Duration
 	// started is when this process started: a message sent before it may
 	// have been handled by the one before (alreadyHandled).
 	started time.Time
@@ -64,13 +70,13 @@ type handler struct {
 
 	ctxs  *contexts     // each published call's trade context
 	sched *llmScheduler // nil = no LLM (regex only)
-	// ctxSched reads trade-context messages with the fast model; nil =
-	// sched reads them.
-	ctxSched *llmScheduler
-	r        *router
+	// remote sends reads to the llmreader service, and to the two queues
+	// above while it is down; nil = always those queues.
+	remote *llmRemote
+	r      *router
 	// frags joins calls split over several posts; nil = off.
 	frags *fragments
-	// img reads call screenshots in vision chats; nil = images not read.
+	// img reads call screenshots; nil = images not read.
 	img *imageTools
 	// note adds an outcome line to a message on the dashboard; nil = none.
 	note func(msgKey, line string)
@@ -82,8 +88,9 @@ type handler struct {
 	stage func(msgKey string, st model.TGStage)
 
 	mu         sync.Mutex
-	seen       map[string]time.Time
-	seenPruned time.Time // last prune of seen
+	seen       map[string]time.Time // reports made once (firstSeen)
+	texts      map[string]*msgTexts // each message's latest text (newText)
+	seenPruned time.Time            // last prune of seen
 }
 
 func newHandler(cfg Config, reader CallReader, journal *Journal, publishCall func(model.TGSignal) error, publishFollowUp func(model.TGFollowUp) error) *handler {
@@ -91,32 +98,55 @@ func newHandler(cfg Config, reader CallReader, journal *Journal, publishCall fun
 		// Followed chats come only from the dashboard list (loadChannels →
 		// applyChannels), never the env: start empty so a stale TG_CHAT_IDS
 		// never makes the service follow a channel on its own.
-		chats: newChatSet(nil), maxAge: cfg.MaxAge, defs: cfg.Defaults(), targetMaxR: cfg.LLMTargetMaxR, reader: reader, journal: journal,
-		publishCall: publishCall, publishFollowUp: publishFollowUp, seen: make(map[string]time.Time), ctxs: newContexts(),
+		chats: newChatSet(nil), maxAge: cfg.MaxAge, verifyMax: cfg.LLMVerifyMax, defs: cfg.Defaults(), targetMaxR: cfg.LLMTargetMaxR, reader: reader, journal: journal,
+		publishCall: publishCall, publishFollowUp: publishFollowUp, seen: make(map[string]time.Time), texts: make(map[string]*msgTexts), ctxs: newContexts(),
 	}
 	if cfg.FragmentWindow > 0 {
 		h.frags = newFragments(cfg.FragmentWindow)
 	}
-	if reader != nil {
-		lim := llmLimits{TPM: cfg.LLMTPM, RPM: cfg.LLMRPM, TPD: cfg.LLMTPD, Workers: cfg.LLMWorkers, CacheTTL: cfg.LLMCacheTTL, HedgeAfter: cfg.LLMHedgeAfter}
-		h.sched = newLLMScheduler(lim)
-		h.sched.noisePct = cfg.LLMNoiseDayPct
-		h.sched.addProvider(hostOf(cfg.LLMBaseURL), reader, lim)
+	h.sched = newMainQueue(cfg)
+	if reader != nil { // a fixed reader (tests, tools)
+		h.sched.addProvider("reader", reader, llmLimits{})
 	}
 	h.r = newRouter(h)
 	return h
 }
 
-// setContextReader gives trade-context messages their own queue and
-// fast reader. Needs the main LLM (sched), which takes the reads the fast
-// model is unsure of.
-func (h *handler) setContextReader(name string, r CallReader, lim llmLimits) {
-	if h.sched == nil {
+// sayNoQuota alerts the operator when no LLM has quota left for a trade
+// read (at most once an hour).
+func (h *handler) sayNoQuota() {
+	h.sched.onNoQuota = noQuotaAlert(h.alert)
+}
+
+// submit queues a read at the llmreader service when that is up, else on
+// tgsignal's own queue.
+func (h *handler) submit(j *llmJob) {
+	if h.remote != nil {
+		h.remote.submit(j)
 		return
 	}
-	h.ctxSched = newLLMScheduler(lim)
-	h.ctxSched.cost = estimateFastCtx
-	h.ctxSched.addProvider(name, r, lim)
+	h.sched.submit(j)
+}
+
+// llmOn reports whether messages go to the LLM: switched on, and a company
+// can be asked here or at the llmreader service. Before our own settings are
+// read, the service's companies count.
+func (h *handler) llmOn() bool {
+	known, on, n := h.sched.state()
+	if known && !on {
+		return false
+	}
+	return n > 0 || (h.remote != nil && h.remote.providers() > 0)
+}
+
+func noQuotaAlert(alert func(string)) func(time.Duration) {
+	return func(wait time.Duration) {
+		msg := fmt.Sprintf("Telegram: every LLM is out of quota for %s. Calls go out on the built-in rules only; posts only the LLM can read are not acted on", wait.Round(time.Minute))
+		log.Printf("[tgsignal] ⚠️ %s", msg)
+		if alert != nil {
+			alert(msg)
+		}
+	}
 }
 
 // onMessage handles one message and waits until it and everything it
@@ -239,14 +269,73 @@ func editTag(edited bool) string {
 	return ""
 }
 
-// seenKey is a message's identity with its text: an edit is new only when
-// its text changes. A channel post's reactions arrive as edits with the
-// same text; they are the post seen again, so "Exit 28-29" with a ❤️ does
-// not exit twice.
-func seenKey(m inMsg) string {
+// msgTexts is the latest text of one message.
+type msgTexts struct {
+	hash    uint64
+	version time.Time
+	// same: every text seen with that version. Telegram's times are whole
+	// seconds, so two edits in one second have no order: each counts once.
+	same map[uint64]bool
+	at   time.Time // when it was last taken
+}
+
+func textHash(s string) uint64 {
 	f := fnv.New64a()
-	f.Write([]byte(m.Text))
-	return fmt.Sprintf("%d:%d#%x", m.ChatID, m.MsgID, f.Sum64())
+	f.Write([]byte(s))
+	return f.Sum64()
+}
+
+func (m inMsg) version() time.Time {
+	if m.Version.IsZero() {
+		return m.Sent
+	}
+	return m.Version
+}
+
+// newText reports whether m's text is new for its message, and remembers
+// it. The same text again is no news: a channel post's reactions arrive as
+// edits with the same text, and push and poll each bring a copy, so "Exit
+// 28-29" with a ❤️ does not exit twice. A copy older than the latest text
+// is dropped too. A caller who edits back to an earlier text (385 → 402 →
+// 385) means that text again.
+func (h *handler) newText(m inMsg, now time.Time) bool {
+	key, hash, v := model.TGMsgKey(m.ChatID, m.MsgID), textHash(m.Text), m.version()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.pruneSeen(now)
+	t := h.texts[key]
+	switch {
+	case t == nil:
+		h.texts[key] = &msgTexts{hash: hash, version: v, same: map[uint64]bool{hash: true}, at: now}
+		return true
+	case hash == t.hash:
+		if v.After(t.version) {
+			t.version, t.same = v, map[uint64]bool{hash: true}
+		}
+		t.at = now
+		return false
+	case v.Before(t.version), v.Equal(t.version) && t.same[hash]:
+		return false
+	case v.After(t.version):
+		t.same = map[uint64]bool{}
+	}
+	t.hash, t.version, t.at = hash, v, now
+	t.same[hash] = true
+	return true
+}
+
+// isLatestText reports whether m's text is the latest one taken of its
+// message, without marking it.
+func (h *handler) isLatestText(m inMsg) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	t := h.texts[model.TGMsgKey(m.ChatID, m.MsgID)]
+	return t != nil && t.hash == textHash(m.Text)
+}
+
+// seenKey is a message's identity with its text.
+func seenKey(m inMsg) string {
+	return fmt.Sprintf("%d:%d#%x", m.ChatID, m.MsgID, textHash(m.Text))
 }
 
 // firstSeen reports whether key is new, forgetting keys older than a day.
@@ -256,24 +345,28 @@ func (h *handler) firstSeen(key string, now time.Time) bool {
 	if _, dup := h.seen[key]; dup {
 		return false
 	}
-	if now.Sub(h.seenPruned) > time.Minute { // not a full scan per message
-		h.seenPruned = now
-		for k, t := range h.seen {
-			if now.Sub(t) > 24*time.Hour {
-				delete(h.seen, k)
-			}
-		}
-	}
+	h.pruneSeen(now)
 	h.seen[key] = now
 	return true
 }
 
-// wasSeen reports whether key was seen, without marking it.
-func (h *handler) wasSeen(key string) bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	_, ok := h.seen[key]
-	return ok
+// pruneSeen forgets keys and texts older than a day, at most once a minute
+// (not a full scan per message). The caller holds h.mu.
+func (h *handler) pruneSeen(now time.Time) {
+	if now.Sub(h.seenPruned) <= time.Minute {
+		return
+	}
+	h.seenPruned = now
+	for k, t := range h.seen {
+		if now.Sub(t) > 24*time.Hour {
+			delete(h.seen, k)
+		}
+	}
+	for k, t := range h.texts {
+		if now.Sub(t.at) > 24*time.Hour {
+			delete(h.texts, k)
+		}
+	}
 }
 
 // decision is what to do with one message.
@@ -297,7 +390,7 @@ func regexView(rx model.TGSignal, err error) any {
 	return rx
 }
 
-// decideRegex is the regex-only path (TG_LLM=off or LLM skipped).
+// decideRegex is the regex-only path (LLM switched off or LLM skipped).
 func decideRegex(rx model.TGSignal, rxErr error) decision {
 	switch {
 	case errors.Is(rxErr, ErrNotACall):

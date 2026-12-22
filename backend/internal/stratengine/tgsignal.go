@@ -61,12 +61,21 @@ func (svc *Service) onTGSignal(ctx context.Context, payload string) {
 		svc.publishTGOutcome(ctx, call.Key(), "PARKED", "BTST / for tomorrow — will arm at the next session open")
 		return
 	}
+	if err != nil && call.Edited && tg.Holds(call.Key()) {
+		res = strategy.TGEditIgnored
+	}
 	if err != nil && res == strategy.TGEditIgnored {
 		// An edit of a call we hold: the trade goes on, so this is
 		// not a refusal (that would close the call's context).
 		log.Printf("[stratengine] ✏️ telegram call %s edit ignored: %v", call.Key(), err)
 		svc.publishTGOutcome(ctx, call.Key(), strategy.TGEditIgnored, err.Error())
 		svc.operatorAlert(fmt.Sprintf("Telegram %s: %v", call.Key(), err))
+		return
+	}
+	if err != nil && call.Edited && tg.RemoveWaiting(call.Key(), "caller edited the call, the edit cannot be traded: "+err.Error()) {
+		// The old levels are not the caller's any more: they must not buy.
+		svc.saveTGArms(ctx, tg.Name())
+		svc.operatorAlert(fmt.Sprintf("Telegram %s: edited call dropped, not bought: %v", call.Key(), err))
 		return
 	}
 	if err != nil {
@@ -110,6 +119,7 @@ func (svc *Service) onTGFollowUp(ctx context.Context, payload string) {
 // applyTGFollowUp hands a follow-up to its strategy, reports the result and
 // sends the signal it made.
 func (svc *Service) applyTGFollowUp(ctx context.Context, f model.TGFollowUp, now time.Time) {
+	replaced := svc.tgForChat(f.ChatID).IsAside(f.CallKey())
 	sig, res, err := svc.tgFollowUp(f, now)
 	key := f.CallKey()
 	if key == "" {
@@ -126,6 +136,9 @@ func (svc *Service) applyTGFollowUp(ctx context.Context, f model.TGFollowUp, now
 	log.Printf("[stratengine] ↩️ telegram follow-up %s → %s %s", f.Key(), f.Action, res)
 	if f.Action == model.TGActivate && res != strategy.TGConfirmedHeld { // a warning only, behind the buy
 		if c, ok := svc.tgContracts.get(key); ok {
+			if replaced { // its contract may have been released meanwhile
+				defer svc.subscribeContract(ctx, c)
+			}
 			defer svc.startPastCheck(ctx, key, c.Exchange, c.Token)
 		}
 	}
@@ -136,6 +149,15 @@ func (svc *Service) applyTGFollowUp(ctx context.Context, f model.TGFollowUp, now
 	if sig != nil {
 		svc.tfEngine.SendSignal(*sig)
 		return // handleSignal saves the position
+	}
+	if tg := svc.tgForChat(f.ChatID); f.Action == model.TGActivate && tg.AwaitsPrice(key) {
+		// No price of the contract yet: its first tick checks the call and
+		// buys. A feed that stays silent does not block the caller's signal.
+		time.AfterFunc(strategy.TGPriceWait, func() {
+			if sig := tg.BuyUnpriced(key, svc.now()); sig != nil {
+				svc.tfEngine.SendSignal(*sig)
+			}
+		})
 	}
 	svc.saveTGPosition(ctx, svc.tgForChat(f.ChatID).Name())
 }
@@ -248,7 +270,11 @@ func (svc *Service) armTGSignal(ctx context.Context, call model.TGSignal, now ti
 	if err := call.Validate(); err != nil {
 		return "", err
 	}
-	if svc.tgIsPaused(call.ChatID) {
+	// The caller's edit of a call we still wait on changes that call: it is
+	// no new call, so a paused channel or a late read does not refuse it.
+	tg := svc.tgForChat(call.ChatID)
+	editWaiting := call.Edited && tg.Waits(call.Key())
+	if svc.tgIsPaused(call.ChatID) && !editWaiting {
 		return "", fmt.Errorf("channel %d is paused on the dashboard", call.ChatID)
 	}
 	// BTST / "for tomorrow": trade it only if the channel opted in on the
@@ -258,12 +284,18 @@ func (svc *Service) armTGSignal(ctx context.Context, call model.TGSignal, now ti
 		if !svc.tgAllowsBTST(call.ChatID) {
 			return "", fmt.Errorf("next-day/BTST call: channel %d does not trade BTST (enable it on the dashboard)", call.ChatID)
 		}
+		if call.Edited && tg.Holds(call.Key()) {
+			return "", fmt.Errorf("caller edited the held call to a next-day call; position kept")
+		}
 		if err := svc.parkNextDay(ctx, call); err != nil {
 			return "", fmt.Errorf("park next-day call: %w", err)
 		}
+		if tg.RemoveWaiting(call.Key(), "") {
+			svc.saveTGArms(ctx, tg.Name()) // not bought today any more
+		}
 		return strategy.TGParked, nil
 	}
-	if !call.ReceivedAt.IsZero() && now.Sub(call.ReceivedAt) > tgSignalMaxAge {
+	if !call.ReceivedAt.IsZero() && now.Sub(call.ReceivedAt) > tgSignalMaxAge && !editWaiting {
 		return "", fmt.Errorf("stale call from %s", call.ReceivedAt.Format(time.RFC3339))
 	}
 	if !markethours.IsMarketOpen(now) {
@@ -292,7 +324,6 @@ func (svc *Service) armTGSignal(ctx context.Context, call model.TGSignal, now ti
 		Qty:           svc.tgQtyOf(prof),
 		ArmedAt:       now,
 	}
-	tg := svc.tgForChat(call.ChatID)
 	if sig := tg.ReplaceResting(arm); sig != nil {
 		// The caller edited the call before our entry filled: cancel that
 		// entry (exit of a resting order) and wait for a new Active.
@@ -313,11 +344,15 @@ func (svc *Service) armTGSignal(ctx context.Context, call model.TGSignal, now ti
 	if tg.WaitsActive() {
 		detail += " for Active"
 	}
+	if res == strategy.TGSuperseded { // an edit of a replaced call
+		detail = fmt.Sprintf("%s above %s SL %d: edited, still replaced by a newer call", info.Symbol, entry, call.SLPaise)
+		svc.releaseTGContractLater(call.Key())
+	}
 	if res != strategy.TGSLRaised { // the strategy reports its own SL moves
 		svc.publishTGOutcome(ctx, call.Key(), res, detail)
 	}
 	log.Printf("[stratengine] 📨 telegram call %s %s: %s", call.Key(), res, detail)
-	if res != strategy.TGSLRaised {
+	if res != strategy.TGSLRaised && res != strategy.TGSuperseded {
 		svc.startPastCheck(ctx, call.Key(), prof.FNOExchange, info.Token)
 	}
 	return res, nil
@@ -417,7 +452,7 @@ func (svc *Service) publishTGOutcomeAsync(name, callKey, event, detail string) {
 		switch event {
 		case strategy.TGSLRaised, strategy.TGLevelsSet, strategy.TGLateFill, strategy.TGRebased, strategy.TGTargetsSet, strategy.TGTargetHoldEnd:
 			svc.syncTGLevels(name)
-		case "DROPPED", "REFUSED", "ENTRY_REFUSED", "EXIT":
+		case "DROPPED", "REFUSED", "ENTRY_REFUSED", "EXIT", strategy.TGSuperseded:
 			svc.releaseTGContractLater(callKey)
 		}
 		if svc.tgOutcomeHook != nil {
@@ -627,19 +662,50 @@ func (svc *Service) saveTGArms(ctx context.Context, name string) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	client := svc.redisWriter.Client()
-	key := model.TGArmsKeyFor(name)
-	arms := tg.Arms()
-	var err error
-	if len(arms) == 0 {
-		err = client.Del(ctx, key).Err()
-	} else {
-		var b []byte
-		if b, err = json.Marshal(arms); err == nil {
-			err = client.Set(ctx, key, b, 12*time.Hour).Err()
+	for key, arms := range map[string][]strategy.TGArm{model.TGArmsKeyFor(name): tg.Arms(), model.TGAsideKeyFor(name): tg.Aside()} {
+		var err error
+		if len(arms) == 0 {
+			err = client.Del(ctx, key).Err()
+		} else {
+			var b []byte
+			if b, err = json.Marshal(arms); err == nil {
+				err = client.Set(ctx, key, b, 12*time.Hour).Err()
+			}
+		}
+		if err != nil {
+			log.Printf("[stratengine] tgsignal save waiting calls of %s: %v", name, err)
 		}
 	}
+}
+
+// restoreTGAside reinstates the replaced calls the caller may still reply to.
+func (svc *Service) restoreTGAside(ctx context.Context, tg *strategy.TelegramSignal, now time.Time) {
+	if svc.redisWriter == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	raw, err := svc.redisWriter.Client().Get(ctx, model.TGAsideKeyFor(tg.Name())).Result()
 	if err != nil {
-		log.Printf("[stratengine] tgsignal save waiting calls of %s: %v", name, err)
+		return
+	}
+	var arms []strategy.TGArm
+	if err := json.Unmarshal([]byte(raw), &arms); err != nil {
+		log.Printf("[stratengine] tgsignal bad saved replaced calls: %v", err)
+		return
+	}
+	tg.RestoreAside(arms, now)
+	for _, a := range tg.Aside() {
+		svc.tgContracts.put(a.Call.Key(), tgContractRef{Exchange: a.FNOExchange, Token: a.FNOToken}, now)
+	}
+}
+
+// subscribeContract asks mdengine for contract c's live prices.
+func (svc *Service) subscribeContract(ctx context.Context, c tgContractRef) {
+	if svc.subscribeHook != nil {
+		svc.subscribeHook([]string{c.Token})
+	} else if svc.redisWriter != nil {
+		svc.publishSubscriptionMode(ctx, tgExchType(c.Exchange), svc.fnoSubscribeMode(), c.Token)
 	}
 }
 
@@ -667,11 +733,7 @@ func (svc *Service) applyRestoredTGArms(ctx context.Context, tg *strategy.Telegr
 	kept := tg.RestoreArms(arms, now)
 	for _, a := range kept {
 		svc.tgContracts.put(a.Call.Key(), tgContractRef{Exchange: a.FNOExchange, Token: a.FNOToken}, now)
-		if svc.subscribeHook != nil {
-			svc.subscribeHook([]string{a.FNOToken})
-		} else if svc.redisWriter != nil {
-			svc.publishSubscriptionMode(ctx, tgExchType(a.FNOExchange), svc.fnoSubscribeMode(), a.FNOToken)
-		}
+		svc.subscribeContract(ctx, tgContractRef{Exchange: a.FNOExchange, Token: a.FNOToken})
 		log.Printf("[stratengine] %s restored waiting call %s %s (armed %s, active=%v)",
 			tg.Name(), a.Call.Key(), a.FNOSymbol, a.ArmedAt.Format("15:04:05"), a.Active)
 	}
@@ -701,7 +763,9 @@ func (svc *Service) restoreTGPosition(ctx context.Context) {
 // restoreTGPositionOf restores tg's trade or waiting calls and sends an exit
 // of it that the restart interrupted.
 func (svc *Service) restoreTGPositionOf(ctx context.Context, tg *strategy.TelegramSignal) {
+	svc.restoreTGAside(ctx, tg, time.Now()) // first: restoring the waiting calls saves both
 	svc.restoreTGTradeOf(ctx, tg)
+	svc.seedTGStates(tg)
 	svc.resumePendingExits(ctx, tg, svc.now())
 }
 

@@ -86,6 +86,12 @@ const (
 	// LLM, payload TGSignal: stratengine streams its contract and reads its
 	// past candles meanwhile. Never a trade; a lost message only costs time.
 	TGPrepareChannel = "cmd:tgprepare"
+	// LLMReadChannel carries tgsignal's LLM reads to the llmreader service;
+	// LLMReplyChannel its answers; LLMStatusChannel its sign of life, twice
+	// a second. A lost message is safe: tgsignal then reads by itself.
+	LLMReadChannel   = "cmd:llmread"
+	LLMReplyChannel  = "cmd:llmread:reply"
+	LLMStatusChannel = "cmd:llmread:status"
 	// TGFollowUpChannel carries the caller's replies to a call ("exit",
 	// "SL hit", "SL cost") read by the LLM (tgsignal → stratengine),
 	// payload TGFollowUp.
@@ -116,6 +122,11 @@ const (
 	// channel stays for the phone notifications.
 	TGOutcomeStream        = "stream:tgoutcome"
 	TGOutcomeStreamLastKey = "stream:tgoutcome:last"
+	// TGStateDiffsKey is a list of the last TGStateDiffsMax TGStateDiff:
+	// where the shared call state (internal/tgcall, in shadow) disagrees
+	// with the state a service acts on.
+	TGStateDiffsKey = "tgsignal:statediffs"
+	TGStateDiffsMax = 500
 	// TGPendingExitsKey holds the callers' exits whose position is not
 	// closed yet (hash, stratengine's tgExit), sent again after a restart.
 	TGPendingExitsKey = "tgsignal:pendingexits"
@@ -159,6 +170,10 @@ const (
 	// dashboard's veto (TGLexLearnCmd, gateway → tgsignal).
 	TGLexLearnKey     = "tgsignal:lexlearn"
 	TGLexLearnChannel = "cmd:tglexlearn"
+	// TGLLMVersionKey is the version of the LLM settings last saved on the
+	// dashboard. The settings hold keys, so they are in MEGA only (llmconf);
+	// tgsignal and llmreader read them there when this number grows.
+	TGLLMVersionKey = "tgsignal:llmversion"
 
 	// TradingConfigChannel announces a dashboard config change stored in
 	// TradingConfigKey (gateway → stratengine).
@@ -186,6 +201,11 @@ const (
 // TGPositionKeyFor is the saved-trade key of a Telegram strategy:
 // TGPositionKey for TELEGRAM_SIGNAL, "tgsignal:position:<NAME>" for a
 // channel strategy.
+// TGAsideKeyFor is the key of a Telegram strategy's waiting calls that a
+// newer call on their contract replaced ([]strategy.TGArm). Apart from
+// TGArmsKeyFor, so no build restores them as waiting.
+func TGAsideKeyFor(name string) string { return "tgsignal:superseded:" + name }
+
 // TGArmsKeyFor is the saved waiting-calls key of a Telegram strategy.
 func TGArmsKeyFor(name string) string {
 	if name == "" || name == "TELEGRAM_SIGNAL" {

@@ -55,9 +55,9 @@ func (r *dayReader) Read(ctx context.Context, text, c string) (LLMResult, error)
 func TestNoiseSkipsProviderPastDayShare(t *testing.T) {
 	a, b := &dayReader{}, &dayReader{}
 	s := newLLMScheduler(llmLimits{Workers: 1})
-	s.addProvider("a", a, llmLimits{TPD: 1000})
-	s.addProvider("b", b, llmLimits{TPD: 1000})
-	s.providers[0].day.add(850, time.Now()) // a at 85 %
+	s.addProvider("a", a, llmLimits{TPD: 2000})
+	s.addProvider("b", b, llmLimits{TPD: 2000})
+	s.providers[0].day.add(1700, time.Now()) // a at 85 %
 
 	if out := readOnce(t, s, prioNoise, "n1"); out.err != nil || out.res.Provider != "b" {
 		t.Fatalf("noise read %+v", out)
@@ -68,8 +68,12 @@ func TestNoiseSkipsProviderPastDayShare(t *testing.T) {
 			t.Fatalf("%s read %+v", prio, out)
 		}
 	}
-	if got := s.providers[0].day.total(time.Now()); got != 850+3*100 {
+	if got := s.providers[0].day.total(time.Now()); got != 1700+3*100 {
 		t.Fatalf("a day use %d", got)
+	}
+	// a's day is used up now: b takes the trade reads too.
+	if out := readOnce(t, s, prioExit, "t9"); out.err != nil || out.res.Provider != "b" {
+		t.Fatalf("read past the limit %+v", out)
 	}
 }
 
@@ -196,18 +200,17 @@ func TestInvalidReadingRetried(t *testing.T) {
 
 func TestReadingValid(t *testing.T) {
 	for _, c := range []struct {
-		r    LLMResult
-		fast bool
-		ok   bool
+		r  LLMResult
+		ok bool
 	}{
-		{LLMResult{Kind: "new_call", OptionType: "CE", Action: "none", Confidence: "high"}, false, true},
-		{LLMResult{Kind: "noise"}, true, true},
-		{LLMResult{Kind: "kind_new_call"}, false, false},
-		{LLMResult{Kind: "follow_up", Action: "sell"}, false, false},
-		{LLMResult{Kind: "noise", Confidence: "sure"}, false, false},
-		{LLMResult{Kind: "new_call", OptionType: "XX"}, false, false},
+		{LLMResult{Kind: "new_call", OptionType: "CE", Action: "none", Confidence: "high"}, true},
+		{LLMResult{Kind: "noise"}, true},
+		{LLMResult{Kind: "kind_new_call"}, false},
+		{LLMResult{Kind: "follow_up", Action: "sell"}, false},
+		{LLMResult{Kind: "noise", Confidence: "sure"}, false},
+		{LLMResult{Kind: "new_call", OptionType: "XX"}, false},
 	} {
-		err := c.r.valid(c.fast)
+		err := c.r.valid()
 		if (err == nil) != c.ok || (err != nil && !errors.Is(err, errBadJSON)) {
 			t.Errorf("%+v: %v", c.r, err)
 		}

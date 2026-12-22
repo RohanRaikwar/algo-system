@@ -62,17 +62,21 @@ type Config struct {
 	// LiveMaxDayLossTotalPaise blocks real entries once all live strategies
 	// together (one broker account) lose this much today; 0 = off.
 	LiveMaxDayLossTotalPaise int64
-	GTTStopLossPaise         int64  // GTT stop distance below entry; 0 = no SL GTT
-	GTTTargetBps             int64  // GTT target above entry in bps; 0 = no target GTT
-	OrderJournalPath         string // SQLite order journal; real entries need it when live
-	PNLDBPath                string // SQLite closed-trade ledger (pnlstore); "" = off
-	ProtectionMode           string // "sl" resting stop order (default) or "gtt"
-	ExitModifiesStop         bool   // STRAT_EXIT_MODIFY_STOP: exit = modify the resting stop (default on)
-	ExecMode                 string // "chase" marketable LIMIT (default) or "market"
-	ChaseTicks               int64  // ticks through the touch
-	ChaseReprices            int    // re-prices before BUY cancel / SELL→MARKET
-	ChaseMaxBps              int64  // max BUY chase above first price
-	MarginBufferPct          int64  // margin pre-check buffer %; negative = off
+	// MaxOpenTrades and MaxSameContract cap open trades over all strategies
+	// and on one contract, paper and real apart; 0 = off.
+	MaxOpenTrades    int64
+	MaxSameContract  int64
+	GTTStopLossPaise int64  // GTT stop distance below entry; 0 = no SL GTT
+	GTTTargetBps     int64  // GTT target above entry in bps; 0 = no target GTT
+	OrderJournalPath string // SQLite order journal; real entries need it when live
+	PNLDBPath        string // SQLite closed-trade ledger (pnlstore); "" = off
+	ProtectionMode   string // "sl" resting stop order (default) or "gtt"
+	ExitModifiesStop bool   // STRAT_EXIT_MODIFY_STOP: exit = modify the resting stop (default on)
+	ExecMode         string // "chase" marketable LIMIT (default) or "market"
+	ChaseTicks       int64  // ticks through the touch
+	ChaseReprices    int    // re-prices before BUY cancel / SELL→MARKET
+	ChaseMaxBps      int64  // max BUY chase above first price
+	MarginBufferPct  int64  // margin pre-check buffer %; negative = off
 
 	// ── Angel One SmartAPI ──
 	AngelAPIKey   string
@@ -213,6 +217,8 @@ func LoadConfig() Config {
 		FreezeQty:                config.GetEnvInt64("STRAT_FREEZE_QTY", 1800),
 		LiveMaxDayLossPaise:      config.GetEnvInt64("STRAT_LIVE_MAX_DAY_LOSS_PAISE", 200000),
 		LiveMaxDayLossTotalPaise: config.GetEnvInt64("STRAT_LIVE_MAX_DAY_LOSS_TOTAL_PAISE", 0),
+		MaxOpenTrades:            config.GetEnvInt64("STRAT_MAX_OPEN_TRADES", 0),
+		MaxSameContract:          config.GetEnvInt64("STRAT_MAX_SAME_CONTRACT", 0),
 		GTTStopLossPaise:         config.GetEnvInt64("STRAT_GTT_SL_PAISE", 1000),
 		GTTTargetBps:             config.GetEnvInt64("STRAT_GTT_TARGET_BPS", 0),
 		OrderJournalPath:         config.GetEnv("STRAT_ORDER_JOURNAL_PATH", "data/orders.db"),

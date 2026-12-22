@@ -39,6 +39,9 @@ echo "╚═══════════════════════�
 # Telegram group calls (TELEGRAM_SIGNAL): only once TG_API_ID is set and
 # the session exists (go run ./cmd/tools/tglogin).
 if [ -n "${TG_API_ID:-}" ]; then
+  # llmreader: asks the LLM companies set up on the dashboard; tgsignal reads
+  # by itself without it.
+  ./tmp/llmreader 2>&1 | sed 's/^/[llmreader]   /' &
   ./tmp/tgsignal  2>&1 | sed 's/^/[tgsignal]    /' &
 fi
 

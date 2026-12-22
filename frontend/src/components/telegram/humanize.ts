@@ -52,6 +52,7 @@ export const STEP: Record<string, string> = {
     CONFIRMED_IN_TRADE: 'Caller confirmed',
     AT_STOP_WAITING: 'Price at stop',
     FIRST_TICK: 'First price',
+    NO_PRICE_CHECK: 'Price not checked',
     ENTERED: 'Buy signal',
     FILLED: 'Order filled',
     PARTIAL_FILLED: 'Part sold',
@@ -64,6 +65,7 @@ export const STEP: Record<string, string> = {
     SL_RAISED: 'Stop raised',
     LEVELS_SET: 'Levels set',
     DROPPED: 'Cancelled',
+    SUPERSEDED: 'Replaced',
     REFUSED: 'Refused',
     PARKED: 'Parked for next session',
     ENTRY_REFUSED: 'Not bought',
@@ -94,6 +96,14 @@ const RULES: Record<string, Rule[]> = {
             `Waiting for the caller to confirm (Active) on ${contract(m[1])}: entry ${entryText(m[2], m[3])}, stop loss ${rupees(m[4])}. Waits up to ${duration(m[6])}, then drops. Read by: ${SOURCE[m[5]] ?? m[5]}.`],
         [/^(\S+) above (\d+)(?: to (\d+))? SL (\d+) \((\w+)\), waits (\S+)$/, m =>
             `Watching ${contract(m[1])}. Buy when the price goes above ${rupees(m[2])}${m[3] ? ` (at most ${rupees(m[3])})` : ''}; stop loss ${rupees(m[4])}. Waits up to ${duration(m[6])}. Read by: ${SOURCE[m[5]] ?? m[5]}.`],
+        [/waits for the caller's Active until (\S+)$/, m => `Sold. Bought again only if the caller posts "Active" or a price before ${m[1]}.`],
+        [/^the caller replied to the replaced call$/, () => 'The caller replied to this call, so it is active again.'],
+    ],
+    SUPERSEDED: [
+        [/^replaced by call \S+ on the same contract (\S+)$/, m =>
+            `A newer call on ${contract(m[1])} replaced this one. It is bought only if the caller replies to it with "Active" or a price.`],
+        [/^(\S+) above (\d+) SL (\d+): edited, still replaced by a newer call$/, m =>
+            `Caller edited it: entry ${rupees(m[2])}, stop loss ${rupees(m[3])}. Still replaced by the newer call.`],
     ],
     FIRST_TICK: [
         [/^premium=(\d+)(?: feed lag (-?\d+)ms)?$/, m =>
@@ -203,6 +213,10 @@ const RULES: Record<string, Rule[]> = {
         [/^fill (\d+) is (\d+) above entry (\d+): stop (\d+)→(\d+), T1 (\d+)→(\d+)$/, m =>
             `Bought ${rupees(m[2])} above the caller's entry ${rupees(m[3])}: stop loss moved ${rupees(m[4])} → ${rupees(m[5])}` +
             (m[6] !== '0' ? `, first target ${rupees(m[6])} → ${rupees(m[7])}.` : '.')],
+    ],
+    NO_PRICE_CHECK: [
+        [/^no price of (\S+) within (\d+)s of Active$/, m =>
+            `No live price of ${m[1]} within ${m[2]} s of the caller's Active: buying at the limit without checking the price.`],
     ],
     AT_STOP_WAITING: [
         [/^premium (\d+) at stop (\d+), still waiting for Active$/, m =>

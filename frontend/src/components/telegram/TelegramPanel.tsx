@@ -12,6 +12,9 @@ import { PHONE_PORTRAIT_QUERY, useMediaQuery } from '../../hooks/useMediaQuery';
 import { errorText, footerNote, summaryGrid } from '../signals/classes';
 import { ChannelManager } from './ChannelManager';
 import { GroupList } from './GroupList';
+import { LLMManager } from './LLMManager';
+import { LLMTest } from './LLMTest';
+import type { ModelPick } from './llmModels';
 import { GroupScreen } from './GroupScreen';
 import { buildGroups, buildTrades } from './groups';
 import { Field, StatePill, VERDICT, ago, has, kTokens, learnText, queueSize, queueText, time } from './shared';
@@ -34,6 +37,7 @@ export function TelegramPanel() {
     const selected = chatId ? Number(chatId) : undefined;
 
     const [tick, setTick] = useState(0);
+    const [pick, setPick] = useState<ModelPick | null>(null); // a model chosen in Test models, for Manage
     const reload = () => setTimeout(() => setTick(t => t + 1), 1500); // tgsignal applies, then its status shows the new list
 
     useEffect(() => {
@@ -134,11 +138,12 @@ export function TelegramPanel() {
                             }).join(' · ') || '—'} />}
                         {!!tg?.poll_rps && <Field label="Poll" value={`${tg.poll_rps.toFixed(1)} req/s · call ${((tg.poll_hot_ms ?? 0) / 1000).toFixed(1)}s · other ${((tg.poll_cold_ms ?? 0) / 1000).toFixed(1)}s`} />}
                         {st?.images && (st.images.ocr_today > 0 || st.images.dropped_today > 0 || st.images.queue > 0) && <Field label="Images today"
-                            value={`OCR ${st.images.ocr_today} · model ${Object.values(st.images.vision_today ?? {}).reduce((a, b) => a + b, 0)}${st.images.queue ? ` · waiting ${st.images.queue}` : ''}${st.images.dropped_today ? ` · not read (queue full) ${st.images.dropped_today}` : ''}`}
+                            value={`OCR ${st.images.ocr_today}${st.images.queue ? ` · waiting ${st.images.queue}` : ''}${st.images.dropped_today ? ` · not read (queue full) ${st.images.dropped_today}` : ''}`}
                             tone={st.images.dropped_today ? 'text-sg-warn' : undefined} />}
                         {st?.learn && <Field label="Learnt phrases" value={learnText(st.learn)}
                             tone={st.learn.rejected ? 'text-sg-warn' : undefined} />}
                         {st?.outcomes && <Field label="Trade events delay" value={`last ${st.outcomes.last_lag_ms} ms · max today ${st.outcomes.max_lag_ms} ms`} />}
+                        {!!st?.state_diffs && <Field label="Call state differences" value={`${st.state_diffs} today · last ${st.state_diff_last?.call}: ${st.state_diff_last?.have}, expected ${st.state_diff_last?.want}`} />}
                         {has(tg?.last_flood_at) && <Field label="Last FLOOD_WAIT" value={`${tg?.last_flood_sec ?? 0}s · ${ago(tg?.last_flood_at)}`} tone="text-sg-warn" />}
                     </div>
                 </Card>
@@ -147,17 +152,22 @@ export function TelegramPanel() {
                 <Card className="p-[14px] flex flex-col gap-[10px]">
                     <div className="flex items-center justify-between gap-[10px]">
                         <div className="flex items-center gap-[8px] font-semibold"><Bot size={18} className="text-sg-muted" /> LLM reader</div>
-                        {llm?.enabled
-                            ? <StatePill ok={llm.ok || !has(llm.last_read_at)} okText={has(llm.last_read_at) ? 'Working' : 'Ready'} badText="Failing" />
-                            : <Badge>Off (regex only)</Badge>}
+                        <div className="flex flex-wrap items-center justify-end gap-[8px]">
+                            {llm?.enabled
+                                ? <StatePill ok={llm.ok || !has(llm.last_read_at)} okText={has(llm.last_read_at) ? 'Working' : 'Ready'} badText="Failing" />
+                                : <Badge>Off (built-in rules only)</Badge>}
+                            <LLMTest onUse={setPick} />
+                            <LLMManager onSaved={reload} pick={pick} onPicked={() => setPick(null)} />
+                        </div>
                     </div>
                     {llm?.last_error && <div className="text-sg-loss text-[0.82rem] break-words">{llm.last_error}</div>}
                     <div className={summaryGrid}>
                         <Field label="Model" value={llm?.model || '—'} />
-                        <Field label="Provider" value={`${llm?.provider || '—'}${llm?.providers && llm.providers > 1 ? ` (+${llm.providers - 1} more)` : ''}`} />
+                        <Field label="Company" value={`${llm?.provider || '—'}${llm?.providers && llm.providers > 1 ? ` (+${llm.providers - 1} more)` : ''}`} />
                         <Field label="Reads today" value={`${llm?.reads_today ?? 0}${llm?.errors_today ? ` (${llm.errors_today} failed)` : ''}`} tone={llm?.errors_today ? 'text-sg-warn' : undefined} />
                         <Field label="Tokens today" value={`${(llm?.tokens_today ?? 0).toLocaleString('en-IN')} · avg ${llm?.avg_tokens ?? 0}`} />
                         <Field label="Last read" value={ago(llm?.last_read_at)} />
+                        {llm?.service && <Field label="LLM service" value={llm.service === 'up' ? 'running' : 'down · built-in reader used'} tone={llm.service === 'up' ? undefined : 'text-sg-warn'} />}
                         <Field label="Queue" value={queueText(llm?.queue, llm?.running)} tone={queueSize(llm?.queue) > 5 ? 'text-sg-warn' : undefined} />
                         <Field label="Budget left" value={llm?.budget_tokens === undefined || llm.budget_tokens < 0 ? 'no limit' : `${llm.budget_tokens.toLocaleString('en-IN')} tokens`} />
                         {llm?.provider_in_use && llm.provider_in_use !== llm.provider && <Field label="Using" value={llm.provider_in_use} tone="text-sg-warn" />}
@@ -167,10 +177,14 @@ export function TelegramPanel() {
                             {llm.health.map(h => (
                                 <div key={h.name} className="flex flex-wrap items-center gap-x-[10px] gap-y-[2px]">
                                     <span className={`font-medium ${h.sick ? 'text-sg-loss' : ''}`}>{h.name}{h.sick ? ' · skipped' : ''}</span>
-                                    <span className="text-sg-muted">{h.reads} reads · {h.avg_ms} ms avg</span>
-                                    {h.fails > 0 && <span className={h.bad > 0 ? 'text-sg-warn' : 'text-sg-muted'}>{h.fails} failed{h.bad > 0 ? ` (${h.bad} bad reply)` : ''}</span>}
+                                    {h.down
+                                        ? <span className="text-sg-loss break-words">not used: {h.down}</span>
+                                        : <span className="text-sg-muted">{h.reads} reads · {h.avg_ms} ms avg</span>}
+                                    {h.fails > 0 && <span className={h.bad > 0 ? 'text-sg-warn' : 'text-sg-muted'}>{h.fails} failed{h.bad > 0 ? ` (${h.bad} bad reply)` : ''}{h.last_error ? ` · last: ${h.last_error}` : ''}</span>}
                                     {!!h.hedge_wins && <span className="text-sg-muted">{h.hedge_wins} hedges won</span>}
                                     {!!h.day_limit && <span className={(h.day_tokens ?? 0) * 100 >= h.day_limit * 80 ? 'text-sg-warn' : 'text-sg-muted'}>{kTokens(h.day_tokens ?? 0)}/{kTokens(h.day_limit)} today</span>}
+                                    {!!h.day_req_limit && <span className={(h.day_reqs_left ?? 0) * 2 < h.day_req_limit ? 'text-sg-warn' : 'text-sg-muted'}>{h.day_reqs_left ?? 0} of {h.day_req_limit} daily requests left</span>}
+                                    {h.limited_until && <span className="text-sg-warn">resting until {new Date(h.limited_until).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: false })}</span>}
                                 </div>
                             ))}
                         </div>

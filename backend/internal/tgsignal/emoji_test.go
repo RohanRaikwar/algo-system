@@ -69,7 +69,7 @@ func TestEmojiHintSentToModel(t *testing.T) {
 		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":` + string(content) + `},"finish_reason":"stop"}]}`))
 	}))
 	defer srv.Close()
-	r := NewFastContextReader(srv.URL, "k", "m", "")
+	r := NewOpenAIReader(srv.URL, "k", "m", "")
 	if _, err := r.Read(context.Background(), "✅", ctxHeader+"\nCall ..."); err != nil {
 		t.Fatal(err)
 	}

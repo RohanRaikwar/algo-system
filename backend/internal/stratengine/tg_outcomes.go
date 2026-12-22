@@ -69,6 +69,7 @@ func (o *outcomeQueue) next() ([]byte, bool) {
 // queueTGOutcome stamps an outcome and queues it. It never blocks, so
 // strategies may call it under their lock.
 func (svc *Service) queueTGOutcome(at time.Time, callKey, event, detail string) {
+	svc.tgStates.apply(callKey, event, at)
 	if svc.redisWriter == nil {
 		return
 	}

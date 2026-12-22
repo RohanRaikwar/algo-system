@@ -27,6 +27,14 @@ var KnownServices = []string{
 	"api_gateway",
 }
 
+// The optional services, not in KnownServices: TGSignal is the Telegram
+// reader (runs where TG_API_ID is set), LLMReader its LLM service (runs
+// beside it).
+const (
+	TGSignal  = "tgsignal"
+	LLMReader = "llmreader"
+)
+
 // ─── Publisher ───
 
 // Publisher publishes periodic heartbeats to Redis for a single service.

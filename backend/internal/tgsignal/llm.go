@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode"
 
+	"trading-systemv1/internal/llmconf"
 	"trading-systemv1/internal/model"
 )
 
@@ -43,8 +44,6 @@ type LLMResult struct {
 	rate rateInfo
 	// slDefault: SL was missing and set by llmWithDefaultSL.
 	slDefault bool
-	// Fast: read by the fast trade-context model (small schema).
-	Fast bool `json:"fast,omitempty"`
 	// Timing, set by the scheduler: wait in the queue, time at the API,
 	// and the provider that answered.
 	QueueMS  int64  `json:"queue_ms,omitempty"`
@@ -57,6 +56,8 @@ type rateInfo struct {
 	ok              bool
 	remainingTokens int
 	reset           time.Duration // until the token budget is full again
+	// Requests per day: the limit and what is left; limit 0 = not stated.
+	dayReqLimit, dayReqLeft int
 }
 
 // rateError is a request the provider refused for now (429, 5xx, network):
@@ -65,22 +66,37 @@ type rateError struct {
 	wait time.Duration
 	rate rateInfo
 	err  error
-	// A tokens-per-day 429 (Groq "TPD"): the provider's daily limit, its
-	// count, and its wait. dayLimit 0 = not a daily limit.
+	// A per-day 429: dayWait is when the provider takes a read again, 0 =
+	// not a daily limit. dayLimit and dayUsed are tokens (Groq "TPD"); a
+	// request limit ("RPD") is in rate.dayReqLimit.
 	dayLimit, dayUsed int
 	dayWait           time.Duration
+	limited           bool // a 429, not an outage
+	// stated is how long a 429 said to wait, 0 = it did not say.
+	stated  time.Duration
+	refused string // key refused, no credit or model gone: why
 }
 
 func (e *rateError) Error() string { return e.err.Error() }
 func (e *rateError) Unwrap() error { return e.err }
 
-// readRate reads Groq/OpenAI rate-limit headers.
-func readRate(h http.Header) rateInfo {
+// readRate reads Groq/OpenAI rate-limit headers. Groq's token headers count
+// the minute and its request headers the day; elsewhere requests may count
+// the minute, so they are read only from Groq (reqsPerDay).
+func readRate(h http.Header, reqsPerDay bool) rateInfo {
+	var r rateInfo
+	if reqsPerDay {
+		limit, err1 := strconv.Atoi(h.Get("x-ratelimit-limit-requests"))
+		left, err2 := strconv.Atoi(h.Get("x-ratelimit-remaining-requests"))
+		if err1 == nil && err2 == nil && limit > 0 {
+			r.dayReqLimit, r.dayReqLeft = limit, left
+		}
+	}
 	n, err := strconv.Atoi(h.Get("x-ratelimit-remaining-tokens"))
 	if err != nil {
-		return rateInfo{}
+		return r
 	}
-	r := rateInfo{ok: true, remainingTokens: n}
+	r.ok, r.remainingTokens = true, n
 	if d, err := time.ParseDuration(h.Get("x-ratelimit-reset-tokens")); err == nil {
 		r.reset = d
 	}
@@ -187,43 +203,6 @@ var (
 	llmContextPrompt = joinPrompt(promptHead, promptNewCallShort, promptFollowUp, promptNoise, promptContext, promptTail)
 )
 
-// llmFastCtxPrompt is the fast model's prompt: a message in a trade
-// context only, no "english" field, a small schema (llmCtxSchema).
-var llmFastCtxPrompt = joinPrompt(
-	`Read one new message from an Indian options Telegram group (Hinglish) about an open option call, and answer as JSON.`,
-	promptFollowUp,
-	promptContext,
-	`kind: follow_up with its action when the message tells traders to act on the call; new_call when it posts a different contract with its own entry (fill nothing else); noise for anything else (price ticks, "wait for entry", "not active yet", recaps, partial booking, promotions), action "none".
-new_sl: the new stop for move_sl, else "". targets: the target premiums for set_targets, else []. confidence "high" only if the meaning is clear; "low" when unsure. reason: few words.`)
-
-// llmCtxSchema is the fast model's reply: a subset of LLMResult.
-var llmCtxSchema = map[string]any{
-	"type":                 "object",
-	"additionalProperties": false,
-	"required":             []string{"kind", "action", "new_sl", "targets", "about_call", "confidence", "reason"},
-	"properties": map[string]any{
-		"kind":       map[string]any{"type": "string", "enum": []string{"new_call", "follow_up", "noise"}},
-		"action":     map[string]any{"type": "string", "enum": []string{"activate", "exit", "sl_hit", "target_hit", "move_sl", "set_targets", "modify_entry", "cancel", "none"}},
-		"new_sl":     map[string]any{"type": "string"},
-		"targets":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-		"about_call": map[string]any{"type": "boolean"},
-		"confidence": map[string]any{"type": "string", "enum": []string{"high", "medium", "low"}},
-		"reason":     map[string]any{"type": "string"},
-	},
-}
-
-// fastCtx reports whether r reads this request with the small context
-// prompt.
-func (r *OpenAIReader) fastCtx(contextText string) bool {
-	return r.ctxOnly && strings.HasPrefix(contextText, ctxHeader)
-}
-
-// estimateFastCtx is a fast-context request's token cost before it is
-// sent (see estimate).
-func estimateFastCtx(text, ctxText string) int {
-	return (len(llmFastCtxPrompt)+len(text)+len(ctxText))/4 + llmMaxTokensCtx
-}
-
 func joinPrompt(parts ...string) string { return strings.Join(parts, "\n\n") }
 
 // systemPromptFor picks the prompt a read needs: the context prompt for a
@@ -269,16 +248,12 @@ var llmSchema = map[string]any{
 const (
 	llmMaxTokens          = 200
 	llmMaxTokensReasoning = 400
-	llmMaxTokensCtx       = 100 // the fast context reply: ~40 tokens
 )
 
 // maxTokens is r's reply cap.
-func (r *OpenAIReader) maxTokens(fast bool) int {
-	switch {
-	case r.reasoning != "" && r.reasoning != "none":
+func (r *OpenAIReader) maxTokens() int {
+	if r.reasoning != "" && r.reasoning != "none" {
 		return llmMaxTokensReasoning
-	case fast:
-		return llmMaxTokensCtx
 	}
 	return llmMaxTokens
 }
@@ -291,10 +266,7 @@ type OpenAIReader struct {
 	// low|medium|high); "" sends none. Low keeps hidden reasoning tokens,
 	// and so rate-limit use, small.
 	reasoning string
-	// ctxOnly: a reader of trade-context messages only, with the small
-	// prompt and schema (the fast model). Other messages get the full one.
-	ctxOnly bool
-	client  *http.Client
+	client    *http.Client
 	// noStrict: the API refused the strict json_schema format once
 	// (some OpenAI-compatible APIs do not take it); later reads ask for
 	// plain JSON with the keys named in the prompt at once.
@@ -315,67 +287,18 @@ type Usage struct {
 // NewOpenAIReader builds a reader for baseURL (e.g.
 // https://api.groq.com/openai/v1).
 func NewOpenAIReader(baseURL, apiKey, model, reasoning string) *OpenAIReader {
-	if reasoning == "" && thinksByDefault(model) {
-		reasoning = "none"
-	}
 	return &OpenAIReader{
 		baseURL:   strings.TrimRight(baseURL, "/"),
 		apiKey:    apiKey,
 		model:     model,
-		reasoning: reasoning,
+		reasoning: llmconf.Effort(model, reasoning),
 		client:    &http.Client{Timeout: 15 * time.Second},
 	}
 }
 
-// thinksByDefault reports a model that reasons before answering unless
-// told not to (Qwen3 on Groq). Its hidden thinking eats the small reply
-// cap and the provider rejects the cut JSON ("json_validate_failed",
-// failed_generation "{"), so such a model gets reasoning_effort "none"
-// when TG_LLM_REASONING is unset.
-func thinksByDefault(model string) bool {
-	return strings.Contains(strings.ToLower(model), "qwen3")
-}
-
-// NewFastContextReader builds the fast trade-context reader.
-func NewFastContextReader(baseURL, apiKey, model, reasoning string) *OpenAIReader {
-	r := NewOpenAIReader(baseURL, apiKey, model, reasoning)
-	r.ctxOnly = true
-	return r
-}
-
 // CheckModel confirms the configured model is served by the API.
 func (r *OpenAIReader) CheckModel(ctx context.Context) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.baseURL+"/models", nil)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Authorization", "Bearer "+r.apiKey)
-	resp, err := r.client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return fmt.Errorf("models: HTTP %d: %s", resp.StatusCode, b)
-	}
-	var list struct {
-		Data []struct {
-			ID string `json:"id"`
-		} `json:"data"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&list); err != nil {
-		return err
-	}
-	var ids []string
-	for _, m := range list.Data {
-		// Gemini's OpenAI API lists "models/gemini-…".
-		if m.ID == r.model || strings.TrimPrefix(m.ID, "models/") == r.model {
-			return nil
-		}
-		ids = append(ids, m.ID)
-	}
-	return fmt.Errorf("model %q not served; available: %s", r.model, strings.Join(ids, ", "))
+	return llmconf.CheckModel(ctx, r.client, r.baseURL, r.apiKey, r.model)
 }
 
 // Read asks the model for one message's reading, once. A 429, 5xx or
@@ -391,24 +314,19 @@ func (r *OpenAIReader) Read(ctx context.Context, text, contextText string) (LLMR
 	if hint := emojiHint(text); hint != "" {
 		user += "\n" + hint
 	}
-	fast := r.fastCtx(contextText)
-	system, schema, name := systemPromptFor(text, contextText), llmSchema, "telegram_call"
-	if fast {
-		system, schema, name = llmFastCtxPrompt, llmCtxSchema, "telegram_context"
-	}
 	req := map[string]any{
 		"model":       r.model,
 		"temperature": 0,
 		// The JSON reply is ~60 tokens. A cap keeps the request inside
 		// per-minute output-token limits, which count max_tokens up front.
-		"max_tokens": r.maxTokens(fast),
+		"max_tokens": r.maxTokens(),
 		"messages": []map[string]string{
-			{"role": "system", "content": system},
+			{"role": "system", "content": systemPromptFor(text, contextText)},
 			{"role": "user", "content": user},
 		},
 		"response_format": map[string]any{
 			"type":        "json_schema",
-			"json_schema": map[string]any{"name": name, "strict": true, "schema": schema},
+			"json_schema": map[string]any{"name": "telegram_call", "strict": true, "schema": llmSchema},
 		},
 	}
 	if r.reasoning != "" {
@@ -417,13 +335,13 @@ func (r *OpenAIReader) Read(ctx context.Context, text, contextText string) (LLMR
 	if r.noStrict.Load() {
 		req["response_format"] = map[string]any{"type": "json_object"}
 		msgs := req["messages"].([]map[string]string)
-		msgs[0] = map[string]string{"role": "system", "content": msgs[0]["content"] + "\n\n" + jsonKeysHint(schema)}
+		msgs[0] = map[string]string{"role": "system", "content": msgs[0]["content"] + "\n\n" + jsonKeysHint(llmSchema)}
 	}
 	body, err := json.Marshal(req)
 	if err != nil {
 		return LLMResult{}, err
 	}
-	res, err := r.postValid(ctx, body, fast)
+	res, err := r.postValid(ctx, body)
 	switch {
 	case errors.Is(err, errTruncated) && req["max_tokens"] != llmMaxTokensReasoning:
 		// A reply longer than the small cap: once more with room.
@@ -439,30 +357,28 @@ func (r *OpenAIReader) Read(ctx context.Context, text, contextText string) (LLMR
 		req["temperature"] = llmRetryTemperature
 		req["response_format"] = map[string]any{"type": "json_object"}
 		msgs := req["messages"].([]map[string]string)
-		msgs[0] = map[string]string{"role": "system", "content": msgs[0]["content"] + "\n\n" + jsonKeysHint(schema)}
+		msgs[0] = map[string]string{"role": "system", "content": msgs[0]["content"] + "\n\n" + jsonKeysHint(llmSchema)}
 	default:
-		if fast && err == nil {
-			res = normalizeFast(res)
-		}
 		return res, err
 	}
 	if body, err = json.Marshal(req); err != nil {
 		return LLMResult{}, err
 	}
-	res, err = r.postValid(ctx, body, fast)
-	if fast && err == nil {
-		res = normalizeFast(res)
-	}
+	used := res.Usage
+	res, err = r.postValid(ctx, body)
+	res.Usage.Prompt += used.Prompt
+	res.Usage.Completion += used.Completion
+	res.Usage.Total += used.Total
 	return res, err
 }
 
 // postValid sends one request and checks the reading's enum fields, which
 // plain JSON mode does not enforce.
-func (r *OpenAIReader) postValid(ctx context.Context, body []byte, fast bool) (LLMResult, error) {
+func (r *OpenAIReader) postValid(ctx context.Context, body []byte) (LLMResult, error) {
 	res, err := r.post(ctx, body)
 	if err == nil {
 		res.normalize()
-		err = res.valid(fast)
+		err = res.valid()
 	}
 	return res, err
 }
@@ -528,7 +444,7 @@ func (r *LLMResult) normalize() {
 }
 
 // valid checks a reading's enum fields (errBadJSON if one is off).
-func (r LLMResult) valid(fast bool) error {
+func (r LLMResult) valid() error {
 	switch {
 	case !validKinds[r.Kind]:
 		return fmt.Errorf("%w: kind %q", errBadJSON, r.Kind)
@@ -536,23 +452,10 @@ func (r LLMResult) valid(fast bool) error {
 		return fmt.Errorf("%w: action %q", errBadJSON, r.Action)
 	case !validConfidence[r.Confidence]:
 		return fmt.Errorf("%w: confidence %q", errBadJSON, r.Confidence)
-	case !fast && !validOptionTypes[strings.ToUpper(r.OptionType)]:
+	case !validOptionTypes[strings.ToUpper(r.OptionType)]:
 		return fmt.Errorf("%w: option_type %q", errBadJSON, r.OptionType)
 	}
 	return nil
-}
-
-// normalizeFast completes a fast context reply as a full LLMResult: a
-// follow-up with no action is noise; Fast marks it for escalation checks.
-func normalizeFast(res LLMResult) LLMResult {
-	if res.Kind == "follow_up" && (res.Action == "" || res.Action == "none") {
-		res.Kind = "noise"
-	}
-	if res.Action == "" {
-		res.Action = "none"
-	}
-	res.Fast = true
-	return res
 }
 
 // llmRetryTemperature is the temperature of the retry after a rejected
@@ -584,6 +487,10 @@ func strictRefused(body []byte) bool {
 		bytes.Contains(b, []byte("response_schema"))
 }
 
+// refusedFor is how long a company that refuses the key, the credit or the
+// model is not asked again.
+const refusedFor = 10 * time.Minute
+
 // post sends one request.
 func (r *OpenAIReader) post(ctx context.Context, body []byte) (LLMResult, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, r.baseURL+"/chat/completions", bytes.NewReader(body))
@@ -597,10 +504,11 @@ func (r *OpenAIReader) post(ctx context.Context, body []byte) (LLMResult, error)
 		return LLMResult{}, &rateError{wait: 2 * time.Second, err: err}
 	}
 	defer resp.Body.Close()
-	rate := readRate(resp.Header)
+	rate := readRate(resp.Header, strings.HasSuffix(req.URL.Hostname(), "groq.com"))
 	if resp.StatusCode != http.StatusOK {
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 600))
-		err := fmt.Errorf("HTTP %d: %s", resp.StatusCode, b)
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+		b = []byte(llmconf.Redact(string(b), r.apiKey))
+		err := fmt.Errorf("HTTP %d: %s", resp.StatusCode, b[:min(len(b), 600)])
 		if resp.StatusCode == http.StatusBadRequest &&
 			(bytes.Contains(b, []byte("json_validate_failed")) || bytes.Contains(b, []byte("does not match the expected schema"))) {
 			return LLMResult{}, fmt.Errorf("%w: %v", errBadGeneration, err)
@@ -614,9 +522,19 @@ func (r *OpenAIReader) post(ctx context.Context, body []byte) (LLMResult, error)
 		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
 			re := &rateError{wait: retryAfter(resp.Header.Get("Retry-After")), rate: rate, err: err}
 			if resp.StatusCode == http.StatusTooManyRequests {
+				re.limited, re.stated = true, statedWait(resp.Header.Get("Retry-After"), string(b), time.Now())
 				re.dayLimit, re.dayUsed, re.dayWait = parseDayLimit(string(b))
+				if limit, used, wait := parseDayRequests(string(b)); limit > 0 {
+					re.rate.dayReqLimit, re.rate.dayReqLeft, re.dayWait = limit, max(limit-used, 0), wait
+				}
 			}
 			return LLMResult{}, re
+		}
+		switch resp.StatusCode {
+		case http.StatusUnauthorized, http.StatusPaymentRequired, http.StatusForbidden, http.StatusNotFound:
+			// The account, not the message: another company reads it, and
+			// this one is left alone for a while.
+			return LLMResult{}, &rateError{wait: refusedFor, refused: llmconf.StatusText(resp.StatusCode), err: err}
 		}
 		return LLMResult{}, err
 	}
@@ -633,7 +551,7 @@ func (r *OpenAIReader) post(ctx context.Context, body []byte) (LLMResult, error)
 		return LLMResult{}, err
 	}
 	if len(out.Choices) == 0 {
-		return LLMResult{}, fmt.Errorf("%w: no choices", errBadJSON)
+		return LLMResult{Usage: out.Usage}, fmt.Errorf("%w: no choices", errBadJSON)
 	}
 	var res LLMResult
 	content := out.Choices[0].Message.Content
@@ -643,9 +561,9 @@ func (r *OpenAIReader) post(ctx context.Context, body []byte) (LLMResult, error)
 	}
 	if err := json.Unmarshal([]byte(content), &res); err != nil {
 		if out.Choices[0].FinishReason == "length" {
-			return LLMResult{}, fmt.Errorf("%w: %v", errTruncated, err)
+			return LLMResult{Usage: out.Usage}, fmt.Errorf("%w: %v", errTruncated, err)
 		}
-		return LLMResult{}, fmt.Errorf("%w (%s): %v", errBadJSON, out.Choices[0].FinishReason, err)
+		return LLMResult{Usage: out.Usage}, fmt.Errorf("%w (%s): %v", errBadJSON, out.Choices[0].FinishReason, err)
 	}
 	res.Usage, res.rate = out.Usage, rate
 	return res, nil
@@ -659,7 +577,20 @@ var reDayLimit = regexp.MustCompile(`per day \(TPD\): Limit (\d+), Used (\d+)(?:
 // limit 0 when the body is not one. The wait is at least a minute and at
 // most an hour, so a misread never blocks a key for the day.
 func parseDayLimit(body string) (limit, used int, wait time.Duration) {
-	m := reDayLimit.FindStringSubmatch(body)
+	return parsePerDay(reDayLimit, body)
+}
+
+// reDayRequests reads Groq's requests-per-day 429: "on requests per day
+// (RPD): Limit 100, Used 100, Requested 1. Please try again in 14m24s."
+var reDayRequests = regexp.MustCompile(`per day \(RPD\): Limit (\d+), Used (\d+)(?:.*?try again in ([0-9hms.]+))?`)
+
+// parseDayRequests is parseDayLimit for a requests-per-day 429.
+func parseDayRequests(body string) (limit, used int, wait time.Duration) {
+	return parsePerDay(reDayRequests, body)
+}
+
+func parsePerDay(re *regexp.Regexp, body string) (limit, used int, wait time.Duration) {
+	m := re.FindStringSubmatch(body)
 	if m == nil {
 		return 0, 0, 0
 	}
@@ -669,7 +600,36 @@ func parseDayLimit(body string) (limit, used int, wait time.Duration) {
 	return limit, used, min(max(wait, time.Minute), time.Hour)
 }
 
-// retryAfter parses a Retry-After seconds value: 1s to 20s, 3s if absent.
+// reRetryDelay is Gemini's wait in a 429 body; reTryAgain the wait in words
+// ("Please try again in 14m24s", "Please retry in 34.07s", "in 20 seconds").
+var (
+	reRetryDelay = regexp.MustCompile(`"retryDelay":\s*"(\d+(?:\.\d+)?s)"`)
+	reTryAgain   = regexp.MustCompile(`(?i)\b(?:try again|retry) (?:in|after) ((?:\d+(?:\.\d+)? ?(?:milli|ms|[hms]))+)`)
+)
+
+// statedWait is how long a 429 says to wait, in its Retry-After header
+// (seconds or a date) or its body, the longest of them: 1s to 24h, 0 when it
+// does not say.
+func statedWait(header, body string, now time.Time) time.Duration {
+	var wait time.Duration
+	header = strings.TrimSpace(header)
+	if secs, err := strconv.ParseFloat(header, 64); err == nil && secs >= 0 {
+		wait = max(time.Duration(min(secs, 24*60*60)*float64(time.Second)), time.Second)
+	} else if t, err := http.ParseTime(header); err == nil {
+		wait = max(t.Sub(now), time.Second)
+	}
+	for _, re := range []*regexp.Regexp{reRetryDelay, reTryAgain} {
+		if m := re.FindStringSubmatch(body); m != nil {
+			if d, err := time.ParseDuration(strings.ToLower(strings.ReplaceAll(m[1], " ", ""))); err == nil {
+				wait = max(wait, d, time.Second)
+			}
+		}
+	}
+	return min(wait, 24*time.Hour)
+}
+
+// retryAfter is the short wait after an outage (5xx), from the Retry-After
+// seconds: 1s to 20s, 3s if absent.
 func retryAfter(v string) time.Duration {
 	secs, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
 	if err != nil || secs <= 0 {
@@ -706,4 +666,14 @@ func hostOf(baseURL string) string {
 		return u.Host
 	}
 	return baseURL
+}
+
+// extractJSON cuts the first {...} object out of s (models sometimes wrap
+// it in prose or a code fence).
+func extractJSON(s string) string {
+	i, j := strings.IndexByte(s, '{'), strings.LastIndexByte(s, '}')
+	if i < 0 || j < i {
+		return s
+	}
+	return s[i : j+1]
 }

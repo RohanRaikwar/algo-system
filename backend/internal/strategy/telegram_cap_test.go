@@ -48,8 +48,9 @@ func TestTGEntryCap(t *testing.T) {
 	}
 }
 
-// On Active the buy goes out in the same step, never waiting for our
-// premium feed: no tick seen yet, or a premium under the stop.
+// On Active the buy goes out in the same step, also with a premium under
+// the stop. With no price of the contract yet it waits TGPriceWait for one,
+// then buys all the same (BuyUnpriced), once.
 func TestTGEntryCapActiveNoWait(t *testing.T) {
 	newCap := func(t *testing.T) *TelegramSignal {
 		s := NewTelegramSignal("TG_TCI", 65, TelegramSignalConfig{MaxPriceGapPct: 40, ArmFor: 15 * time.Minute, WaitActive: true, EntryCapPaise: 100})
@@ -62,7 +63,14 @@ func TestTGEntryCapActiveNoWait(t *testing.T) {
 
 	s := newCap(t)
 	sig, res, err := s.FollowUp(active)
-	if err != nil || res != "ENTERED" || sig == nil || sig.Price != 12000 || sig.EntryTriggerPaise != 0 || sig.EntryLimitPaise != 12100 {
+	if err != nil || res != "ACTIVE" || sig != nil || !s.AwaitsPrice("1:9") {
+		t.Fatalf("no premium seen: %+v %s %v", sig, res, err)
+	}
+	sig = s.BuyUnpriced("1:9", tgT0)
+	if s.BuyUnpriced("1:9", tgT0) != nil || s.AwaitsPrice("1:9") {
+		t.Fatal("bought twice")
+	}
+	if sig == nil || sig.Price != 12000 || sig.EntryTriggerPaise != 0 || sig.EntryLimitPaise != 12100 {
 		t.Fatalf("no premium seen: %+v %s %v", sig, res, err)
 	}
 
@@ -92,6 +100,7 @@ func TestTGEditBeforeAndAfterFill(t *testing.T) {
 		if _, err := s.Arm(tgArm()); err != nil {
 			t.Fatal(err)
 		}
+		s.OnTick(tgTick("45001", 12000, time.Second))
 		if sig, _, err := s.FollowUp(tgFollow(9, model.TGActivate, 0)); err != nil || sig == nil {
 			t.Fatalf("active: %v", err)
 		}
@@ -211,6 +220,7 @@ func TestTGLateFillKeepsLevels(t *testing.T) {
 		if _, err := s.Arm(a); err != nil {
 			t.Fatal(err)
 		}
+		s.OnTick(tgTick("45001", 12000, time.Second))
 		if sig, _, err := s.FollowUp(tgFollow(9, model.TGActivate, 0)); err != nil || sig == nil {
 			t.Fatalf("active: %v", err)
 		}
@@ -306,6 +316,7 @@ func TestTGSetTargets(t *testing.T) {
 	if a := s.Arms()[0]; len(a.Call.Targets) != 2 || a.Call.TargetsDefault {
 		t.Fatalf("arm %+v", a.Call)
 	}
+	s.OnTick(tgTick("45001", 12000, time.Second))
 	sig, _, _ := s.FollowUp(tgFollow(9, model.TGActivate, 0))
 	if p := s.Position(); p.Target != 13000 || len(p.Targets) != 2 || sig.TargetPaise != 16000 {
 		t.Fatalf("bought %+v sig target %d", p, sig.TargetPaise)
@@ -314,6 +325,7 @@ func TestTGSetTargets(t *testing.T) {
 	// Bought late (fill 127): new targets are used exactly as sent.
 	s = newS()
 	s.Arm(def)
+	s.OnTick(tgTick("45001", 12000, time.Second))
 	s.FollowUp(tgFollow(9, model.TGActivate, 0))
 	s.FillEntry(SideCall, 12700)
 	if _, res, err := s.FollowUp(set(14000, 16000)); err != nil || res != TGTargetsSet {
@@ -398,6 +410,7 @@ func TestTGEarlyFillLowersStop(t *testing.T) {
 			t.Fatal(err)
 		}
 		s.OnTick(tgTick("45001", 11600, time.Minute))
+		s.OnTick(tgTick("45001", 12000, time.Second))
 		if sig, _, err := s.FollowUp(tgFollow(9, model.TGActivate, 0)); err != nil || sig == nil {
 			t.Fatalf("active: %v", err)
 		}

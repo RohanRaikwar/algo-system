@@ -29,7 +29,7 @@ func TestLLMNormalize(t *testing.T) {
 	for i, c := range cases {
 		r := c.in
 		r.normalize()
-		err := r.valid(false)
+		err := r.valid()
 		if c.wantBad {
 			if !errors.Is(err, errBadJSON) {
 				t.Errorf("%d: %+v valid, want bad", i, r)

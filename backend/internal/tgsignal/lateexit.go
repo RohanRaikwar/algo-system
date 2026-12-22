@@ -24,7 +24,7 @@ import (
 func (r *router) tooOld(m inMsg, entry Entry, now time.Time, show bool) {
 	h := r.h
 	entry.Verdict = VerdictOld
-	late := (exitLike(m.Text, LLMResult{}) || saysCancel(m.Text)) && !h.wasSeen(seenKey(m))
+	late := (exitLike(m.Text, LLMResult{}) || saysCancel(m.Text)) && !h.isLatestText(m)
 	if late && !h.firstSeen("late#"+seenKey(m), now) {
 		return // the other source's copy: reported already
 	}
@@ -104,7 +104,7 @@ func (r *router) lateExitSell(m inMsg, entry Entry, now time.Time) bool {
 	if tc == nil || link != linkReply || !h.ctxs.isHeld(tc) {
 		return false
 	}
-	if !h.firstSeen(seenKey(m), now) {
+	if !h.newText(m, now) {
 		return true // the other source's copy
 	}
 	it := r.newItem(m, now, entry)

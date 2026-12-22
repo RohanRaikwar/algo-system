@@ -18,7 +18,7 @@ import (
 // minutes idle, so a call could reach us minutes late. The poller asks
 // every TG_POLL_INTERVAL for each followed channel, with its own pts,
 // and hands what it finds to the same onMessage path; the router's
-// firstSeen drops whichever copy (push or poll) comes second.
+// newText drops whichever copy (push or poll) comes second.
 
 // diffAPI is the one Telegram call the poller makes per tick.
 type diffAPI interface {
@@ -75,6 +75,9 @@ const (
 	pollRecoverEvery = 10 * time.Minute
 	pollRecoverStep  = 0.5
 	pollMinRPS       = 1.0
+	// pollColdShare of the budget is kept for cold channels when they need
+	// it: a new call there is worthless after TG_MAX_AGE.
+	pollColdShare = 0.25
 )
 
 func newPollBudget(rps float64, every, cold time.Duration) pollBudget {
@@ -104,13 +107,19 @@ func (b *pollBudget) recover(now time.Time) {
 }
 
 // intervals is how often a hot and a cold channel is asked with nHot and
-// nCold channels: hot every b.every unless the budget cannot carry them
-// (then they share it), cold sharing what is left and never more often
-// than b.cold.
+// nCold channels: hot every b.every unless their share of the budget cannot
+// carry them (then they stretch), cold sharing what is left and never more
+// often than b.cold. Cold channels keep pollColdShare of the budget, or
+// what they need at b.cold when that is less.
 func (b *pollBudget) intervals(nHot, nCold int) (hot, cold time.Duration) {
 	hot = max(b.every, time.Millisecond)
-	if nHot > 0 && float64(nHot)/hot.Seconds() > b.rps {
-		hot = time.Duration(float64(nHot) / b.rps * float64(time.Second))
+	forHot := b.rps
+	if nCold > 0 {
+		need := float64(nCold) / max(b.cold, hot).Seconds()
+		forHot -= min(need, b.rps*pollColdShare)
+	}
+	if nHot > 0 && float64(nHot)/hot.Seconds() > forHot {
+		hot = time.Duration(float64(nHot) / forHot * float64(time.Second))
 	}
 	cold = max(b.cold, hot)
 	if nCold > 0 {
@@ -371,6 +380,8 @@ func (svc *Service) runPoller(ctx context.Context, api *tg.Client) {
 	}
 	var errMu sync.Mutex
 	lastErr := time.Time{}
+	var slow pollSlow
+	lastSlow := time.Time{}
 	for ctx.Err() == nil {
 		now := time.Now()
 		p.mu.Lock()
@@ -383,6 +394,9 @@ func (svc *Service) runPoller(ctx context.Context, api *tg.Client) {
 			go func() {
 				wait, err := p.pollChannel(ctx, c)
 				p.done(c, time.Now(), wait)
+				if err == nil && svc.status != nil {
+					svc.status.polled(time.Now())
+				}
 				if wait > 0 {
 					log.Printf("[tgsignal] ⚠️ channel poll: FLOOD_WAIT %s on channel %d: paused, budget halved", wait, c.id)
 				}
@@ -394,6 +408,17 @@ func (svc *Service) runPoller(ctx context.Context, api *tg.Client) {
 				}
 			}()
 		}
+		if now.Sub(lastSlow) >= 10*time.Second {
+			lastSlow = now
+			_, _, cold, _, _ := p.state()
+			market := svc.cfg.pollInterval(now) == svc.cfg.PollInterval
+			if msg := slow.check(cold, svc.cfg.MaxAge, market); msg != "" {
+				log.Printf("[tgsignal] ⚠️ %s", msg)
+				if svc.h.alert != nil {
+					svc.h.alert(msg)
+				}
+			}
+		}
 		if svc.cfg.CatchUp {
 			pos.save(ctx, p, now)
 		}
@@ -401,6 +426,23 @@ func (svc *Service) runPoller(ctx context.Context, api *tg.Client) {
 			return
 		}
 	}
+}
+
+// pollSlow reports, once per spell, that quiet channels are asked too
+// rarely: a call only the poll finds comes near TG_MAX_AGE, after which it
+// is not traded.
+type pollSlow struct{ told bool }
+
+func (s *pollSlow) check(cold, maxAge time.Duration, market bool) string {
+	switch {
+	case !market || cold <= maxAge/2:
+		s.told = false
+	case !s.told:
+		s.told = true
+		return fmt.Sprintf("Telegram: channels without an open call are read only every %s (a call older than %s is not traded): too many channels for TG_POLL_RPS, or a FLOOD_WAIT",
+			cold.Round(time.Second), maxAge)
+	}
+	return ""
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) bool {

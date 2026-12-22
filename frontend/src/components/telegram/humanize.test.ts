@@ -84,6 +84,14 @@ group('wait for Active', () => {
         expect(describe('DROPPED', 'expired: no Active from the caller within 1h30m0s (entry 10500)')).toBe(
             'Dropped: the caller did not confirm (Active) within 1 h 30 min. Entry was ₹105.00.');
         expect(stepName('AT_STOP_WAITING')).toBe('Price at stop');
+        expect(describe('NO_PRICE_CHECK', 'no price of NIFTY06OCT2624500CE within 2s of Active')).toBe(
+            "No live price of NIFTY06OCT2624500CE within 2 s of the caller's Active: buying at the limit without checking the price.");
+    });
+
+    it('replaced and re-armed calls', () => {
+        expect(describe('SUPERSEDED', 'replaced by call 42:9 on the same contract NIFTY06OCT2624500CE')).toContain('only if the caller replies');
+        expect(describe('ARMED', "stopped out before the caller's Active: waits for the caller's Active until 11:30")).toBe(
+            'Sold. Bought again only if the caller posts "Active" or a price before 11:30.');
     });
 
     it('past candles and unfilled orders', () => {

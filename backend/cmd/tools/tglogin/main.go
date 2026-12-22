@@ -41,7 +41,7 @@ func main() {
 	useQR := flag.Bool("qr", false, "log in by scanning a QR code (Settings → Devices → Link Desktop Device)")
 	qrPNG := flag.String("qr-png", "data/tg-login-qr.png", "also write the QR code to this PNG")
 	check := flag.Bool("check", false, "verify the saved session (and chats) without logging in")
-	checkLLM := flag.Bool("llm", false, "with -check: also verify TG_LLM_* (API key and model)")
+	checkLLM := flag.Bool("llm", false, "with -check: also verify the dashboard's LLM companies (key and model)")
 	export := flag.Bool("export", false, "print the session file as base64 (for TG_SESSION_B64)")
 	flag.Parse()
 
@@ -201,7 +201,7 @@ func printQR(c *qr.Code) {
 
 // runCheck verifies the saved session can be used as is: authorized, and
 // every TG_CHAT_IDS chat visible. It never prompts or logs in. With llm it
-// also checks the LLM API key and model.
+// also checks each LLM company set up on the dashboard.
 func runCheck(cfg tgsignal.Config, client *telegram.Client, llm bool) error {
 	if _, err := os.Stat(cfg.SessionPath); err != nil {
 		return fmt.Errorf("no session at %s", cfg.SessionPath)
@@ -234,14 +234,16 @@ func runCheck(cfg tgsignal.Config, client *telegram.Client, llm bool) error {
 		return err
 	}
 	if llm {
-		if cfg.LLMAPIKey == "" || cfg.LLMModel == "" {
-			return fmt.Errorf("LLM: TG_LLM_API_KEY and TG_LLM_MODEL are required")
-		}
-		r := tgsignal.NewOpenAIReader(cfg.LLMBaseURL, cfg.LLMAPIKey, cfg.LLMModel, cfg.LLMReason)
-		if err := r.CheckModel(ctx); err != nil {
+		names, readers, err := tgsignal.LoadLLMReaders(ctx, cfg)
+		if err != nil {
 			return fmt.Errorf("LLM: %w", err)
 		}
-		fmt.Printf("OK  LLM: %s served at %s, key accepted\n", cfg.LLMModel, cfg.LLMBaseURL)
+		for i, r := range readers {
+			if err := r.CheckModel(ctx); err != nil {
+				return fmt.Errorf("LLM %s: %w", names[i], err)
+			}
+			fmt.Printf("OK  LLM: %s serves %s\n", names[i], r.ModelName())
+		}
 	}
 	return nil
 }

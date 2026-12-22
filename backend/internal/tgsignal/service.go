@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 	"trading-systemv1/internal/clockcheck"
+	"trading-systemv1/internal/heartbeat"
 
 	"github.com/go-redis/redis/v8"
 	"github.com/gotd/td/session"
@@ -48,6 +49,8 @@ type Service struct {
 	// backup mirrors the followed-channel list to durable cross-VM storage
 	// (MEGA) and restores it on a fresh Redis; nil without MEGA credentials.
 	backup channelStore
+	// companies keeps the LLM companies of the dashboard current.
+	companies *llmCompanies
 	// lexBackup does the same for the learnt lexicon shapes (tgsignal:lexlearn).
 	lexBackup channelStore
 	// lexBackupLast is the last learnt-shape blob mirrored to MEGA, so an
@@ -77,23 +80,10 @@ func New(cfg Config) (*Service, error) {
 		log.Printf("[tgsignal] ☁️ channel list + learnt lexicon backed up to MEGA (mega:/%s/state/)", cfg.MegaRootDir)
 	}
 
-	var reader CallReader
-	if cfg.LLM {
-		r := NewOpenAIReader(cfg.LLMBaseURL, cfg.LLMAPIKey, cfg.LLMModel, cfg.LLMReason)
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		err := r.CheckModel(ctx)
-		cancel()
-		if err != nil {
-			return nil, fmt.Errorf("LLM %s: %w", cfg.LLMBaseURL, err)
-		}
-		reader = r
-		log.Printf("[tgsignal] 🧠 LLM reader on: %s at %s", cfg.LLMModel, cfg.LLMBaseURL)
-	} else {
-		log.Printf("[tgsignal] LLM reader off (TG_LLM=off): regex only, follow-ups ignored")
-	}
 	svc.out = newOutbox(svc.sendItem, svc.noteOutbox)
 	svc.status = newStatusTracker(cfg)
-	svc.h = newHandler(cfg, reader, journal, svc.publishCall, svc.publishFollowUp)
+	svc.h = newHandler(cfg, nil, journal, svc.publishCall, svc.publishFollowUp)
+	svc.h.ctxs.onDiff = svc.sendStateDiff
 	svc.h.prepare = svc.publishPrepare
 	svc.h.started, svc.h.lateExitMax = time.Now(), cfg.LateExitMax
 	svc.h.status, svc.h.sink = svc.status, svc.showMessage
@@ -114,49 +104,13 @@ func New(cfg Config) (*Service, error) {
 			}
 			return downloadPhoto(ctx, api, ref)
 		},
-		ocr:       tesseractOCR(),
-		maxPerDay: cfg.VisionMaxPerDay,
+		ocr: tesseractOCR(),
 	}
 	svc.status.img = svc.h.img
-	if cfg.VisionModel != "" {
-		v := newVisionReader(cfg.VisionBaseURL, cfg.VisionAPIKey, cfg.VisionModel)
-		svc.h.img.vision = v.Read
-	}
-	log.Printf("[tgsignal] 🖼 images of vision chats: OCR %v, vision model %q (max %d/chat/day)",
-		svc.h.img.ocr != nil, cfg.VisionModel, cfg.VisionMaxPerDay)
-	if cfg.LLM {
-		for _, e := range cfg.LLMExtra {
-			e = e.withDefaults(cfg)
-			reason := ""
-			if e.Model == cfg.LLMModel {
-				reason = cfg.LLMReason // reasoning_effort only for the same model
-			}
-			r := NewOpenAIReader(e.BaseURL, e.APIKey, e.Model, reason)
-			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			err := r.CheckModel(ctx)
-			cancel()
-			if err != nil {
-				log.Printf("[tgsignal] ⚠️ LLM %s (%s at %s) skipped: %v", e.Env, e.Model, e.BaseURL, err)
-				continue
-			}
-			name := hostOf(e.BaseURL) + " " + e.Env
-			svc.h.sched.addProvider(name, r, llmLimits{TPM: e.TPM, RPM: e.RPM, TPD: e.TPD})
-			log.Printf("[tgsignal] 🧠 LLM %s: %s at %s (%d tokens/min)", e.Env, e.Model, e.BaseURL, e.TPM)
-		}
-	}
-	if cfg.ctxOn() {
-		e := cfg.ctxEndpoint()
-		r := NewFastContextReader(e.BaseURL, e.APIKey, e.Model, cfg.LLMCtxReason)
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		err := r.CheckModel(ctx)
-		cancel()
-		if err != nil {
-			log.Printf("[tgsignal] ⚠️ fast context LLM %s at %s skipped (main model reads context): %v", e.Model, e.BaseURL, err)
-		} else {
-			svc.h.setContextReader(hostOf(e.BaseURL)+" ctx", r, llmLimits{TPM: e.TPM, RPM: e.RPM, Workers: cfg.LLMWorkers})
-			log.Printf("[tgsignal] ⚡ fast context LLM: %s at %s (%d tokens/min)", e.Model, e.BaseURL, e.TPM)
-		}
-	}
+	log.Printf("[tgsignal] 🖼 call screenshots: local OCR %v", svc.h.img.ocr != nil)
+	svc.companies = newLLMCompanies(cfg, svc.rdb, svc.h.sched)
+	svc.h.remote = newLLMRemote(svc.rdb, svc.h.sched)
+	svc.status.remote, svc.status.llmOn = svc.h.remote, svc.h.llmOn
 	return svc, nil
 }
 
@@ -278,7 +232,11 @@ func (svc *Service) Run(ctx context.Context) error {
 	go svc.lexBackupLoop(ctx)
 	go svc.outcomeLoop(ctx)
 	go svc.out.run(ctx)
+	svc.h.sayNoQuota()
+	go svc.h.remote.run(ctx)
+	go svc.companies.run(ctx)
 	go svc.statusLoop(ctx)
+	go heartbeat.NewPublisher(heartbeat.TGSignal, svc.rdb).Run(ctx)
 	defer svc.publishStatus() // final "disconnected" state
 
 	d := tg.NewUpdateDispatcher()
@@ -327,6 +285,7 @@ func (svc *Service) Run(ctx context.Context) error {
 		svc.status.telegramUp(name, time.Now())
 		svc.publishStatus()
 		svc.api.Store(client.API())
+		svc.waitLLM(ctx, llmStartWait)
 		pollCtx, stopPoll := context.WithCancel(ctx)
 		defer stopPoll()
 		go svc.pollerLoop(pollCtx, client.API())
@@ -335,6 +294,22 @@ func (svc *Service) Run(ctx context.Context) error {
 		svc.status.telegramDown(err)
 		return err
 	})
+}
+
+// llmStartWait is how long the first messages wait for the LLM settings.
+const llmStartWait = 5 * time.Second
+
+// waitLLM waits until the LLM companies are known, so the messages caught up
+// after a restart are read by it, at most max: an exit must not wait for MEGA.
+func (svc *Service) waitLLM(ctx context.Context, max time.Duration) {
+	t := time.NewTimer(max)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+	case <-svc.companies.first:
+	case <-t.C:
+		log.Printf("[tgsignal] ⚠️ LLM settings not read after %s: starting on the built-in rules", max)
+	}
 }
 
 func (svc *Service) onMessage(_ context.Context, m tg.MessageClass, edited bool) {
@@ -380,10 +355,13 @@ func toInMsg(msg *tg.Message, edited bool) (inMsg, bool) {
 	default:
 		return in, false
 	}
+	if ed, ok := msg.GetEditDate(); ok {
+		in.Version = time.Unix(int64(ed), 0)
+	}
 	if edited {
 		in.Posted = in.Sent
-		if ed, ok := msg.GetEditDate(); ok {
-			in.Sent = time.Unix(int64(ed), 0)
+		if !in.Version.IsZero() {
+			in.Sent = in.Version
 		}
 	}
 	if r, ok := msg.ReplyTo.(*tg.MessageReplyHeader); ok {
@@ -476,6 +454,7 @@ func (svc *Service) statusLoop(ctx context.Context) {
 	t := time.NewTicker(15 * time.Second)
 	defer t.Stop()
 	for {
+		svc.readStateDiffs(ctx)
 		svc.publishStatus()
 		select {
 		case <-ctx.Done():

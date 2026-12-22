@@ -50,8 +50,10 @@ start api_gateway
 # loop, so a cancelled Telegram session or a bad LLM key never takes the
 # trading services down through wait -n. The session is seeded from
 # TG_SESSION_B64 on a fresh volume (/app/data/tg.session) and reused after.
-if [ -n "${TG_API_ID:-}" ]; then
-  echo "[entrypoint] starting tgsignal (retry loop)"
+# llmreader owns the LLM keys and queue. tgsignal reads by itself while it is
+# down, so it runs in the same kind of retry loop.
+run_retrying() {
+  echo "[entrypoint] starting $1 (retry loop)"
   (
     trap 'kill -TERM "$child" 2>/dev/null; wait "$child"; exit 0' TERM INT
     # Restart fast (2s), doubling to 60s while it keeps failing, so one
@@ -60,18 +62,23 @@ if [ -n "${TG_API_ID:-}" ]; then
     delay=2
     while true; do
       started=$(date +%s)
-      /app/bin/tgsignal &
+      "/app/bin/$1" &
       child=$!
       wait "$child"
       code=$?
       if [ $(( $(date +%s) - started )) -ge 300 ]; then delay=2; fi
-      echo "[entrypoint] tgsignal exited with code ${code}; retrying in ${delay}s"
+      echo "[entrypoint] $1 exited with code ${code}; retrying in ${delay}s"
       sleep "$delay" &
       wait $!
       delay=$(( delay * 2 )); if [ "$delay" -gt 60 ]; then delay=60; fi
     done
   ) &
   pids+=("$!")
+}
+
+if [ -n "${TG_API_ID:-}" ]; then
+  run_retrying llmreader
+  run_retrying tgsignal
 else
   echo "[entrypoint] TG_API_ID not set; tgsignal not started"
 fi

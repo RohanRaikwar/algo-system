@@ -27,6 +27,17 @@ describe('tradeStatus', () => {
         expect(tradeStatus([ev('ARMED'), ev('ENTERED'), ev('FIRST_TICK')]).label).toBe('In trade');
     });
 
+    it('stopped out and replaced calls wait for the caller', () => {
+        const stopped = [ev('ARMED'), ev('ENTERED'), ev('FILLED'), ev('EXIT', 'TG SL premium=100 sl=103 entry=105'),
+            ev('ARMED', "stopped out before the caller's Active: waits for the caller's Active until 11:30")];
+        expect(tradeStatus(stopped)).toEqual({ label: 'Stopped out, waiting for caller', tone: 'warn', open: true });
+        expect(tradeStatus([...stopped, ev('ACTIVE')]).label).toBe('Confirmed, buying');
+        expect(tradeStatus([...stopped, ev('DROPPED')]).label).toBe('Dropped');
+        const replaced = [ev('ARMED'), ev('SUPERSEDED', 'replaced by call 42:9 on the same contract X')];
+        expect(tradeStatus(replaced)).toEqual({ label: 'Replaced by newer call', tone: 'muted', open: false });
+        expect(tradeStatus([...replaced, ev('ARMED', 'the caller replied to the replaced call'), ev('ACTIVE')]).label).toBe('Confirmed, buying');
+    });
+
     it('uses the verdict when there is no event', () => {
         expect(tradeStatus([], 'DISAGREE').label).toBe('Not taken: readers disagree');
         expect(tradeStatus([], 'SENT').open).toBe(true);

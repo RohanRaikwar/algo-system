@@ -51,6 +51,8 @@ export interface Group {
     openTrades: number;
 }
 
+/** Bought on price and stopped out: bought again only on the caller's Active or price. */
+const STOPPED_WAITING = 'Stopped out, waiting for caller';
 const NOT_FILLED: TradeStatus = { label: 'Not filled', tone: 'muted', open: false };
 
 /**
@@ -84,6 +86,10 @@ export function tradeStatus(events: TradeEvent[], verdict = 'SENT'): TradeStatus
             case 'ARMED':
             case 'REPLACED':
                 // A re-arm (edit) after a drop or refusal waits again; it never undoes a held position.
+                if (st?.label === 'Stopped out' && /waits for the caller's Active/.test(e.detail)) {
+                    st = { label: STOPPED_WAITING, tone: 'warn', open: true };
+                    break;
+                }
                 if (!st?.open || st.label === 'Waiting for entry' || st.label === 'Waiting for caller') {
                     st = / for Active$/.test(e.detail)
                         ? { label: 'Waiting for caller', tone: 'accent', open: true }
@@ -91,7 +97,7 @@ export function tradeStatus(events: TradeEvent[], verdict = 'SENT'): TradeStatus
                 }
                 break;
             case 'ACTIVE':
-                if (!st || st.label === 'Waiting for caller' || st.label === 'Waiting for entry') st = { label: 'Confirmed, buying', tone: 'accent', open: true };
+                if (!st || st.label === 'Waiting for caller' || st.label === 'Waiting for entry' || st.label === STOPPED_WAITING) st = { label: 'Confirmed, buying', tone: 'accent', open: true };
                 break;
             case 'FIRST_TICK':
                 if (!st) st = { label: 'Waiting for entry', tone: 'accent', open: true };
@@ -117,6 +123,9 @@ export function tradeStatus(events: TradeEvent[], verdict = 'SENT'): TradeStatus
                     else if (kind === 'stop') st = { label: 'Stopped out', tone: 'loss', open: false };
                     else st = { label: 'Closed', tone: 'warn', open: false };
                 }
+                break;
+            case 'SUPERSEDED':
+                st = { label: 'Replaced by newer call', tone: 'muted', open: false };
                 break;
             case 'DROPPED':
                 st = { label: 'Dropped', tone: 'loss', open: false };

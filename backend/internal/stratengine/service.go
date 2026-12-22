@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"trading-systemv1/config"
 	"trading-systemv1/internal/heartbeat"
 	"trading-systemv1/internal/instruments"
 	"trading-systemv1/internal/markethours"
@@ -116,6 +117,10 @@ type Service struct {
 	orderQueues   map[string]chan strategy.Signal
 	orderRunner   func(context.Context, strategy.Signal) // nil = executeAndPersist
 
+	// tgStates follows each call in the shared state machine, compared
+	// with the strategies only (tg_stateshadow.go).
+	tgStates tgStateShadow
+
 	// parkMu makes loading and arming the parked calls one step against a
 	// caller's cancel (cancelParked).
 	parkMu sync.Mutex
@@ -169,7 +174,7 @@ func New(cfg Config) (*Service, error) {
 		tickCh:         make(chan model.Tick, 10000),
 		snapReq:        make(chan struct{}, 1),
 		reportCh:       make(chan func(), reportQueueDepth),
-		liveOrdersView: liveOrdersView{liveOrders: make(map[string]*liveOrderRuntime)},
+		liveOrdersView: liveOrdersView{liveOrders: make(map[string]*liveOrderRuntime), liveOrdersDirty: make(chan struct{}, 1)},
 	}
 
 	if err := svc.openIO(cfg); err != nil {
@@ -293,6 +298,8 @@ func (svc *Service) buildExecution(cfg Config) {
 		FreezeQty:            cfg.FreezeQty,
 		MaxDayLossPaise:      cfg.LiveMaxDayLossPaise,
 		MaxDayLossTotalPaise: cfg.LiveMaxDayLossTotalPaise,
+		MaxOpenTrades:        cfg.MaxOpenTrades,
+		MaxSameContract:      cfg.MaxSameContract,
 		RequireJournal:       cfg.LiveOrders,
 		ProtectionMode:       cfg.ProtectionMode,
 		ExitModifiesStop:     cfg.ExitModifiesStop,
@@ -392,6 +399,7 @@ func (svc *Service) Run(ctx context.Context) error {
 	// ── Start tick router (tickCh → strategies for live SL + FNO LTP tracking) ──
 	tfTickCh := make(chan model.Tick, 10000)
 	go svc.tickRouterLoop(ctx, tfTickCh)
+	go svc.liveOrdersLoop(ctx)
 	go svc.tfEngine.RunTicks(ctx, tfTickCh)
 
 	// ── Start signal processor (signals → journal + notify + orders) ──
@@ -417,6 +425,10 @@ func (svc *Service) Run(ctx context.Context) error {
 		go svc.startCandleSession(ctx)
 		go svc.tgPrepareLoop(ctx)
 		go svc.startTGReaders(ctx)
+		go svc.tgStateLoop(ctx)
+		if config.GetEnv("TG_API_ID", "") != "" && svc.redisWriter != nil {
+			go svc.tgHealthLoop(ctx)
+		}
 	}
 
 	// ── Unified exit layer: minute evaluation + config reload ──
@@ -483,18 +495,17 @@ func (svc *Service) tickRouterLoop(ctx context.Context, tfTickCh chan<- model.Ti
 			if !ok {
 				return
 			}
-			// Update FNO LTP tracker
+			// Memory only from here on: a stop must never wait for Redis.
 			svc.orderExecutor.UpdateLTP(tick)
-			svc.updateLiveOrdersFromTick(ctx, tick)
-			svc.exitPolicyTick(tick)
-			svc.pastBook.tick(pastKey(tick.Exchange, tick.Token), tick.Price, tick.CanonicalTS())
-
-			// Forward to strategy engine for index SL checks
+			// Strategies first: they check the held trades' stops.
 			select {
 			case tfTickCh <- tick:
 			default:
 				// drop if channel full
 			}
+			svc.exitPolicyTick(tick)
+			svc.pastBook.tick(pastKey(tick.Exchange, tick.Token), tick.Price, tick.CanonicalTS())
+			svc.updateLiveOrdersFromTick(tick)
 		}
 	}
 }

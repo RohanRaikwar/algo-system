@@ -61,6 +61,7 @@ func TestEveryChannelClassified(t *testing.T) {
 	}
 	internal := []string{
 		model.TGChannelsChannel, model.TGLexLearnChannel,
+		model.LLMReadChannel, model.LLMReplyChannel, model.LLMStatusChannel,
 		model.MarketStateChannel, model.PosContextChannel, model.ExitRequestChannel, model.PositionCommandChannel, model.TGSignalChannel, model.TGPrepareChannel, model.TGFollowUpChannel, model.TGOutcomeChannel,
 		model.TGSignalStream, model.TGFollowUpStream, model.TGOutcomeStream, model.TGEventStream,
 		model.TradingConfigChannel, model.ExitPolicyReloadChannel,

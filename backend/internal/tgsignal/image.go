@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log"
 	"regexp"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -26,8 +25,7 @@ import (
 //	same bytes seen today     ─▶ skipped (a repost)
 //	local OCR (tesseract)     ─▶ result/promo text: noted, no part
 //	                             a contract: its line joins the call text
-//	vision model              ─▶ only when OCR finds no contract, capped
-//	                             per chat a day
+//	                             no contract: noted, the call is not traded
 //
 // The joined call is the text post's call and goes through the text
 // pipeline (regex, LLM check, the channel's wait-for-Active). An image is
@@ -35,11 +33,9 @@ import (
 
 // imageTools are the image tiers; nil fields are off.
 type imageTools struct {
-	fetch     func(ctx context.Context, ref *photoRef) ([]byte, error)
-	ocr       imageOCR
-	vision    func(ctx context.Context, img []byte) (visionRead, error)
-	maxPerDay int // vision reads per chat a day (0 = no cap)
-	queueCap  int // images waiting for a worker (0 = imageQueueCap)
+	fetch    func(ctx context.Context, ref *photoRef) ([]byte, error)
+	ocr      imageOCR
+	queueCap int // images waiting for a worker (0 = imageQueueCap)
 
 	start sync.Once
 	queue chan imageJob
@@ -47,7 +43,6 @@ type imageTools struct {
 	mu      sync.Mutex
 	day     string
 	seen    map[[32]byte]bool // image bytes read today
-	reads   map[int64]int     // vision reads per chat today
 	ocrs    int               // OCR runs today
 	dropped int               // images not read today: queue full
 	queued  int               // images waiting now
@@ -70,7 +65,7 @@ type imageJob struct {
 // newDay resets the daily sets. The caller holds mu.
 func (t *imageTools) newDay(now time.Time) {
 	if d := now.Format("2006-01-02"); d != t.day {
-		t.day, t.seen, t.reads = d, map[[32]byte]bool{}, map[int64]int{}
+		t.day, t.seen = d, map[[32]byte]bool{}
 		t.ocrs, t.dropped = 0, 0
 	}
 }
@@ -88,31 +83,12 @@ func (t *imageTools) firstSight(img []byte, now time.Time) bool {
 	return true
 }
 
-// takeVision books one vision read for chat; false past the cap.
-func (t *imageTools) takeVision(chat int64, now time.Time) bool {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.newDay(now)
-	if t.maxPerDay > 0 && t.reads[chat] >= t.maxPerDay {
-		return false
-	}
-	t.reads[chat]++
-	return true
-}
-
 // imageStats is the image read's state for the dashboard.
 func (t *imageTools) stats(now time.Time) model.TGImageStatus {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.newDay(now)
-	s := model.TGImageStatus{OCRToday: t.ocrs, DroppedToday: t.dropped, Queue: t.queued, OCR: t.ocr != nil, Vision: t.vision != nil}
-	if len(t.reads) > 0 {
-		s.VisionToday = make(map[string]int, len(t.reads))
-		for chat, n := range t.reads {
-			s.VisionToday[strconv.FormatInt(chat, 10)] = n
-		}
-	}
-	return s
+	return model.TGImageStatus{OCRToday: t.ocrs, DroppedToday: t.dropped, Queue: t.queued, OCR: t.ocr != nil}
 }
 
 // reImageResult is a report of a past trade or an ad, on a caption or in
@@ -194,7 +170,7 @@ func (r *router) readQueued(j imageJob) {
 	t.mu.Lock()
 	t.queued--
 	t.mu.Unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), 2*visionTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), photoTimeout)
 	img, err := t.fetch(ctx, m.Photo)
 	cancel()
 	if err != nil {
@@ -208,7 +184,8 @@ func (r *router) readQueued(j imageJob) {
 	r.readImageText(m, img, j.now)
 }
 
-// readImageText runs the OCR tier, then the vision tier if needed.
+// readImageText reads img with local OCR and joins the contract it names to
+// the call text.
 func (r *router) readImageText(m inMsg, img []byte, now time.Time) {
 	t := r.h.img
 	var text string
@@ -236,37 +213,11 @@ func (r *router) readImageText(m inMsg, img []byte, now time.Time) {
 			return
 		}
 	}
-	r.visionTier(m, img, now)
-}
-
-// visionTier asks the model for the contract of a paired screenshot OCR
-// found none in (or any paired image when OCR is off), within the daily cap.
-func (r *router) visionTier(m inMsg, img []byte, now time.Time) {
-	t := r.h.img
-	if t.vision == nil {
-		r.imageNote(m, "no contract read (no vision model)")
-		return
+	why := "no contract read by OCR"
+	if t.ocr == nil {
+		why = "no contract read (tesseract not installed)"
 	}
-	if !t.takeVision(m.ChatID, now) {
-		r.imageNote(m, fmt.Sprintf("vision cap reached (%d today)", t.maxPerDay))
-		return
-	}
-	start := time.Now()
-	ctx, cancel := context.WithTimeout(context.Background(), 2*visionTimeout)
-	defer cancel()
-	res, err := t.vision(ctx, img)
-	if err != nil {
-		r.imageNote(m, "vision: "+err.Error())
-		return
-	}
-	log.Printf("[tgsignal] 🖼 image %d:%d vision %dms: kind=%s conf=%s %q", m.ChatID, m.MsgID,
-		time.Since(start).Milliseconds(), res.Kind, res.Confidence, res.contract())
-	switch k := strings.ToLower(strings.TrimSpace(res.Kind)); {
-	case k == "result" || k == "promo":
-		r.imageNote(m, "vision: "+k+", no part of a call")
-	case !r.contractPart(m, res.contract(), "vision", now):
-		r.imageNote(m, "vision: no contract")
-	}
+	r.imageNote(m, why)
 }
 
 // contractPart adds text as the image's contract fragment when it names

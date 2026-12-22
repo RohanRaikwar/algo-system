@@ -358,6 +358,8 @@ export interface TelegramStatus {
         last_read_at?: string;
         last_error?: string;
         reads_today: number;
+        /** llmreader service: up = it reads, down = tgsignal reads by itself. */
+        service?: 'up' | 'down';
         errors_today: number;
         tokens_today: number;
         avg_tokens: number;
@@ -367,20 +369,29 @@ export interface TelegramStatus {
         /** Primary provider tokens left now; -1 = no budget. */
         budget_tokens?: number;
         provider_in_use?: string;
-        /** LLM APIs/keys in use (primary + TG_LLM_2…). */
+        /** LLM APIs/keys in use (the companies set up in Manage). */
         providers?: number;
         /** Per-provider health since start; sick = skipped for too many bad replies. */
-        health?: { name: string; reads: number; fails: number; bad: number; avg_ms: number; hedge_wins?: number; sick?: boolean; day_tokens?: number; day_limit?: number }[];
+        health?: { name: string; reads: number; fails: number; bad: number; avg_ms: number; hedge_wins?: number; sick?: boolean; day_tokens?: number; day_limit?: number;
+            /** Requests left of the provider's daily limit; no limit = unknown. */
+            day_reqs_left?: number; day_req_limit?: number;
+            /** It rests until then: a limit is used up, or its key, credit or model was refused (last_error). */
+            limited_until?: string; last_error?: string;
+            /** Why the company cannot be used (key refused, model unknown…); tried again every minute. */
+            down?: string }[];
     };
     verdicts: Record<string, number>;
     /** Today's published readings per chat id: read by code (regex) or only by the LLM. */
     reads?: Record<string, { code: number; llm: number }>;
     /** Image read of "Calls as images" channels, today. */
-    images?: { ocr: boolean; vision: boolean; ocr_today: number; dropped_today: number; queue: number; vision_today?: Record<string, number> };
+    images?: { ocr: boolean; ocr_today: number; dropped_today: number; queue: number };
     /** Lexicon phrases learnt from the LLM's reads, by state. */
     learn?: { learned: number; candidates: number; rejected: number };
     /** Today's trade events from the strategy engine and how long they took to reach tgsignal. */
     outcomes?: { count: number; last_lag_ms: number; max_lag_ms: number };
+    /** Times today the shared call state disagreed with the one a service acts on, and the newest. */
+    state_diffs?: number;
+    state_diff_last?: { ts: string; service: string; call: string; have: string; want: string; event?: string };
 }
 
 /** One step of a call after it was read. ts and detail are missing on older rows. */
@@ -490,6 +501,111 @@ export async function saveTelegramChannels(list: TelegramChannel[]): Promise<Tel
     });
     if (!res.ok) throw new Error((await res.text()).trim() || `HTTP ${res.status}`);
     return (await res.json()).channels;
+}
+
+/** One LLM company (GET/POST /api/telegram/llm). The gateway never sends its key. */
+export interface LLMCompany {
+    /** Empty for one not saved yet. */
+    id: string;
+    name: string;
+    url: string;
+    model: string;
+    /** Only sent when typed; empty keeps the saved key. */
+    key?: string;
+    /** Id of a saved company at the same address whose key a new one takes. */
+    key_from?: string;
+    /** reasoning_effort: '' = automatic. */
+    reasoning?: '' | 'none' | 'low';
+    /** Limits per minute and per day; none = not set. */
+    rpm?: number;
+    tpm?: number;
+    rpd?: number;
+    tpd?: number;
+    off?: boolean;
+    has_key?: boolean;
+    key_last4?: string;
+}
+
+export interface LLMSettings {
+    version: number;
+    on: boolean;
+    /** Minutes a company rests after a rate limit error that does not say how long. */
+    rest_min: number;
+    companies: LLMCompany[];
+    editable: boolean;
+    /** Why nothing can be saved. */
+    problem?: string;
+}
+
+/** Throws the gateway's message. The first read waits for MEGA, so it can take some seconds. */
+export async function fetchLLMSettings(): Promise<LLMSettings> {
+    const res = await authFetch(`${BASE}/api/telegram/llm`);
+    if (!res.ok) throw new Error((await res.text()).trim() || `HTTP ${res.status}`);
+    return res.json();
+}
+
+export async function saveLLMSettings(s: Pick<LLMSettings, 'version' | 'on' | 'rest_min' | 'companies'>): Promise<LLMSettings> {
+    const res = await authFetch(`${BASE}/api/telegram/llm`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(s),
+    });
+    if (!res.ok) throw new Error((await res.text()).trim() || `HTTP ${res.status}`);
+    return res.json();
+}
+
+/** What a model read in a message (LLMResult). */
+export interface LLMReading {
+    english: string;
+    kind: string;
+    underlying: string;
+    strike: number;
+    option_type: string;
+    trigger: string;
+    sl: string;
+    targets: string[] | null;
+    action: string;
+    new_sl: string;
+    timing?: string;
+}
+
+export interface LLMTrial {
+    ok: boolean;
+    ms?: number;
+    tokens_in?: number;
+    tokens_out?: number;
+    tokens?: number;
+    reading?: LLMReading;
+    error?: string;
+}
+
+/** One message read by the company as typed or saved (by id). It uses one of its requests and trades nothing. */
+export async function testLLMCompany(c: LLMCompany, text = '', onCall = false): Promise<LLMTrial> {
+    const res = await authFetch(`${BASE}/api/telegram/llm/test`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...c, text, on_call: onCall }),
+    });
+    if (!res.ok) return { ok: false, error: (await res.text()).trim() || `HTTP ${res.status}` };
+    return res.json();
+}
+
+export interface LLMModelList {
+    models: string[];
+    /** The company accepted the key; false = it shows the list to anyone, so only a test read proves the key. */
+    key_ok: boolean;
+}
+
+/** The models a company offers for the key typed, saved (id) or copied (key_from). Uses no tokens. */
+export async function fetchLLMModels(c: Pick<LLMCompany, 'id' | 'name' | 'url' | 'key' | 'key_from'>): Promise<LLMModelList> {
+    const res = await authFetch(`${BASE}/api/telegram/llm/models`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: c.id, name: c.name, url: c.url, key: c.key || undefined, key_from: c.key_from }),
+    });
+    if (!res.ok) throw new Error((await res.text()).trim() || `HTTP ${res.status}`);
+    const out = await res.json();
+    return { models: out.models ?? [], key_ok: !!out.key_ok };
 }
 
 /** One group's trade history (7 days) merged with its recent messages, newest first. Null on failure. */

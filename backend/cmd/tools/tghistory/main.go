@@ -27,7 +27,7 @@ import (
 func main() {
 	chat := flag.Int64("chat", 0, "chat id (from tglogin -list)")
 	n := flag.Int("n", 50, "messages to read (max 100 per page, paged)")
-	replay := flag.Bool("replay", false, "also read each message with the LLM (TG_LLM_* settings) and show the decision")
+	replay := flag.Bool("replay", false, "also read each message with the LLM (the first company on the dashboard) and show the decision")
 	dump := flag.String("dump", "", "write messages as JSON lines to this file (golden test set)")
 	photos := flag.String("photos", "", "save the photos of the last -n messages to this folder and show what OCR reads (no LLM, no tokens)")
 	flag.Parse()
@@ -35,10 +35,12 @@ func main() {
 	cfg := tgsignal.LoadConfig()
 	var reader tgsignal.CallReader
 	if *replay {
-		if cfg.LLMAPIKey == "" || cfg.LLMModel == "" {
-			log.Fatal("-replay needs TG_LLM_API_KEY and TG_LLM_MODEL")
+		names, readers, err := tgsignal.LoadLLMReaders(context.Background(), cfg)
+		if err != nil {
+			log.Fatalf("-replay: %v", err)
 		}
-		reader = tgsignal.NewOpenAIReader(cfg.LLMBaseURL, cfg.LLMAPIKey, cfg.LLMModel, cfg.LLMReason)
+		log.Printf("-replay reads with %s (%s)", names[0], readers[0].ModelName())
+		reader = readers[0]
 	}
 	client := telegram.NewClient(cfg.APIID, cfg.APIHash, telegram.Options{
 		SessionStorage: &session.FileStorage{Path: cfg.SessionPath},

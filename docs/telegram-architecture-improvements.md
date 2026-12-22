@@ -233,6 +233,24 @@ Not covered: a stop move, new targets or "Active" posted during a downtime is jo
 
 **Deploying phase 2:** restart `stratengine` and `tgsignal` together, with the market closed. The new `stratengine` reads only the new stream, which the old `tgsignal` does not write. Before going back to a build without phase 2, set `STRAT_TG_EVENTS=off` and restart `stratengine` once, so the older streams' positions are brought up to date.
 
+**Built in phase 3 (compare only, nothing trades on it):**
+
+- `internal/tgcall`: the states of one call (parked, waiting, confirmed, buying, held, closed) and the allowed moves between them, with no I/O.
+- `tgsignal` feeds it the outcomes it already applies and compares after each one, and again when a restart reopens calls (`tgsignal/stateshadow.go`).
+- `stratengine` feeds it the outcomes it reports, and every 10 s compares it with the strategies' waiting calls and trades. A difference counts when two passes in a row see it (`stratengine/tg_stateshadow.go`).
+- Each difference is logged once ("call state differs"), kept in the Redis list `tgsignal:statediffs` (last 500), and counted on the Telegram card.
+- `go run ./cmd/tools/tgstatereplay -db FILE` replays a journal. The journals of 4 to 10 December (75 calls) show no difference, but no call in them was sold and armed again.
+
+Fixed after the comparison found them:
+
+- An edit of a waiting call changes that call, as the caller asked. A paused channel, an edit read late or a post older than 30 min no longer refuses it. An edit that cannot be traded (no such contract, a price far from the market, market closed) drops the call with an operator alert, because its old levels are no longer the caller's. Before, the old call stayed armed and could still buy.
+- An edit of a held call that cannot be used is `EDIT_IGNORED`, not `REFUSED`, so `tgsignal` keeps following the trade.
+
+- A call sold and armed again is reopened after a restart (`reopen` follows the events in order), so the caller's later "Active" or price still reaches it.
+- A waiting call whose contract a newer call names ends with the event `SUPERSEDED` and is set aside (`strategy/telegram_superseded.go`). Only the caller's own "Active" or price, as a reply to it within its arm window, brings it back; the newer waiting call is then set aside in turn. It survives a restart of either service (`tgsignal:superseded:<strategy>`).
+
+**Before anything trades on the shared state:** run it for some trading days, and explain every difference. Then switch `tgsignal` first and `stratengine` second.
+
 Phase 1 comes before phase 2 because catch-up needs to know which calls are really open, and that depends on reliable outcomes.
 
 **Switching streams in phase 2:** do it with the market closed. `tgsignal` writes both the old and the new streams, and a setting picks the one `stratengine` reads. Only one may be applied at a time. Before switching either way, set the reader's start position so that old entries are not applied again.

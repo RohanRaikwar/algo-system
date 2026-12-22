@@ -87,7 +87,7 @@ func TestLateCallAndActiveNeverTrade(t *testing.T) {
 func TestRestartSkipsHandledMessages(t *testing.T) {
 	h, s, _ := newTestHandler(t, nil)
 	h.onMessage(context.Background(), msg(1, realCall), tNow)
-	h.seen = map[string]time.Time{} // a new process
+	h.seen, h.texts = map[string]time.Time{}, map[string]*msgTexts{} // a new process
 	h.started = tNow.Add(time.Second)
 	h.onMessage(context.Background(), msg(1, realCall), tNow.Add(10*time.Second))
 	if len(s.calls) != 1 {

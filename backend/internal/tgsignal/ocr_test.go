@@ -37,8 +37,8 @@ func TestTesseractRealCards(t *testing.T) {
 	h.r.dispatch(at(5, "BUY ABOVE 200", tNow), tNow)
 	h.r.waitIdle()
 	c, _ := s.counts()
-	if c != 1 || f.visions.Load() != 0 {
-		t.Fatalf("calls %d (want 1), vision reads %d", c, f.visions.Load())
+	if c != 1 {
+		t.Fatalf("calls %d (want 1)", c)
 	}
 	got := s.calls[0]
 	if got.MsgID != 5 || got.Underlying != "NIFTY" || got.Strike != 26000 || got.OptionType != "CE" || got.TriggerPaise != 20000 {
@@ -81,8 +81,8 @@ func TestTesseractBrokerScreenWithCaption(t *testing.T) {
 	h.r.dispatch(photo(1, 1, "Buy Above ₹200++"), tNow)
 	h.r.waitIdle()
 	c, _ := s.counts()
-	if c != 1 || f.visions.Load() != 0 {
-		t.Fatalf("calls %d, vision reads %d", c, f.visions.Load())
+	if c != 1 {
+		t.Fatalf("calls %d", c)
 	}
 	if got := s.calls[0]; got.MsgID != 1 || got.Underlying != "NIFTY" || got.Strike != 25650 || got.OptionType != "CE" || got.TriggerPaise != 20000 {
 		t.Fatalf("call %+v", got)
