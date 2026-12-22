@@ -341,6 +341,8 @@ func (svc *Service) outcomeLoop(ctx context.Context) {
 			at := o.TS
 			if at.IsZero() {
 				at = time.Now()
+			} else if now := time.Now(); svc.status != nil {
+				svc.status.outcome(now.Sub(at), now)
 			}
 			svc.h.ctxs.outcomeDetail(o.CallKey, o.Event, o.Detail, at)
 			line := outcomeLine(o)

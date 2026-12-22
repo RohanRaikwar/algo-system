@@ -122,6 +122,15 @@ jobs:
           echo "── VM provisioning complete ──"
           PROVISION
 
+      # Applied to the running Redis (no restart). A failure warns and does
+      # not stop the deploy.
+      - name: 💾 Redis persistence
+        run: |
+          ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no \
+            ${{ secrets.VM_USER }}@${{ secrets.VM_HOST }} "sudo bash -s" \
+            < deploy/backend/redis-persistence.sh \
+            || echo "::warning::Redis persistence is not set on the VM (docs/ops/RUNBOOK.md, section 15)"
+
       # ── 4. Sync backend code to VM ──
       - name: 📦 Sync backend code
         run: |

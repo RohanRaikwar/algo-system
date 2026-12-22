@@ -457,6 +457,7 @@ Related writes that are **not** counted in this metric:
 
 **Check:**
 
+- `deploy/backend/redis-persistence.sh --check` (on the VM): is the append-only file on? Without `--check` it turns it on, without a Redis restart. Never turn it on by editing `redis.conf` and restarting: Redis would come up empty.
 - `redis-cli PING`, `INFO persistence`, `CONFIG GET save`, `CONFIG GET appendonly`, `INFO memory`.
 - `journalctl -u redis-server`.
 - `mdengine_redis_write_duration_seconds` p99 (this measures PublishTick).

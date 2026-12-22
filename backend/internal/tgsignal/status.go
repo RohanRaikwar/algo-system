@@ -41,6 +41,7 @@ func (t *statusTracker) rollDay(now time.Time) {
 		t.day = d
 		t.st.Verdicts = map[string]int{}
 		t.st.Reads = nil
+		t.st.Outcomes = nil
 		t.st.LLM.ReadsToday, t.st.LLM.ErrorsToday, t.st.LLM.TokensToday, t.st.LLM.AvgTokens = 0, 0, 0, 0
 	}
 }
@@ -90,6 +91,20 @@ func (t *statusTracker) verdict(v string, now time.Time) {
 	defer t.mu.Unlock()
 	t.rollDay(now)
 	t.st.Verdicts[v]++
+}
+
+// outcome counts one stratengine outcome that took lag to reach us.
+func (t *statusTracker) outcome(lag time.Duration, now time.Time) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.rollDay(now)
+	if t.st.Outcomes == nil {
+		t.st.Outcomes = &model.TGOutcomeLag{}
+	}
+	o := t.st.Outcomes
+	o.Count++
+	o.LastLagMS = max(lag.Milliseconds(), 0)
+	o.MaxLagMS = max(o.MaxLagMS, o.LastLagMS)
 }
 
 // reading counts one published reading of chat: by code, or only by the
@@ -158,6 +173,10 @@ func (t *statusTracker) snapshot(now time.Time) model.TGStatus {
 		for k, v := range t.st.Telegram.ChatTitles {
 			s.Telegram.ChatTitles[k] = v
 		}
+	}
+	if t.st.Outcomes != nil {
+		o := *t.st.Outcomes
+		s.Outcomes = &o
 	}
 	if len(t.st.Reads) > 0 {
 		s.Reads = make(map[string]model.TGReadCount, len(t.st.Reads))

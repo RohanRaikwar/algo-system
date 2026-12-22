@@ -196,3 +196,11 @@ describe('learnText', () => {
         expect(learnText({ learned: 0, candidates: 2, rejected: 0 })).toBe('0 learned · 2 learning');
     });
 });
+
+describe('late exit', () => {
+    it('is a warning, not a quiet verdict', () => {
+        expect(llmStatus(m({ verdict: 'LATE_EXIT' }))).toEqual({ label: 'Exit came too late', tone: 'warn' });
+        expect(VERDICT.LATE_EXIT?.tone).toBe('loss');
+        expect(QUIET.has('LATE_EXIT')).toBe(false);
+    });
+});

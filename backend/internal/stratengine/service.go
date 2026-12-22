@@ -120,6 +120,9 @@ type Service struct {
 	// the Redis park store; nil uses Redis (model.TGNextDayKey).
 	parkHook func(model.TGSignal) error
 
+	// tgPosSaveMu holds one *sync.Mutex per Telegram strategy (saveTGPosition).
+	tgPosSaveMu sync.Map
+
 	liveOrdersView // dashboard pub:orders state (liveorders.go)
 }
 

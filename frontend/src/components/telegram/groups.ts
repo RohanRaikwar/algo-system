@@ -123,6 +123,7 @@ export function llmStatus(m: TelegramMessage): LLMStatus {
         case 'LLM_STALE': return { label: 'LLM too slow', tone: 'warn' };
         case 'AUDIT_DISAGREE': return { label: 'LLM disagrees', tone: 'warn' };
         case 'AMBIGUOUS_EXIT': return { label: 'Exit fits several calls', tone: 'warn' };
+        case 'LATE_EXIT': return { label: 'Exit came too late', tone: 'warn' };
         case 'ERROR': return { label: 'Read error', tone: 'loss' };
     }
     if (/LLM agree/i.test(reason)) return { label: 'LLM agreed', tone: 'profit' };

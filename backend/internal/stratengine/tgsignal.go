@@ -597,12 +597,17 @@ func (svc *Service) tgContract(call model.TGSignal, now time.Time) (underlying.P
 }
 
 // saveTGPosition stores the named Telegram strategy's open trade, or
-// clears it. Called after every Telegram strategy signal.
+// clears it. Called after every Telegram strategy signal, from several
+// goroutines: the strategy's save lock is held from reading the position to
+// the write, so an older save never lands on a newer one.
 func (svc *Service) saveTGPosition(ctx context.Context, name string) {
 	tg := svc.tgByName(name)
 	if tg == nil || svc.redisWriter == nil {
 		return
 	}
+	mu, _ := svc.tgPosSaveMu.LoadOrStore(name, new(sync.Mutex))
+	mu.(*sync.Mutex).Lock()
+	defer mu.(*sync.Mutex).Unlock()
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	client := svc.redisWriter.Client()

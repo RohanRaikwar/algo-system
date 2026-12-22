@@ -112,13 +112,13 @@ func (r *router) dispatch(m inMsg, now time.Time) {
 	}
 	entry := Entry{ChatID: m.ChatID, MsgID: m.MsgID, ReplyTo: m.ReplyTo, Edited: m.Edited, SentAt: m.Sent, Text: m.Text, ReceivedAt: now}
 	if age := now.Sub(m.Sent); age > h.maxAge {
-		entry.Verdict, entry.Reason = VerdictOld, fmt.Sprintf("%s old", age.Round(time.Second))
-		r.offUpdate(func() { h.record(entry); h.show(entry, "", decision{}) })
+		entry.Reason = fmt.Sprintf("%s old", age.Round(time.Second))
+		r.tooOld(m, entry, now, true)
 		return
 	}
 	if m.Edited && !m.Posted.IsZero() && now.Sub(m.Posted) > maxEditAge {
-		entry.Verdict, entry.Reason = VerdictOld, fmt.Sprintf("edit of a message posted %s ago", now.Sub(m.Posted).Round(time.Minute))
-		r.offUpdate(func() { h.record(entry) })
+		entry.Reason = fmt.Sprintf("edit of a message posted %s ago", now.Sub(m.Posted).Round(time.Minute))
+		r.tooOld(m, entry, now, false)
 		return
 	}
 	if !h.firstSeen(seenKey(m), now) {

@@ -259,6 +259,14 @@ func (h *handler) firstSeen(key string, now time.Time) bool {
 	return true
 }
 
+// wasSeen reports whether key was seen, without marking it.
+func (h *handler) wasSeen(key string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	_, ok := h.seen[key]
+	return ok
+}
+
 // decision is what to do with one message.
 type decision struct {
 	verdict  string

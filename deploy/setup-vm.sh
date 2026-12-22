@@ -70,6 +70,12 @@ echo "→ [4/8] Configuring Redis..."
 systemctl enable redis-server
 systemctl start redis-server
 echo "  Redis: $(redis-cli ping)"
+PERSIST="$(dirname "$0")/backend/redis-persistence.sh"
+if [ -f "$PERSIST" ]; then
+  bash "$PERSIST"
+else
+  echo "  ⚠️  $PERSIST not found: run deploy/backend/redis-persistence.sh on this VM"
+fi
 
 # ─────────────────────────────────────────────────────────────
 #  5. Create app user & directories

@@ -138,6 +138,7 @@ export function TelegramPanel() {
                             tone={st.images.dropped_today ? 'text-sg-warn' : undefined} />}
                         {st?.learn && <Field label="Learnt phrases" value={learnText(st.learn)}
                             tone={st.learn.rejected ? 'text-sg-warn' : undefined} />}
+                        {st?.outcomes && <Field label="Trade events delay" value={`last ${st.outcomes.last_lag_ms} ms · max today ${st.outcomes.max_lag_ms} ms`} />}
                         {has(tg?.last_flood_at) && <Field label="Last FLOOD_WAIT" value={`${tg?.last_flood_sec ?? 0}s · ${ago(tg?.last_flood_at)}`} tone="text-sg-warn" />}
                     </div>
                 </Card>

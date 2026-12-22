@@ -379,6 +379,8 @@ export interface TelegramStatus {
     images?: { ocr: boolean; vision: boolean; ocr_today: number; dropped_today: number; queue: number; vision_today?: Record<string, number> };
     /** Lexicon phrases learnt from the LLM's reads, by state. */
     learn?: { learned: number; candidates: number; rejected: number };
+    /** Today's trade events from the strategy engine and how long they took to reach tgsignal. */
+    outcomes?: { count: number; last_lag_ms: number; max_lag_ms: number };
 }
 
 /** One step of a call after it was read. ts and detail are missing on older rows. */

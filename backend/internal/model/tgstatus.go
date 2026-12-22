@@ -20,6 +20,17 @@ type TGStatus struct {
 	Images *TGImageStatus `json:"images,omitempty"`
 	// Learn counts the lexicon shapes learnt from the LLM's reads.
 	Learn *TGLearnStatus `json:"learn,omitempty"`
+	// Outcomes is how fast stratengine's outcomes reach tgsignal today, nil
+	// before the first.
+	Outcomes *TGOutcomeLag `json:"outcomes,omitempty"`
+}
+
+// TGOutcomeLag counts today's outcome events and their delay from
+// stratengine to tgsignal.
+type TGOutcomeLag struct {
+	Count     int   `json:"count"`
+	LastLagMS int64 `json:"last_lag_ms"`
+	MaxLagMS  int64 `json:"max_lag_ms"`
 }
 
 // TGLearnStatus counts learnt shapes by state.
@@ -193,7 +204,7 @@ func TGChatMessagesKey(chat int64) string {
 // or disputed. Noise, skipped and old messages do not.
 func TGTradeVerdict(v string) bool {
 	switch v {
-	case "SENT", "FOLLOW_UP", "CONTEXT", "REFUSED", "DISAGREE", "AUDIT_DISAGREE", "AMBIGUOUS_EXIT", "LLM_STALE", "ERROR":
+	case "SENT", "FOLLOW_UP", "CONTEXT", "REFUSED", "DISAGREE", "AUDIT_DISAGREE", "AMBIGUOUS_EXIT", "LATE_EXIT", "LLM_STALE", "ERROR":
 		return true
 	}
 	return false
