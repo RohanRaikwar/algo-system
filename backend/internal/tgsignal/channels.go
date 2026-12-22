@@ -231,6 +231,9 @@ func (svc *Service) applyChannels(raw string) {
 	if slices.Equal(ids, svc.h.chats.ids()) {
 		return
 	}
+	// Before the chats are followed, so their first message already finds
+	// its call.
+	svc.reopenContexts(ids)
 	svc.h.chats.set(ids)
 	if svc.status != nil {
 		svc.status.setChats(ids)
@@ -239,6 +242,25 @@ func (svc *Service) applyChannels(raw string) {
 	select {
 	case svc.chatsChanged <- struct{}{}:
 	default:
+	}
+}
+
+// reopenContexts restores the trade contexts of the chats in ids that are
+// not followed yet from today's journal: every chat at start, a newly added
+// one later.
+func (svc *Service) reopenContexts(ids []int64) {
+	var added []int64
+	for _, id := range ids {
+		if !svc.h.chats.has(id) {
+			added = append(added, id)
+		}
+	}
+	n, err := svc.h.ctxs.load(svc.journal, added, svc.cfg.Defaults(), time.Now())
+	if err != nil {
+		log.Printf("[tgsignal] trade contexts from the journal: %v", err)
+	}
+	if n > 0 {
+		log.Printf("[tgsignal] reopened %d trade context(s) from today's journal", n)
 	}
 }
 

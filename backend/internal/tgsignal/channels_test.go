@@ -2,7 +2,9 @@ package tgsignal
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
+	"time"
 
 	"trading-systemv1/internal/model"
 )
@@ -34,5 +36,39 @@ func TestApplyChannelsFollowsList(t *testing.T) {
 	case <-svc.chatsChanged:
 		t.Fatal("restart for an unchanged list")
 	default:
+	}
+}
+
+// After a restart the dashboard's channels get today's open calls back,
+// with TG_CHAT_IDS unset; adding a channel again does not double them.
+func TestApplyChannelsReopensContexts(t *testing.T) {
+	_, _, j := newTestHandler(t, nil)
+	now := time.Now()
+	if err := j.Record(Entry{ChatID: 42, MsgID: 1, SentAt: now, ReceivedAt: now, Text: realCall, Verdict: VerdictSent}); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.AddOutcome(42, 1, now.Format("15:04:05")+" ENTERED"); err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{DefaultSLPct: 10}
+	h2 := newHandler(cfg, nil, j, nil, nil)
+	svc := &Service{cfg: cfg, h: h2, journal: j, chatsChanged: make(chan struct{}, 1)}
+	list := func(ids ...int64) string {
+		var l []model.TGChannel
+		for _, id := range ids {
+			l = append(l, model.TGChannel{ChatID: id, Title: fmt.Sprintf("CHANNEL %d", id)})
+		}
+		b, _ := json.Marshal(l)
+		return string(b)
+	}
+	svc.applyChannels(list(42))
+	tc, link := h2.ctxs.link(inMsg{ChatID: 42, MsgID: 9, Text: "Exit"}, now)
+	if tc == nil || link != linkLatest || tc.call.MsgID != 1 || !h2.ctxs.isHeld(tc) {
+		t.Fatalf("call not reopened: %+v %v", tc, link)
+	}
+	svc.applyChannels(list(7))
+	svc.applyChannels(list(7, 42))
+	if n := len(h2.ctxs.byChat[42]); n != 1 {
+		t.Fatalf("%d contexts after adding the channel again", n)
 	}
 }

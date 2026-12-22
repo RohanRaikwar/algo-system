@@ -153,11 +153,6 @@ func New(cfg Config) (*Service, error) {
 			log.Printf("[tgsignal] ⚡ fast context LLM: %s at %s (%d tokens/min)", e.Model, e.BaseURL, e.TPM)
 		}
 	}
-	if n, err := svc.h.ctxs.load(journal, cfg.ChatIDs, cfg.Defaults(), time.Now()); err != nil {
-		log.Printf("[tgsignal] trade contexts from the journal: %v", err)
-	} else if n > 0 {
-		log.Printf("[tgsignal] reopened %d trade context(s) from today's journal", n)
-	}
 	return svc, nil
 }
 

@@ -843,9 +843,18 @@ func (cs *contexts) load(j *Journal, chats []int64, defs Defaults, now time.Time
 			}
 		}
 		cs.mu.Lock()
-		cs.byChat[chat] = append(cs.byChat[chat], open...)
+		known := make(map[int]bool)
+		for _, tc := range cs.byChat[chat] {
+			known[tc.call.MsgID] = true
+		}
+		for _, tc := range open {
+			// A chat removed and added again still has its contexts.
+			if !known[tc.call.MsgID] {
+				cs.byChat[chat] = append(cs.byChat[chat], tc)
+				n++
+			}
+		}
 		cs.mu.Unlock()
-		n += len(open)
 	}
 	return n, nil
 }
