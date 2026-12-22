@@ -122,6 +122,12 @@ type Service struct {
 
 	// tgPosSaveMu holds one *sync.Mutex per Telegram strategy (saveTGPosition).
 	tgPosSaveMu sync.Map
+	// tgExits are the Telegram exits the executor has not finished
+	// (tg_pendingexit.go); tgOutcomes the outcomes on their way to Redis.
+	tgExitsMu  sync.Mutex
+	tgExits    map[string]tgExit
+	tgOutcomes outcomeQueue
+	clock      func() time.Time // tests; nil = time.Now
 
 	liveOrdersView // dashboard pub:orders state (liveorders.go)
 }

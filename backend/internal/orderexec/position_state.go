@@ -251,6 +251,7 @@ func (oe *OrderExecutor) dropEntry(sig model.Signal) {
 	oe.mu.Lock()
 	delete(oe.entryOrders, posKey)
 	delete(oe.exitRetries, posKey)
+	delete(oe.restored, posKey)
 	oe.mu.Unlock()
 	oe.clearPositionInstrument(sig)
 }

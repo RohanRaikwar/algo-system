@@ -197,6 +197,15 @@ describe('learnText', () => {
     });
 });
 
+describe('typed exit kind', () => {
+    const exit = (exit_kind: string, detail: string) => [ev('FILLED'), { ...ev('EXIT', detail), stage: { event: 'EXIT', ms: 0, exit_kind } }];
+    it('wins over the reason text', () => {
+        expect(tradeStatus(exit('target', 'reworded')).label).toBe('Closed at target');
+        expect(tradeStatus(exit('stop', 'reworded')).label).toBe('Stopped out');
+        expect(tradeStatus(exit('caller', 'said TARGET done')).label).toBe('Closed');
+    });
+});
+
 describe('late exit', () => {
     it('is a warning, not a quiet verdict', () => {
         expect(llmStatus(m({ verdict: 'LATE_EXIT' }))).toEqual({ label: 'Exit came too late', tone: 'warn' });

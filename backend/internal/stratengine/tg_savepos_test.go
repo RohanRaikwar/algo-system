@@ -54,6 +54,7 @@ func TestSaveTGPositionKeepsNewestStop(t *testing.T) {
 		t.Fatal("no entry")
 	}
 	hook := &firstSetHook{started: make(chan struct{}), release: make(chan struct{})}
+	svc.flushTGOutcomes(2 * time.Second) // the client must be idle to take a hook
 	svc.redisWriter.Client().AddHook(hook)
 
 	old := make(chan struct{})

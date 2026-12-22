@@ -60,7 +60,14 @@ func (svc *Service) requestSnapshot(ctx context.Context) {
 // snapshot. The executor persisted its own state (intent key) before any
 // real order and on every settled change, so the full snapshot can wait.
 func (svc *Service) executeAndPersist(ctx context.Context, sig strategy.Signal) {
+	tgExit := sig.Action == strategy.ActionExit && sig.ExitLots == 0 && strategy.IsTelegramStrategy(sig.StrategyName)
+	if tgExit {
+		svc.noteTGExit(sig.StrategyName, sig.Side, model.TGFollowUp{}, true)
+	}
 	svc.orderExecutor.ExecuteSignal(sig)
+	if tgExit {
+		svc.settleTGExits(ctx)
+	}
 	svc.requestSnapshot(ctx)
 }
 
@@ -98,7 +105,9 @@ func (svc *Service) persistExecutor(ctx context.Context) error {
 func (svc *Service) saveSnapshot(ctx context.Context) {
 	if err := svc.persistSnapshot(ctx); err != nil {
 		log.Printf("[stratengine] %v", err)
+		return
 	}
+	svc.settleTGExits(ctx) // exits whose clean-up failed while Redis was away
 }
 
 // persistSnapshot writes all strategy, P&L and executor state to Redis and
@@ -173,6 +182,7 @@ func (svc *Service) restoreAndWire(ctx context.Context) {
 		if err := svc.persistExecutor(ctx); err != nil {
 			log.Printf("[stratengine] %v", err)
 		}
+		svc.settleTGExits(ctx)
 		svc.requestSnapshot(ctx)
 	})
 	svc.orderExecutor.SetIntentPersister(func() error { return svc.persistExecutor(ctx) })
@@ -345,6 +355,7 @@ func (svc *Service) shutdown() {
 	shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	svc.saveSnapshot(shutCtx)
+	svc.flushTGOutcomes(time.Second)
 
 	svc.journal.Close()
 	svc.closePNLLedger()

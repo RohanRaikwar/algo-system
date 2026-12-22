@@ -181,6 +181,8 @@ type TGStage struct {
 	// Exchange and Token: the call's option contract, when known.
 	Exchange string `json:"exchange,omitempty"`
 	Token    string `json:"token,omitempty"`
+	// ExitKind as TGOutcome.ExitKind.
+	ExitKind string `json:"exit_kind,omitempty"`
 }
 
 // Key is the message's TGSignal/TGFollowUp key.

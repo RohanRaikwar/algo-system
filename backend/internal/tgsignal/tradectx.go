@@ -565,6 +565,23 @@ func (cs *contexts) outcomeDetail(callKey, event, detail string, now time.Time) 
 	}
 }
 
+// applyOutcome is outcomeDetail for a whole outcome: its typed end of the
+// arm window wins over the detail text, which an older stratengine sends.
+func (cs *contexts) applyOutcome(o model.TGOutcome, at time.Time) {
+	cs.outcomeDetail(o.CallKey, o.Event, o.Detail, at)
+	chat, id, ok := splitCallKey(o.CallKey)
+	if !ok || o.ArmUntil.IsZero() {
+		return
+	}
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	for _, tc := range cs.byChat[chat] {
+		if tc.call.MsgID == id {
+			tc.armUntil = o.ArmUntil
+		}
+	}
+}
+
 // lapsed: tc was not bought within its arm window. The caller holds cs.mu.
 func (tc *tradeCtx) lapsed(now time.Time) bool {
 	return !tc.held && !tc.armUntil.IsZero() && now.After(tc.armUntil)

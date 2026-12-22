@@ -83,10 +83,14 @@ export function tradeStatus(events: TradeEvent[], verdict = 'SENT'): TradeStatus
                 st = { label: 'Partly sold', tone: 'profit', open: true };
                 break;
             case 'EXIT':
-                // Reasons from strategy/telegram_signal.go: "TG TARGET …", "TG SL …", "TG RAISED STOP …", "TG MANUAL STOP …".
-                if (/\bTARGET\b/.test(e.detail)) st = { label: 'Closed at target', tone: 'profit', open: false };
-                else if (/\bTG (SL|RAISED STOP|MANUAL STOP)\b/.test(e.detail)) st = { label: 'Stopped out', tone: 'loss', open: false };
-                else st = { label: 'Closed', tone: 'warn', open: false };
+                {
+                    // exit_kind from stratengine; events older than it are read from the reason text.
+                    const kind = e.stage?.exit_kind
+                        ?? (/\bTARGET\b/.test(e.detail) ? 'target' : /\bTG (SL|RAISED STOP|MANUAL STOP)\b/.test(e.detail) ? 'stop' : '');
+                    if (kind === 'target') st = { label: 'Closed at target', tone: 'profit', open: false };
+                    else if (kind === 'stop') st = { label: 'Stopped out', tone: 'loss', open: false };
+                    else st = { label: 'Closed', tone: 'warn', open: false };
+                }
                 break;
             case 'DROPPED':
                 st = { label: 'Dropped', tone: 'loss', open: false };

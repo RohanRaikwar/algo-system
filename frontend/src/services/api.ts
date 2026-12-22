@@ -393,6 +393,8 @@ export interface TelegramStage {
     /** The call's option contract, when known (live price). */
     exchange?: string;
     token?: string;
+    /** EXIT only: target, stop, caller, eod, manual or other. */
+    exit_kind?: string;
 }
 
 export interface TelegramMessage {

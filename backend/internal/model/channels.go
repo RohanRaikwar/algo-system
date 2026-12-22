@@ -98,6 +98,14 @@ const (
 	// (armed, entered, exited, refused) back to tgsignal's review log,
 	// payload TGOutcome.
 	TGOutcomeChannel = "cmd:tgsignal:outcome"
+	// TGOutcomeStream carries the same outcomes, in order and kept, for
+	// tgsignal; TGOutcomeStreamLastKey is the last id it applied. The
+	// channel stays for the phone notifications.
+	TGOutcomeStream        = "stream:tgoutcome"
+	TGOutcomeStreamLastKey = "stream:tgoutcome:last"
+	// TGPendingExitsKey holds the callers' exits whose position is not
+	// closed yet (hash, stratengine's tgExit), sent again after a restart.
+	TGPendingExitsKey = "tgsignal:pendingexits"
 	// TGStatusKey holds tgsignal's health (model.TGStatus), refreshed every
 	// 15s with a 60s expiry: a missing key means tgsignal is not running.
 	// TGMessagesKey is a list of the latest messages read (model.TGMessageView,

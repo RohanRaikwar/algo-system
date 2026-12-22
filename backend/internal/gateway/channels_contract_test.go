@@ -62,7 +62,7 @@ func TestEveryChannelClassified(t *testing.T) {
 	internal := []string{
 		model.TGChannelsChannel, model.TGLexLearnChannel,
 		model.MarketStateChannel, model.PosContextChannel, model.ExitRequestChannel, model.PositionCommandChannel, model.TGSignalChannel, model.TGFollowUpChannel, model.TGOutcomeChannel,
-		model.TGSignalStream, model.TGFollowUpStream,
+		model.TGSignalStream, model.TGFollowUpStream, model.TGOutcomeStream,
 		model.TradingConfigChannel, model.ExitPolicyReloadChannel,
 		model.SubscribeTokenChannel, model.IndicatorConfigChannel,
 		// Candles reach the browser via the hub's explicit per-token list

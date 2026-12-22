@@ -20,6 +20,7 @@ import (
 	"github.com/gotd/td/tg"
 
 	"trading-systemv1/internal/model"
+	redisstore "trading-systemv1/internal/store/redis"
 )
 
 // Service follows the configured Telegram chats as the logged-in user,
@@ -31,6 +32,8 @@ type Service struct {
 	journal *Journal
 	status  *statusTracker
 	h       *handler
+	// lastOutcome is the newest outcome applied (onOutcome; one reader).
+	lastOutcome string
 	// stageMu serializes addStage's read-modify-write (outcomeLoop and
 	// the handler's notes both append).
 	stageMu sync.Mutex
@@ -202,6 +205,7 @@ func (svc *Service) Run(ctx context.Context) error {
 	defer svc.rdb.Close()
 	defer svc.journal.Close()
 	svc.chatsChanged = make(chan struct{}, 1)
+	svc.catchUpOutcomes(ctx) // before loadChannels reopens the calls
 	svc.loadChannels(ctx)
 	svc.restoreLexShapes(ctx)
 	svc.loadShapes(ctx)
@@ -325,40 +329,58 @@ func toInMsg(msg *tg.Message, edited bool) (inMsg, bool) {
 	return in, true
 }
 
-// outcomeLoop writes stratengine's outcomes into the review log.
-func (svc *Service) outcomeLoop(ctx context.Context) {
-	for ctx.Err() == nil {
-		sub := svc.rdb.Subscribe(ctx, model.TGOutcomeChannel)
-		for msg := range sub.Channel() {
-			var o model.TGOutcome
-			if err := json.Unmarshal([]byte(msg.Payload), &o); err != nil {
-				continue
-			}
-			chat, id, ok := splitCallKey(o.CallKey)
-			if !ok {
-				continue
-			}
-			at := o.TS
-			if at.IsZero() {
-				at = time.Now()
-			} else if now := time.Now(); svc.status != nil {
-				svc.status.outcome(now.Sub(at), now)
-			}
-			svc.h.ctxs.outcomeDetail(o.CallKey, o.Event, o.Detail, at)
-			line := outcomeLine(o)
-			if err := svc.journal.AddOutcome(chat, id, line); err != nil {
-				log.Printf("[tgsignal] journal outcome: %v", err)
-			}
-			svc.addOutcome(ctx, o.CallKey, line)
-			svc.addStage(ctx, o.CallKey, model.TGStage{Event: o.Event, MS: o.MS, TS: o.TS, Detail: o.Detail, Exchange: o.Exchange, Token: o.Token})
-		}
-		_ = sub.Close()
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(2 * time.Second):
-		}
+// catchUpOutcomes applies the outcomes stratengine sent while tgsignal was
+// down. It runs before the calls are reopened from the journal, which needs
+// them there: a call whose ARMED was missed would not reopen.
+func (svc *Service) catchUpOutcomes(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	n, err := redisstore.CatchUpStream(ctx, svc.rdb, "tgsignal", model.TGOutcomeStream, model.TGOutcomeStreamLastKey,
+		func(p string) { svc.onOutcome(ctx, p, false) })
+	if err != nil {
+		log.Printf("[tgsignal] ⚠️ outcomes of the downtime: %v", err)
 	}
+	if n > 0 {
+		log.Printf("[tgsignal] applied %d outcome(s) sent while tgsignal was down", n)
+	}
+}
+
+// outcomeLoop applies stratengine's outcomes as they come.
+func (svc *Service) outcomeLoop(ctx context.Context) {
+	redisstore.FollowStream(ctx, svc.rdb, "tgsignal", model.TGOutcomeStream, model.TGOutcomeStreamLastKey,
+		func(p string) { svc.onOutcome(ctx, p, true) })
+}
+
+// onOutcome writes one outcome into the review log, the call's trade
+// context and its timeline. live: it was not read late after a downtime, so
+// its delay counts. A repeat of the last outcome (a send tried again after
+// a timeout) is dropped.
+func (svc *Service) onOutcome(ctx context.Context, payload string, live bool) {
+	if payload == svc.lastOutcome {
+		return
+	}
+	svc.lastOutcome = payload
+	var o model.TGOutcome
+	if err := json.Unmarshal([]byte(payload), &o); err != nil {
+		return
+	}
+	chat, id, ok := splitCallKey(o.CallKey)
+	if !ok {
+		return
+	}
+	at, now := o.TS, time.Now()
+	if at.IsZero() {
+		at = now
+	} else if live && svc.status != nil {
+		svc.status.outcome(now.Sub(at), now)
+	}
+	svc.h.ctxs.applyOutcome(o, at)
+	line := outcomeLine(o)
+	if err := svc.journal.AddOutcome(chat, id, line); err != nil {
+		log.Printf("[tgsignal] journal outcome: %v", err)
+	}
+	svc.addOutcome(ctx, o.CallKey, line)
+	svc.addStage(ctx, o.CallKey, model.TGStage{Event: o.Event, MS: o.MS, TS: o.TS, Detail: o.Detail, Exchange: o.Exchange, Token: o.Token, ExitKind: o.ExitKind})
 }
 
 // outcomeLine is "15:04:05 EVENT +1234ms: detail" (no +ms when unknown).

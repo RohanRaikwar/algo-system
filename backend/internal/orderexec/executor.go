@@ -156,8 +156,11 @@ type OrderExecutor struct {
 	// exitRetries counts automatic resends of a failed real exit per
 	// position key; see scheduleExitRetry.
 	exitRetries map[string]int
-	cb          *circuitbreaker.CircuitBreaker
-	rl          *RateLimiter
+	// restored: real positions of a restored snapshot whose first new SELL
+	// still has to be checked at the broker (restored_exit.go).
+	restored map[string]bool
+	cb       *circuitbreaker.CircuitBreaker
+	rl       *RateLimiter
 
 	// Optional Prometheus metrics sink; set via AttachMetrics.
 	prom *metrics.Metrics
@@ -1102,6 +1105,11 @@ func (oe *OrderExecutor) executeReal(sig model.Signal, posKey, direction, fnoTok
 	// the position: nothing to sell.
 	if isExit && oe.stopMode() && oe.cfg.ExitModifiesStop {
 		if oe.exitByStopModify(sig, posKey, fnoToken, fnoSymbol, ltp, key) {
+			return
+		}
+	}
+	if isExit {
+		if qty = oe.checkRestoredExit(sig, posKey, qty); qty <= 0 {
 			return
 		}
 	}

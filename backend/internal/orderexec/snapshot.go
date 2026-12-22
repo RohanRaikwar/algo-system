@@ -50,5 +50,6 @@ func (oe *OrderExecutor) Restore(data []byte) error {
 	defer oe.mu.Unlock()
 	oe.positionInst = snap.PositionInst
 	oe.entryOrders = snap.EntryOrders
+	oe.markRestored()
 	return nil
 }

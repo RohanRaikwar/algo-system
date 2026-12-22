@@ -109,6 +109,10 @@ type TGOutcome struct {
 	// (empty when unknown), for the dashboard's live price.
 	Exchange string `json:"exchange,omitempty"`
 	Token    string `json:"token,omitempty"`
+	// ArmUntil (ARMED, REPLACED) is when the call stops waiting.
+	ArmUntil time.Time `json:"arm_until,omitzero"`
+	// ExitKind (EXIT): target, stop, caller, eod, manual or other.
+	ExitKind string `json:"exit_kind,omitempty"`
 }
 
 // ascending reports targets that are above 0 and strictly ascending.

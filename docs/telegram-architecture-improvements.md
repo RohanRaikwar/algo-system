@@ -1,6 +1,6 @@
 # Telegram system: proposed architecture improvements
 
-**Status:** proposal, 2026-12-22. Phase 0 is built (see [section 6](#6-roadmap)); phases 1–4 are not. The findings below describe the code before phase 0.
+**Status:** proposal, 2026-12-22. Phases 0 and 1 are built (see [section 6](#6-roadmap)); phases 2–4 are not. The findings below describe the code before phase 0.
 
 How the system works today is in [`telegram-architecture.md`](telegram-architecture.md). This document covers what to change, why, and in what order.
 
@@ -20,7 +20,7 @@ Recommended order:
 
 Phase 0 is small and worth doing whatever is decided about the rest. Three decisions are needed from the team before phases 1 and 2: see [section 8](#8-decisions-needed).
 
-**Confidence:** the findings come from reading the code. F5 was reproduced by a test in phase 0; the others have not been reproduced. How often they happen in production has not been measured. Each phase starts with a test that reproduces its finding.
+**Confidence:** the findings come from reading the code. F5 was reproduced by a test in phase 0. In phase 1 a test also showed a restored real position being sold twice when its SELL had gone out but could not be saved. F1 and F2 have not been reproduced. How often they happen in production has not been measured. Each phase starts with a test that reproduces its finding.
 
 ## 2. What works and should stay
 
@@ -210,6 +210,18 @@ Each phase ships on its own.
 - One save lock per strategy (`saveTGPosition`).
 - `deploy/backend/redis-persistence.sh` turns on the append-only file, and every VM setup and deploy runs it. It takes effect on the server at the next deploy.
 - Metrics: late exits per day, and the delay of outcomes, on the dashboard. The delay of calls and follow-ups was already measured (`orderpath_stage_ms`, stage `tg_publish_to_engine`). Pending exits and state differences can only be measured once phases 1 and 3 create them.
+
+**Built in phase 1:**
+
+- Pending exits (`stratengine/tg_pendingexit.go`). This differs from section 4.4: the exit is sent first and recorded right after, not in one transaction with the stream position, so Redis never delays it. A crash in between leaves the follow-up unread, and it is applied again.
+- The saved trade stays in Redis until the executor has closed the position. Before, it was removed when the exit was queued, so a crash then left a position with no strategy watching it.
+- `orderexec/restored_exit.go`: the first new SELL of a restored real position checks the order book and positions first. If they cannot be read, the exit is retried, not sent blind.
+- `stream:tgoutcome`, written in order by one goroutine and retried while Redis is away, with `arm_until` and `exit_kind` as fields. `tgsignal` applies the outcomes of its downtime before it reopens calls.
+- An alert when a caller's exit is not done after 3 minutes.
+
+Not covered: outcomes still waiting in memory when `stratengine` is killed while Redis is away, and an edit of a call whose entry order was still resting at the moment of a crash (the old order is restored and managed, the edit is lost).
+
+**Deploying phase 1:** restart `stratengine` and `tgsignal` together, with the market closed. The new `tgsignal` reads outcomes only from the stream, which the old `stratengine` does not write.
 
 Phase 1 comes before phase 2 because catch-up needs to know which calls are really open, and that depends on reliable outcomes.
 
