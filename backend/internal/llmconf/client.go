@@ -58,11 +58,12 @@ func Redact(s, key string) string {
 	return strings.ReplaceAll(s, key, "[key]")
 }
 
-// Effort is the reasoning_effort to send for a model. One that reasons
-// before answering unless told not to (Qwen3) gets "none" when nothing is
-// set: its hidden thinking eats the small reply cap and the JSON is cut.
-func Effort(model, reasoning string) string {
-	if reasoning == "" && strings.Contains(strings.ToLower(model), "qwen3") {
+// Effort is the reasoning_effort to ask for first. Automatic asks for none:
+// many models think unless told not to, which is slow and eats the small
+// reply cap, so the JSON is cut. tgsignal changes it for a company that
+// refuses it.
+func Effort(reasoning string) string {
+	if reasoning == "" {
 		return "none"
 	}
 	return reasoning

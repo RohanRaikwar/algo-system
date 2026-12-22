@@ -30,6 +30,8 @@ type Trial struct {
 	TokensOut int        `json:"tokens_out,omitempty"`
 	Tokens    int        `json:"tokens,omitempty"`
 	Reading   *LLMResult `json:"reading,omitempty"`
+	// Note: the company did not take the Thinking setting; what is used.
+	Note string `json:"note,omitempty"`
 }
 
 // TryRead lets a company read one message exactly as live reads do (prompt,
@@ -58,6 +60,13 @@ func tryRead(ctx context.Context, client *http.Client, c llmconf.Company, text s
 		return t, trialErr(err, c.Key)
 	}
 	t.Reading = &res
+	switch used := r.effort(); {
+	case used == r.reasoning:
+	case used == "low":
+		t.Note = "this model cannot stop thinking: Low is used"
+	case c.Reasoning != "":
+		t.Note = "this model has no Thinking setting: left out"
+	}
 	return t, nil
 }
 
@@ -73,8 +82,10 @@ func trialErr(err error, key string) error {
 		return errors.New(text)
 	case errors.As(err, &re) && re.refused != "":
 		return errors.New(re.refused)
+	case errors.Is(err, errTruncated):
+		return errors.New("its answer was cut off, it thinks too long for our short messages: choose another model")
 	case isBadReply(err):
-		return errors.New("it answered, but not with the JSON we need: try Thinking = None, or another model")
+		return errors.New("it answered, but not with the JSON we need: choose another model")
 	case errors.Is(err, context.DeadlineExceeded):
 		return errors.New("no answer in time")
 	}

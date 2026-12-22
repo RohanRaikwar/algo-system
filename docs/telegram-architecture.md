@@ -189,6 +189,7 @@ Everything about the LLM is set on the dashboard: Telegram tab → LLM reader �
 - The **model** is chosen from the company's own list, which loads once the key is there. Nothing is chosen at first; a name can also be typed.
 - **Test key** asks whether the company accepts the key, by itself after pasting. It uses no tokens. Some companies show their models to anyone; there only **Test** with a model proves the key, and the window says so.
 - The same company can be added again with another model; it takes the saved key.
+- **Thinking:** Automatic switches it off where that is possible, because thinking is slow. A model that must think gets Low, whatever is set, and Test says so.
 - **Test** on a row reads a sample call and shows time, tokens and what was read, or the error.
 - **Save** applies within a few seconds, without a restart.
 
@@ -207,9 +208,7 @@ The rest is as long as the company says (`Retry-After`, "try again in …", Gemi
 
 **Limits.** Empty per minute means 30 requests and 8,000 tokens. Empty per day means unknown: it is learnt when the company refuses a read. The counts are in memory, so a restart starts them at zero.
 
-**One account per company.** Different keys at one address rest together after a limit error, because most companies ban extra accounts used to get past their limits.
-
-Several models of one key rest one by one, because companies such as Groq count limits per model.
+**Keys.** A limit error rests only the key that got it. The next key, at the same address or another, reads the same message. Keys of one account share that account's limit, so the next key may be refused too; it then rests and the read moves on.
 
 **Test models** (beside Manage). One message goes to several models at the same time, saved ones or any other model of a saved company. Each answer shows time, tokens, what was read and how many such messages the saved limits allow; an answer that would trade differently from the others is marked. The read uses the live prompt (`tgsignal/trial.go`) but nothing is queued, published, stored or traded. **Use this model** opens Manage with the model filled in; it counts only after Save.
 

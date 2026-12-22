@@ -156,17 +156,16 @@ func TestPostReadsLongWait(t *testing.T) {
 	}
 }
 
-// A second key at the same company is no way around its limit.
-func TestLimitErrorRestsWholeCompany(t *testing.T) {
+// A 429 rests only its key: the next key, of the same company or not, reads.
+func TestLimitErrorMovesToNextKeyOfSameCompany(t *testing.T) {
 	s, rs := companies("a", "a", "b")
 	rs[0].err = limitErr(time.Minute)
-	if got := askedOf(t, s, prioExit, "1", "2"); !slices.Equal(got, []string{"b3", "b3"}) || rs[1].calls.Load() != 0 {
-		t.Fatalf("%v, second key asked %d times", got, rs[1].calls.Load())
+	if got := askedOf(t, s, prioExit, "1", "2"); !slices.Equal(got, []string{"a2", "a2"}) || rs[2].calls.Load() != 0 {
+		t.Fatalf("%v, third key asked %d times", got, rs[2].calls.Load())
 	}
 }
 
-// Two models of one key have limits of their own; another key of the same
-// company still rests with the limited one.
+// A limited key rests alone; every other key keeps reading.
 func TestModelsOfOneKeyRestOneByOne(t *testing.T) {
 	x, y, z := &ctxReader{err: limitErr(10 * time.Minute)}, &ctxReader{}, &ctxReader{}
 	add := func(model, account string, r CallReader) llmCompany {
@@ -174,10 +173,11 @@ func TestModelsOfOneKeyRestOneByOne(t *testing.T) {
 	}
 	s := newLLMScheduler(llmLimits{Workers: 1})
 	s.setProviders([]llmCompany{add("x", "1", x), add("x", "2", z), add("y", "1", y)}, nil, 15*time.Minute, true)
-	if got := askedOf(t, s, prioExit, "1", "2"); !slices.Equal(got, []string{"y1", "y1"}) || z.calls.Load() != 0 {
-		t.Fatalf("%v, second key asked %d times", got, z.calls.Load())
+	if got := askedOf(t, s, prioExit, "1", "2"); !slices.Equal(got, []string{"x2", "x2"}) || y.calls.Load() != 0 {
+		t.Fatalf("%v, other model asked %d times", got, y.calls.Load())
 	}
-	y.err = limitErr(10 * time.Minute) // longer than the read may wait
+	z.err, y.err = limitErr(10*time.Minute), limitErr(10*time.Minute) // longer than the read may wait
+	readOnce(t, s, prioExit, "2b")
 	if out := readOnce(t, s, prioExit, "3"); !errors.Is(out.err, ErrLLMNoQuota) {
 		t.Fatalf("both models limited: %+v", out)
 	}

@@ -61,7 +61,7 @@ func TestReadRetriesTruncatedReply(t *testing.T) {
 	if err != nil || res.Kind != "noise" {
 		t.Fatalf("read %+v %v", res, err)
 	}
-	if len(caps) != 2 || caps[0] != llmMaxTokens || caps[1] != llmMaxTokensReasoning {
+	if len(caps) != 2 || caps[0] != llmMaxTokens || caps[1] != llmMaxTokensThinking {
 		t.Fatalf("max_tokens sent %v", caps)
 	}
 }

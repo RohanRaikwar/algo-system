@@ -576,6 +576,8 @@ export interface LLMTrial {
     tokens_out?: number;
     tokens?: number;
     reading?: LLMReading;
+    /** The company did not take the Thinking setting: what is used instead. */
+    note?: string;
     error?: string;
 }
 
