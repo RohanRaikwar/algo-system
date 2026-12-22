@@ -32,6 +32,8 @@ type Service struct {
 	journal *Journal
 	status  *statusTracker
 	h       *handler
+	// out sends calls and follow-ups, again when Redis is away.
+	out *outbox
 	// lastOutcome is the newest outcome applied (onOutcome; one reader).
 	lastOutcome string
 	// stageMu serializes addStage's read-modify-write (outcomeLoop and
@@ -89,6 +91,7 @@ func New(cfg Config) (*Service, error) {
 	} else {
 		log.Printf("[tgsignal] LLM reader off (TG_LLM=off): regex only, follow-ups ignored")
 	}
+	svc.out = newOutbox(svc.sendItem, svc.noteOutbox)
 	svc.status = newStatusTracker(cfg)
 	svc.h = newHandler(cfg, reader, journal, svc.publishCall, svc.publishFollowUp)
 	svc.h.started, svc.h.lateExitMax = time.Now(), cfg.LateExitMax
@@ -158,13 +161,19 @@ func New(cfg Config) (*Service, error) {
 
 func (svc *Service) publishCall(sig model.TGSignal) error {
 	sig.RecvLagMS = recvLagMS(sig.SentAt, sig.ReceivedAt)
-	return svc.publishJSON(model.TGSignalChannel, model.TGSignalStream, model.TGEventCall, sig.Key(), sig)
+	return svc.publishJSON(outItem{channel: model.TGSignalChannel, stream: model.TGSignalStream, chat: sig.ChatID, msgID: sig.MsgID,
+		what: "call", expires: expiresAt(sig.ReceivedAt, sig.ForNextDay)}, sig)
 }
 
 func (svc *Service) publishFollowUp(f model.TGFollowUp) error {
 	f.PublishedAt = time.Now()
 	f.RecvLagMS = recvLagMS(f.SentAt, f.ReceivedAt)
-	return svc.publishJSON(model.TGFollowUpChannel, model.TGFollowUpStream, model.TGEventFollowUp, f.Key(), f)
+	expires := expiresAt(f.ReceivedAt, f.Action.Closes())
+	if f.Late() {
+		expires = f.LateUntil
+	}
+	return svc.publishJSON(outItem{channel: model.TGFollowUpChannel, stream: model.TGFollowUpStream, chat: f.ChatID, msgID: f.MsgID,
+		what: string(f.Action), closes: f.Action.Closes(), expires: expires}, f)
 }
 
 // recvLagMS is model.TGRecvLagMS with this host's last measured clock
@@ -177,26 +186,64 @@ func recvLagMS(sent, recv time.Time) int64 {
 // calls and follow-ups.
 const tgStreamMaxLen = 2000
 
-// publishJSON appends v to the event stream stratengine reads and, for a
-// switch back (STRAT_TG_EVENTS=off), to the older stream of its kind, both
-// or neither; it is also published on channel. One round trip.
-func (svc *Service) publishJSON(channel, stream, typ, key string, v any) error {
+// publishJSON sends v as it. Redis being away is no error: the message
+// waits in the outbox and is sent again.
+func (svc *Service) publishJSON(it outItem, v any) error {
 	payload, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
-	event, err := json.Marshal(model.TGEvent{V: model.TGEventVersion, Type: typ, Key: key, Data: payload})
+	it.payload = payload
+	svc.out.publish(context.Background(), it)
+	return nil
+}
+
+// tgResendLook is how many of a stream's newest entries a resend checks
+// for a message that arrived although its send failed (a timeout).
+const tgResendLook = 100
+
+// sendItem appends it to the event stream stratengine reads and, for a
+// switch back (STRAT_TG_EVENTS=off), to the older stream of its kind, both
+// or neither; it is also published on its channel. Only the streams decide
+// whether it was sent.
+func (svc *Service) sendItem(ctx context.Context, it outItem, retry bool) error {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	typ := model.TGEventFollowUp
+	if it.stream == model.TGSignalStream {
+		typ = model.TGEventCall
+	}
+	event, err := json.Marshal(model.TGEvent{V: model.TGEventVersion, Type: typ, Key: model.TGMsgKey(it.chat, it.msgID), Data: it.payload})
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
+	if retry {
+		last, err := svc.rdb.XRevRangeN(ctx, model.TGEventStream, "+", "-", tgResendLook).Result()
+		if err != nil {
+			return err
+		}
+		for _, m := range last {
+			if p, ok := m.Values["p"].(string); ok && p == string(event) {
+				return nil
+			}
+		}
+	}
 	pipe := svc.rdb.TxPipeline()
-	pipe.XAdd(ctx, &redis.XAddArgs{Stream: model.TGEventStream, MaxLen: tgStreamMaxLen, Approx: true, Values: map[string]any{"p": event}})
-	pipe.XAdd(ctx, &redis.XAddArgs{Stream: stream, MaxLen: tgStreamMaxLen, Approx: true, Values: map[string]any{"p": payload}})
-	pipe.Publish(ctx, channel, payload)
-	_, err = pipe.Exec(ctx)
-	return err
+	var adds []*redis.StringCmd
+	for _, e := range []struct {
+		stream  string
+		payload []byte
+	}{{model.TGEventStream, event}, {it.stream, it.payload}} {
+		adds = append(adds, pipe.XAdd(ctx, &redis.XAddArgs{Stream: e.stream, MaxLen: tgStreamMaxLen, Approx: true, Values: map[string]any{"p": e.payload}}))
+	}
+	pipe.Publish(ctx, it.channel, it.payload)
+	_, _ = pipe.Exec(ctx)
+	for _, add := range adds {
+		if err := add.Err(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Run connects and follows the chats until ctx ends. Telegram reconnects
@@ -213,6 +260,7 @@ func (svc *Service) Run(ctx context.Context) error {
 	go svc.lexLearnLoop(ctx)
 	go svc.lexBackupLoop(ctx)
 	go svc.outcomeLoop(ctx)
+	go svc.out.run(ctx)
 	go svc.statusLoop(ctx)
 	defer svc.publishStatus() // final "disconnected" state
 
