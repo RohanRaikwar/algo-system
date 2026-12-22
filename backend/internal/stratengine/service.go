@@ -133,6 +133,9 @@ type Service struct {
 	tgExits    map[string]tgExit
 	tgOutcomes outcomeQueue
 	clock      func() time.Time // tests; nil = time.Now
+	// tgLateFills are calls whose entry filled after the strategy had
+	// withdrawn it: their sale is reported from the fill (tgFilled).
+	tgLateFills sync.Map
 
 	liveOrdersView // dashboard pub:orders state (liveorders.go)
 }

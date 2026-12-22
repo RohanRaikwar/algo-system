@@ -33,6 +33,32 @@ describe('tradeStatus', () => {
     });
 });
 
+describe('orders that never filled', () => {
+    // #5847, 22 Dec: signal above the buy limit, target reached 0.8 s later.
+    const old = [ev('ARMED'), ev('ENTERED'), ev('EXIT', 'TG TARGET premium=15045 target=15000 sell=15000 entry=14000'), ev('SL_RAISED', 'T1 15000 reached: cost → stop 14000 (was 13000)')];
+
+    it('are not trades, in old rows and new ones', () => {
+        expect(tradeStatus(old)).toEqual({ label: 'Not filled', tone: 'muted', open: false });
+        expect(tradeStatus([ev('ARMED'), ev('ENTERED'), ev('ENTRY_REFUSED', 'not filled: TG TARGET premium=15045 target=15000')]).label).toBe('Not filled');
+        expect(tradeStatus([ev('ENTERED'), ev('ENTRY_REFUSED', 'no contract')]).label).toBe('Refused');
+    });
+
+    it('a fill makes it a trade, also one reported after the withdrawal', () => {
+        expect(tradeStatus([ev('ENTERED'), ev('FILLED'), ev('EXIT', 'TG TARGET premium=15045 target=15000')]).label).toBe('Closed at target');
+        expect(tradeStatus([ev('ENTERED'), ev('ENTRY_REFUSED', 'not filled: x'), ev('FILLED'), ev('EXIT', 'sold at 15000')]).label).toBe('Closed');
+    });
+
+    it('a re-armed call is judged by its own buy', () => {
+        expect(tradeStatus([ev('ENTERED'), ev('EXIT', 'TG SL premium=1'), ev('ARMED', 'x'), ev('ENTERED'), ev('FILLED')]).label).toBe('In trade');
+    });
+
+    it('a confirmation in the trade changes no status', () => {
+        const ok = ev('CONFIRMED_IN_TRADE', 'caller 1:9');
+        expect(tradeStatus([ev('ARMED'), ev('ENTERED'), ev('FILLED'), ok]).label).toBe('In trade');
+        expect(tradeStatus([ev('ARMED', 'x, waits 90m'), ev('ACTIVE', 'caller 1:9')]).label).toBe('Confirmed, buying');
+    });
+});
+
 describe('llmStatus', () => {
     it('reads verdict, reason and English', () => {
         expect(llmStatus(m({ verdict: 'SENT', reason: 'armed on regex, regex + LLM agree: buy call' })).label).toBe('LLM agreed');
@@ -201,13 +227,6 @@ describe('ambiguous exit', () => {
     });
 });
 
-describe('learnText', () => {
-    it('counts learnt phrases', () => {
-        expect(learnText({ learned: 3, candidates: 12, rejected: 1 })).toBe('3 learned · 12 learning · 1 demoted');
-        expect(learnText({ learned: 0, candidates: 2, rejected: 0 })).toBe('0 learned · 2 learning');
-    });
-});
-
 describe('typed exit kind', () => {
     const exit = (exit_kind: string, detail: string) => [ev('FILLED'), { ...ev('EXIT', detail), stage: { event: 'EXIT', ms: 0, exit_kind } }];
     it('wins over the reason text', () => {
@@ -222,5 +241,12 @@ describe('late exit', () => {
         expect(llmStatus(m({ verdict: 'LATE_EXIT' }))).toEqual({ label: 'Exit came too late', tone: 'warn' });
         expect(VERDICT.LATE_EXIT?.tone).toBe('loss');
         expect(QUIET.has('LATE_EXIT')).toBe(false);
+    });
+});
+
+describe('learnText', () => {
+    it('counts learnt phrases', () => {
+        expect(learnText({ learned: 3, candidates: 12, rejected: 1 })).toBe('3 learned · 12 learning · 1 demoted');
+        expect(learnText({ learned: 0, candidates: 2, rejected: 0 })).toBe('0 learned · 2 learning');
     });
 });

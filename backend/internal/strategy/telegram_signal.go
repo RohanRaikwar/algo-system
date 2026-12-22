@@ -541,10 +541,8 @@ func (s *TelegramSignal) FollowUp(f model.TGFollowUp) (*Signal, string, error) {
 		res, err := s.raiseSL(s.pos, f.NewSLPaise, "caller "+f.Key())
 		return nil, res, err
 	case held:
-		key := s.pos.Arm.Call.Key()
-		sig := s.exit(reason)
-		s.event(key, "EXIT", reason)
-		return sig, "EXIT", nil
+		s.exitEvent(s.pos, reason)
+		return s.exit(reason), "EXIT", nil
 	case f.Action == model.TGMoveSL:
 		a := &s.arms[armIdx]
 		if f.NewSLPaise <= a.Call.SLPaise || f.NewSLPaise >= a.Call.TriggerPaise {
@@ -749,6 +747,9 @@ func (s *TelegramSignal) FillEntry(side PositionSide, price int64) {
 	if s.pos == nil || s.pos.Arm.Call.Side() != side || price <= 0 {
 		return
 	}
+	if s.pos.Resting {
+		s.pos.Best = price // prices before the fill are not ours
+	}
 	s.pos.Resting = false
 	s.pos.Entry = price
 	if s.cfg.TargetPct > 0 && !(s.cfg.CallTargets && len(s.pos.Targets) > 0) {
@@ -851,7 +852,7 @@ func (s *TelegramSignal) ForceExitAll(reason string) []Signal {
 	if s.pos == nil {
 		return nil
 	}
-	s.event(s.pos.Arm.Call.Key(), "EXIT", reason)
+	s.exitEvent(s.pos, reason)
 	sig := s.exit(reason)
 	return []Signal{*sig}
 }
@@ -866,7 +867,7 @@ func (s *TelegramSignal) ExitRequested(side PositionSide, fnoToken, reason strin
 	if fnoToken != "" && s.pos.Arm.FNOToken != fnoToken && !strings.HasSuffix(fnoToken, ":"+s.pos.Arm.FNOToken) {
 		return nil
 	}
-	s.event(s.pos.Arm.Call.Key(), "EXIT", reason)
+	s.exitEvent(s.pos, reason)
 	return s.exit(reason)
 }
 
@@ -900,7 +901,9 @@ func (s *TelegramSignal) OnTick(tick model.Tick) *Signal {
 				p.DayHigh = tick.DayHigh
 			}
 		}
-		if high > p.Best {
+		// An order that has not filled holds nothing: no best price and no
+		// raised stop until FillEntry.
+		if high > p.Best && !p.Resting {
 			p.Best = high
 			stop, rung := s.ladderStop(p)
 			if t, why := s.trailStop(p); t > stop && t >= p.SL+s.cfg.TrailStepPaise {
@@ -941,7 +944,7 @@ func (s *TelegramSignal) OnTick(tick model.Tick) *Signal {
 		default:
 			return nil
 		}
-		s.event(p.Arm.Call.Key(), "EXIT", reason)
+		s.exitEvent(p, reason)
 		sig := s.exit(reason)
 		sig.ExitAtPaise, sig.ExitKind = at, kind
 		if kind == ExitAtStop {
@@ -1049,8 +1052,7 @@ func (s *TelegramSignal) waitPrice(held bool, armIdx int, f model.TGFollowUp, re
 	if s.cfg.WaitActive || p.Arm.Active || p.Arm.NeedActive {
 		return nil, "", fmt.Errorf("trade confirmed by the caller, kept")
 	}
-	key := p.Arm.Call.Key()
-	s.event(key, "EXIT", reason)
+	s.exitEvent(p, reason)
 	sig := s.exit(reason)
 	at := f.ReceivedAt
 	if at.IsZero() {
@@ -1236,6 +1238,7 @@ func (s *TelegramSignal) enter(a TGArm, price int64, now time.Time) *Signal {
 		Reason: fmt.Sprintf("TG ENTRY %s %d%s trigger=%d premium=%d sl=%d target=%d msg=%s src=%s",
 			c.Underlying, c.Strike, c.OptionType, c.TriggerPaise, price, p.SL, p.Target, c.Key(), c.Source),
 		SignalTS:    now,
+		CallKey:     c.Key(),
 		StopPaise:   p.SL,
 		TargetPaise: s.orderTarget(p),
 	}
@@ -1411,7 +1414,7 @@ func (s *TelegramSignal) rebaseLevels(a *TGArm, price int64) {
 // still to be sold there. Needs a later target for the rest.
 func (s *TelegramSignal) partialDue(p *TGPosition, price int64) bool {
 	n := s.cfg.T1ExitLots
-	return s.cfg.CallTargets && !s.exitAllAtT1(p) && !p.T1Done && n > 0 && p.LotsLeft > n && len(p.Targets) > 1 && price >= p.Targets[0]
+	return !p.Resting && s.cfg.CallTargets && !s.exitAllAtT1(p) && !p.T1Done && n > 0 && p.LotsLeft > n && len(p.Targets) > 1 && price >= p.Targets[0]
 }
 
 // partialExit sells T1ExitLots at the first target and keeps the rest
@@ -1495,6 +1498,18 @@ func (s *TelegramSignal) ExitLevels() (stop, target int64) {
 	return s.pos.SL, s.orderTarget(s.pos)
 }
 
+// exitEvent reports the end of p. An entry order that never filled was
+// not a trade: its exit only withdraws the order (or sells what filled
+// just before; stratengine then reports FILLED and EXIT). The caller holds
+// s.mu.
+func (s *TelegramSignal) exitEvent(p *TGPosition, reason string) {
+	if p.Resting {
+		s.event(p.Arm.Call.Key(), "ENTRY_REFUSED", "not filled: "+reason)
+		return
+	}
+	s.event(p.Arm.Call.Key(), "EXIT", reason)
+}
+
 // exit closes s.pos; the caller holds s.mu.
 func (s *TelegramSignal) exit(reason string) *Signal {
 	p := s.pos
@@ -1515,5 +1530,6 @@ func (s *TelegramSignal) exitSignal(p *TGPosition, reason string) *Signal {
 		FNOToken:      p.Arm.FNOToken,
 		FNOSymbol:     p.Arm.FNOSymbol,
 		Reason:        reason,
+		CallKey:       p.Arm.Call.Key(),
 	}
 }

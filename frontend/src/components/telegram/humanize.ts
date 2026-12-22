@@ -66,7 +66,7 @@ export const STEP: Record<string, string> = {
     DROPPED: 'Cancelled',
     REFUSED: 'Refused',
     PARKED: 'Parked for next session',
-    ENTRY_REFUSED: 'Entry refused',
+    ENTRY_REFUSED: 'Not bought',
     EDIT_IGNORED: 'Edit ignored',
     FOLLOW_UP_IGNORED: 'Follow-up ignored',
     LATE_EXIT: 'Exit came too late',
@@ -131,6 +131,11 @@ const RULES: Record<string, Rule[]> = {
         [/^TG (RAISED|MANUAL) STOP premium=(\d+) stop=(\d+) entry=(\d+) best=(\d+)$/, m =>
             `${m[1] === 'RAISED' ? 'Raised' : 'Hand-set'} stop hit: the price fell to ${rupees(m[2])}, at or below the stop ${rupees(m[3])} (bought at ${rupees(m[4])}, best ${rupees(m[5])}).`],
         [/^TG CALLER (\w+) msg=(\S+)$/, m => `Sold because the caller's message said ${m[1].toLowerCase().replace(/_/g, ' ')}.`],
+    ],
+    ENTRY_REFUSED: [
+        [/^not filled: TG TARGET premium=(\d+) target=(\d+)\b.*$/, m =>
+            `Order not filled: the price ${rupees(m[1])} reached the target ${rupees(m[2])} before the buy order filled. Order withdrawn, nothing was bought.`],
+        [/^not filled: (?:TG )?(.*)$/, m => `Order not filled and withdrawn, nothing was bought (${m[1]}).`],
     ],
     SL_RAISED: [
         [/^(.*): stop (\d+) → (\d+)$/, m => `Stop loss moved from ${rupees(m[2])} to ${rupees(m[3])} (${m[1]}).`],

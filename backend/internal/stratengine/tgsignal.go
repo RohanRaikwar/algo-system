@@ -719,6 +719,10 @@ func (svc *Service) restoreTGTradeOf(ctx context.Context, tg *strategy.TelegramS
 		return
 	}
 	tg.Restore(p)
+	if p.Resting && !rec.Pending {
+		// Filled, but the fill was not saved with the trade.
+		tg.FillEntry(p.Arm.Call.Side(), rec.Price)
+	}
 	svc.setLiveOrderFromPosition(name, &strategy.LiveFNOPosition{
 		Side: p.Arm.Call.Side(), Token: p.Arm.FNOToken, EntryPrice: p.Entry, BestPrice: p.Best})
 	svc.publishSubscriptionMode(ctx, tgExchType(p.Arm.FNOExchange), svc.fnoSubscribeMode(), p.Arm.FNOToken)
@@ -857,7 +861,25 @@ func (svc *Service) tgFilled(f orderexec.FillReport) {
 		}
 		return
 	}
+	key := f.Signal.CallKey
 	if f.Direction != "BUY" {
+		if _, late := svc.tgLateFills.LoadAndDelete(key); late {
+			go svc.publishTGOutcome(context.Background(), key, "EXIT",
+				fmt.Sprintf("sold at %d: the order had filled just before it was withdrawn", f.FillPricePaise))
+		}
+		return
+	}
+	mode := "paper"
+	if f.Real {
+		mode = "real"
+	}
+	if held := tg.Position(); key != "" && (held == nil || held.Arm.Call.Key() != key) {
+		// The strategy withdrew this entry while it was filling; the
+		// executor sells it. Report both, or a bought trade shows as
+		// "not filled".
+		svc.tgLateFills.Store(key, true)
+		go svc.publishTGOutcome(context.Background(), key, "FILLED",
+			fmt.Sprintf("%s %s fill=%d qty=%d (signal premium %d)", mode, f.Signal.FNOSymbol, f.FillPricePaise, f.Qty, f.Signal.Price))
 		return
 	}
 	svc.setLiveOrderEntry(f.Signal.StrategyName, f.Signal.Side, f.FillPricePaise)
@@ -874,14 +896,8 @@ func (svc *Service) tgFilled(f orderexec.FillReport) {
 		sig, sl := strategy.Signal{StrategyName: f.Signal.StrategyName, Side: p.Arm.Call.Side()}, p.SL
 		go svc.orderExecutor.LowerStopAfterFill(sig, sl)
 	}
-	if p.LateApplied || p.Rebased {
-		// The fill moved the levels: keep them across a restart.
-		go svc.saveTGPosition(context.Background(), f.Signal.StrategyName)
-	}
-	mode := "paper"
-	if f.Real {
-		mode = "real"
-	}
+	// Keep the fill (no longer resting) and its levels across a restart.
+	go svc.saveTGPosition(context.Background(), f.Signal.StrategyName)
 	detail := fmt.Sprintf("%s %s fill=%d qty=%d (signal premium %d)", mode, p.Arm.FNOSymbol, f.FillPricePaise, f.Qty, f.Signal.Price)
 	go svc.publishTGOutcome(context.Background(), p.Arm.Call.Key(), "FILLED", detail)
 }
