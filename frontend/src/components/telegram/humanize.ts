@@ -81,7 +81,7 @@ type Rule = [RegExp, (m: RegExpExecArray) => string];
 
 const RULES: Record<string, Rule[]> = {
     ARMED: [
-        // "above 17500 to 18000": a range call, bought at most at its top.
+        // "above 17500 to 18000": a range call; the limit is its middle plus the cap.
         [/^(\S+) above (\d+)(?: to (\d+))? SL (\d+) \((\w+)\), waits (\S+) for Active$/, m =>
             `Waiting for the caller to confirm (Active) on ${contract(m[1])}: entry ${entryText(m[2], m[3])}, stop loss ${rupees(m[4])}. Waits up to ${duration(m[6])}, then drops. Read by: ${SOURCE[m[5]] ?? m[5]}.`],
         [/^(\S+) above (\d+)(?: to (\d+))? SL (\d+) \((\w+)\), waits (\S+)$/, m =>

@@ -125,15 +125,6 @@ type Config struct {
 	// wait-for-Active setting (STRAT_TG_CONFIRM_ALL, default on).
 	TGConfirmAll bool
 	TGArmMin     int // minutes a call waits for its trigger
-	// TGTurnWatch (STRAT_TG_TURN_WATCH, default on): a range call buys on the
-	// down→base→up turn, not the first touch of the range.
-	TGTurnWatch bool
-	// TGTurnWindow (STRAT_TG_TURN_WINDOW, default 10m): how long the turn-up
-	// watch looks for the turn before dropping the call.
-	TGTurnWindow time.Duration
-	// TGTurnLookback (STRAT_TG_TURN_LOOKBACK, default 10): prior 1m closes
-	// read at arm to judge the previous move (reserved for the history seed).
-	TGTurnLookback int
 	// TGMaxStrikeGapPct refuses a call whose strike is this % from spot;
 	// TGMaxPriceGapPct one whose entry is this % from the live premium.
 	TGMaxStrikeGapPct int64
@@ -256,9 +247,6 @@ func LoadConfig() Config {
 		TGTrailLockPct:        config.GetEnvInt64("STRAT_TG_TRAIL_LOCK_PCT", 50),
 		TGArmMin:              config.GetEnvInt("STRAT_TG_ARM_MIN", 30),
 		TGEvents:              config.GetEnvBool("STRAT_TG_EVENTS", true),
-		TGTurnWatch:           config.GetEnvBool("STRAT_TG_TURN_WATCH", true),
-		TGTurnWindow:          getEnvDuration("STRAT_TG_TURN_WINDOW", 10*time.Minute),
-		TGTurnLookback:        config.GetEnvInt("STRAT_TG_TURN_LOOKBACK", 10),
 		TGMaxStrikeGapPct:     config.GetEnvInt64("STRAT_TG_MAX_STRIKE_GAP_PCT", 3),
 		TGMaxPriceGapPct:      config.GetEnvInt64("STRAT_TG_MAX_PRICE_GAP_PCT", 40),
 		TGCallTargets:         config.GetEnvBool("STRAT_TG_CALL_TARGETS", true),

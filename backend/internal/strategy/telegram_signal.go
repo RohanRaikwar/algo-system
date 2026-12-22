@@ -106,18 +106,6 @@ type TelegramSignalConfig struct {
 	// ChannelCapPaise is the channel's entry cap from the dashboard
 	// (TGChannel.EntryCapPaise), over EntryCapByIndex; 0 = not set.
 	ChannelCapPaise int64
-	// TurnWatch (STRAT_TG_TURN_WATCH): a range call is not bought on the
-	// first touch of the range; the strategy watches the option's 1s closes
-	// and buys only on the down→base→up turn (telegram_turnwatch.go). Off =
-	// the old immediate resting entry.
-	TurnWatch bool
-	// TurnWindow is how long the turn-up watch looks for the turn before the
-	// call is dropped (STRAT_TG_TURN_WINDOW, default 10m).
-	TurnWindow time.Duration
-	// TurnLookback is how many prior 1m closes to read at arm to judge the
-	// previous move (STRAT_TG_TURN_LOOKBACK, default 10). Reserved for the
-	// optional history seed.
-	TurnLookback int
 }
 
 // TGArm is a call waiting for its trigger, with its contract resolved.
@@ -150,18 +138,6 @@ type TGArm struct {
 	// ReArmed: the call was armed again after its first trade (one
 	// re-entry per call).
 	ReArmed bool `json:"re_armed,omitempty"`
-
-	// Turn-up watch (STRAT_TG_TURN_WATCH): a range call waits for a
-	// down→base→up turn before buying. See telegram_turnwatch.go.
-	WatchTurn    bool      `json:"watch_turn,omitempty"`     // in the turn-up watch
-	WatchLow     int64     `json:"watch_low,omitempty"`      // lowest 1s close seen = the base
-	UpMoves      int       `json:"up_moves,omitempty"`       // consecutive rising 1s closes
-	WatchUntil   time.Time `json:"watch_until,omitempty"`    // watch deadline
-	LastSecClose int64     `json:"last_sec_close,omitempty"` // close of the previous 1s candle
-	WideCap      bool      `json:"wide_cap,omitempty"`       // buy with the per-index cap (riser above range)
-	// Transient 1s-candle bucket, not persisted.
-	WatchSec   int64 `json:"-"` // unix second of the forming candle
-	WatchClose int64 `json:"-"` // running close of that second
 }
 
 func (a TGArm) key() string { return a.FNOExchange + ":" + a.FNOToken }
@@ -606,19 +582,6 @@ func (s *TelegramSignal) activate(held bool, armIdx int, f model.TGFollowUp) (*S
 	}
 	s.event(a.Call.Key(), "ACTIVE", detail)
 	if capP > 0 {
-		// Turn-up watch (STRAT_TG_TURN_WATCH): a range call does not buy on
-		// Active alone — the second key is the chart turn. Start the watch
-		// here (window anchored at Active); ticks drive it in OnTick. This
-		// also lets a riser above the range buy (WideCap), so the "above cap"
-		// drop below is skipped for range calls.
-		if s.cfg.TurnWatch && rangeCall(a.Call) {
-			price := a.Last
-			if price <= 0 {
-				price = a.Call.TriggerPaise
-			}
-			s.startWatch(a, price, time.Now())
-			return nil, "WATCH_TURN", nil
-		}
 		// Our premium already above the cap: no trade.
 		if limit := a.Call.TriggerPaise + capP; a.Last > limit {
 			s.drop(*a, fmt.Sprintf("premium %d above cap %d (entry %d + %d) when Active", a.Last, limit, a.Call.TriggerPaise, capP))
@@ -995,23 +958,6 @@ func (s *TelegramSignal) OnTick(tick model.Tick) *Signal {
 			a.Ticked = true
 			s.event(c.Key(), TGFirstTick, firstTickDetail(tick))
 		}
-		// Turn-up watch (STRAT_TG_TURN_WATCH): a range call buys on the
-		// down→base→up turn, not the first touch of the range. Already
-		// watching (buy-on-price from arm, or wait-for-Active from the
-		// caller's Active) → drive the watch. A buy-on-price range call not
-		// yet watching → start it here, so the fall into the base is seen.
-		if a.WatchTurn {
-			return s.turnTick(a, price, now, i)
-		}
-		if s.cfg.TurnWatch && rangeCall(c) && !s.waitsActive(a) {
-			if !a.Seen && s.cfg.MaxPriceGapPct > 0 && gapPct(price, c.TriggerPaise) > s.cfg.MaxPriceGapPct {
-				s.drop(*a, fmt.Sprintf("premium %d is more than %d%% from entry %d — call misread or wrong contract", price, s.cfg.MaxPriceGapPct, c.TriggerPaise))
-				s.arms = append(s.arms[:i], s.arms[i+1:]...)
-				return nil
-			}
-			s.startWatch(a, price, now)
-			return s.turnTick(a, price, now, i)
-		}
 		drop := ""
 		switch {
 		case !a.Seen && s.cfg.MaxPriceGapPct > 0 && gapPct(price, c.TriggerPaise) > s.cfg.MaxPriceGapPct:
@@ -1221,21 +1167,10 @@ func (s *TelegramSignal) expire(now time.Time) {
 // capFor is the entry cap (premium paise above the call's entry) for c's
 // underlying (or the channel's own cap, SetEntryCap); 0 = no cap
 // (software trigger and chased order). A range
-// call ("Range 175-80") caps at the range top instead, tighter or wider
-// than the index cap; with no cap configured it stays uncapped.
+// call ("Range 60-63") counts the cap from the middle of its range, rounded
+// up to a rupee (62 + 5 = 67), and never ends below the range top; with no
+// cap configured it stays uncapped.
 func (s *TelegramSignal) capFor(c model.TGSignal) int64 {
-	v := s.indexCap(c)
-	if v > 0 && c.EntryHighPaise > c.TriggerPaise {
-		return c.EntryHighPaise - c.TriggerPaise
-	}
-	return v
-}
-
-// indexCap is the per-underlying entry cap (or the channel's own cap), without
-// the range-top override capFor applies. A range call bought on a confirmed
-// up-turn above the range (WideCap) uses this, so a riser fills instead of
-// resting unfillable at the range top.
-func (s *TelegramSignal) indexCap(c model.TGSignal) int64 {
 	v, ok := s.cfg.EntryCapByIndex[strings.ToUpper(c.Underlying)]
 	if !ok {
 		v = s.cfg.EntryCapPaise
@@ -1243,15 +1178,16 @@ func (s *TelegramSignal) indexCap(c model.TGSignal) int64 {
 	if s.cfg.ChannelCapPaise > 0 {
 		v = s.cfg.ChannelCapPaise // the dashboard's cap for this channel
 	}
+	if v > 0 && c.EntryHighPaise > c.TriggerPaise {
+		mid := ((c.TriggerPaise+c.EntryHighPaise)/2 + 99) / 100 * 100
+		return max(mid+v, c.EntryHighPaise) - c.TriggerPaise
+	}
 	return v
 }
 
 func (s *TelegramSignal) enter(a TGArm, price int64, now time.Time) *Signal {
 	entry := price
 	capP := s.capFor(a.Call)
-	if a.WideCap {
-		capP = s.indexCap(a.Call) // riser above the range: per-index cap, not range top
-	}
 	if capP > 0 {
 		entry = a.Call.TriggerPaise // the exchange order's price; the fill corrects it (FillEntry)
 	}
