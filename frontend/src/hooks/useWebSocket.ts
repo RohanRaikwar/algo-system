@@ -21,7 +21,7 @@ import type { LiveOrdersPayload, SignalPayload } from '../types/signal';
 import { useOptionLTPStore } from '../store/useOptionLTPStore';
 import { useRefusedStore, parseRefusedView } from '../store/useRefusedStore';
 import { listPaneSubs } from '../services/paneSubscriptions';
-import { getToken } from '../services/authFetch';
+import { authFetch, getToken } from '../services/authFetch';
 
 /**
  * Convert an IndicatorEntry to an IndicatorSpec for SUBSCRIBE.
@@ -211,7 +211,7 @@ export function useWebSocket() {
         function backfillGap(channel: string, fromSeq: number, toSeq: number) {
             const epoch = useWSStore.getState().epoch;
             const epochParam = epoch ? `&epoch=${encodeURIComponent(epoch)}` : '';
-            runMissed(() => fetch(`${apiBase}/api/missed?channel=${encodeURIComponent(channel)}&from_seq=${fromSeq}&to_seq=${toSeq}${epochParam}`)
+            runMissed(() => authFetch(`${apiBase}/api/missed?channel=${encodeURIComponent(channel)}&from_seq=${fromSeq}&to_seq=${toSeq}${epochParam}`)
                 .then(r => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)))))
                 .then(data => {
                     if (disposed) return;

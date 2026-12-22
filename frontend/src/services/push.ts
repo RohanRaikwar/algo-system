@@ -2,7 +2,7 @@
 // subscription in the gateway (backend/internal/push).
 
 const BASE = import.meta.env.VITE_API_URL || '';
-import { authFetch } from './authFetch';
+import { authFetch, shareTokenWithWorker } from './authFetch';
 
 export type PushState =
     | 'unsupported'   // no service worker / PushManager (or iOS outside the installed app)
@@ -34,6 +34,7 @@ function supported(): boolean {
 /** Register the service worker. Safe to call on every page load. */
 export function registerServiceWorker(): Promise<ServiceWorkerRegistration | null> {
     if (!('serviceWorker' in navigator)) return Promise.resolve(null);
+    void shareTokenWithWorker(); // a login from before this version
     const url = `/sw.js${BASE ? `?api=${encodeURIComponent(BASE)}` : ''}`;
     return navigator.serviceWorker.register(url, { scope: '/' }).catch(err => {
         console.warn('[push] service worker registration failed', err);

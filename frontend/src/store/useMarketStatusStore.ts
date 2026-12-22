@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { authFetch } from '../services/authFetch';
 
 /** `/api/market-status` response. */
 export interface MarketStatus {
@@ -26,8 +27,8 @@ const POLL_MS = 5 * 60 * 1000;
  */
 export function startMarketStatusPoll(): () => void {
     const apiUrl = import.meta.env.VITE_API_URL || '';
-    const load = () => fetch(`${apiUrl}/api/market-status`)
-        .then(r => r.json())
+    const load = () => authFetch(`${apiUrl}/api/market-status`)
+        .then(r => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
         .then((data: MarketStatus) => useMarketStatusStore.getState().setStatus(data))
         .catch(() => { });
     load();
