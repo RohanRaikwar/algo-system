@@ -3,6 +3,7 @@ package stratengine
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"time"
 
@@ -62,6 +63,27 @@ func (svc *Service) dropNextDay(ctx context.Context, key string) {
 	svc.redisWriter.Client().HDel(ctx, model.TGNextDayKey, key)
 }
 
+// cancelParked removes the parked call a follow-up ends, so it never arms.
+// False when no such call is parked.
+func (svc *Service) cancelParked(f model.TGFollowUp) (bool, error) {
+	key := f.CallKey()
+	if key == "" || svc.redisWriter == nil {
+		return false, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	n, err := svc.redisWriter.Client().HDel(ctx, model.TGNextDayKey, key).Result()
+	if err != nil {
+		svc.operatorAlert(fmt.Sprintf("Telegram %s of call %s: parked calls not reachable, a parked call would still arm at the next open: %v", f.Action, key, err))
+		return false, fmt.Errorf("parked calls: %w", err)
+	}
+	if n == 0 {
+		return false, nil
+	}
+	svc.publishTGOutcome(ctx, key, "DROPPED", fmt.Sprintf("parked call, caller %s %s", f.Action, f.Key()))
+	return true, nil
+}
+
 // nextDayArmLoop arms parked BTST calls at each trading session's open.
 func (svc *Service) nextDayArmLoop(ctx context.Context) {
 	for {
@@ -90,6 +112,8 @@ func (svc *Service) nextDayArmLoop(ctx context.Context) {
 // re-parked), dropping ones too old to trade. Each is removed from the store
 // whether it arms or is refused.
 func (svc *Service) armParkedCalls(ctx context.Context, now time.Time) {
+	svc.parkMu.Lock()
+	defer svc.parkMu.Unlock()
 	svc.armParked(ctx, now, svc.loadNextDay(ctx))
 }
 

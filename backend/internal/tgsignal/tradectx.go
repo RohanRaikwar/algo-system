@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -659,6 +660,7 @@ func (tc *tradeCtx) apply(event string, now time.Time) {
 const (
 	TGEventArmed           = "ARMED"
 	TGEventReplaced        = "REPLACED"
+	TGEventParked          = "PARKED"
 	TGEventActive          = "ACTIVE"
 	TGEventEntered         = "ENTERED"
 	TGEventFilled          = "FILLED"
@@ -784,17 +786,22 @@ func pricePost(text string) int64 {
 // with the chat's open context, besides llmKeywords.
 var reCtxWords = regexp.MustCompile(`(?i)\bactive\b`)
 
-// load reopens today's calls that were armed or held and not closed, with
-// their linked replies, after a restart.
+// parkedCtxAge is how far back load looks for parked calls: stratengine
+// drops them after as long (parkMaxAge).
+const parkedCtxAge = 3 * 24 * time.Hour
+
+// load reopens today's calls that were armed, held or parked and not
+// closed, with their linked replies, after a restart. Of earlier days only
+// calls parked for a later session (BTST) come back.
 func (cs *contexts) load(j *Journal, chats []int64, defs Defaults, now time.Time) (int, error) {
 	if j == nil {
 		return 0, nil
 	}
 	y, mo, d := now.In(time.Local).Date()
-	day := time.Date(y, mo, d, 0, 0, 0, 0, time.Local).UTC()
+	day := time.Date(y, mo, d, 0, 0, 0, 0, time.Local)
 	n := 0
 	for _, chat := range chats {
-		rows, err := j.since(chat, day)
+		rows, err := j.since(chat, now.Add(-parkedCtxAge).UTC())
 		if err != nil {
 			return n, err
 		}
@@ -802,7 +809,8 @@ func (cs *contexts) load(j *Journal, chats []int64, defs Defaults, now time.Time
 		for _, r := range rows {
 			if r.verdict == VerdictSent {
 				c, ok := r.call(chat, defs)
-				if !ok || !reopen(r.outcome) {
+				earlier := r.sent.Before(day)
+				if !ok || !reopen(r.outcome) || (earlier && !slices.Contains(outcomeEvents(r.outcome), TGEventParked)) {
 					continue
 				}
 				tc := &tradeCtx{call: c, msgIDs: map[int]bool{c.MsgID: true}, verified: true, w: newCtxWorker()}
@@ -810,6 +818,9 @@ func (cs *contexts) load(j *Journal, chats []int64, defs Defaults, now time.Time
 					tc.apply(ev, now)
 				}
 				for _, ev := range timedOutcome(r.outcome, c.MsgID, r.sent, time.Local) {
+					if earlier {
+						break // outcomes carry no date: the window's day is unknown
+					}
 					if m := reArmWait.FindStringSubmatch(ev.detail); m != nil && (ev.event == TGEventArmed || ev.event == TGEventReplaced) {
 						mins, _ := strconv.Atoi(m[1])
 						tc.armUntil = ev.at.Add(time.Duration(mins) * time.Minute)
@@ -839,12 +850,13 @@ func (cs *contexts) load(j *Journal, chats []int64, defs Defaults, now time.Time
 	return n, nil
 }
 
-// reopen: the outcome log shows the call armed or held and not closed.
+// reopen: the outcome log shows the call armed, held or parked and not
+// closed.
 func reopen(outcome string) bool {
 	live, over := false, false
 	for _, ev := range outcomeEvents(outcome) {
 		switch ev {
-		case TGEventArmed, "REPLACED", TGEventEntered, TGEventActive:
+		case TGEventArmed, "REPLACED", TGEventEntered, TGEventActive, TGEventParked:
 			live = true
 		case TGEventExit, TGEventDropped, TGEventRefused, TGEventEntryRefused:
 			over = true

@@ -155,23 +155,37 @@ func (svc *Service) observeTGStages(sent, recv, published, now time.Time, recvLa
 	}
 }
 
-// tgFollowUp checks a follow-up's age and hands it to the strategy. An
-// exit is never too old within its day (exits are never blocked: one
-// read back from the stream after a restart still closes the trade);
-// other follow-ups older than tgSignalMaxAge are refused.
+// tgFollowUp checks a follow-up's age and hands it to the strategy. One
+// that ends the call (an exit or a cancel) is never too old within its day:
+// read back from the stream after a restart it still closes the trade, or
+// stops a restored waiting call from buying. It also removes a call parked
+// for the next session. Other follow-ups older than tgSignalMaxAge are
+// refused.
 func (svc *Service) tgFollowUp(f model.TGFollowUp, now time.Time) (*strategy.Signal, string, error) {
-	if !f.ReceivedAt.IsZero() && now.Sub(f.ReceivedAt) > tgSignalMaxAge && !(isTGExit(f.Action) && sameISTDay(f.ReceivedAt, now)) {
+	if !f.ReceivedAt.IsZero() && now.Sub(f.ReceivedAt) > tgSignalMaxAge && !(f.Action.Closes() && sameISTDay(f.ReceivedAt, now)) {
 		return nil, "", fmt.Errorf("stale follow-up from %s", f.ReceivedAt.Format(time.RFC3339))
 	}
 	if f.Late() && now.After(f.LateUntil) {
 		return nil, "", fmt.Errorf("late exit past its limit %s", f.LateUntil.In(istZone).Format("15:04:05"))
 	}
-	return svc.tgForChat(f.ChatID).FollowUp(f)
-}
-
-// isTGExit: the follow-up closes the trade.
-func isTGExit(a model.TGFollowUpAction) bool {
-	return a == model.TGExit || a == model.TGSLHit || a == model.TGTargetHit
+	tg := svc.tgForChat(f.ChatID)
+	sig, res, err := tg.FollowUp(f)
+	if err == nil || !f.Action.Closes() || f.Late() {
+		return sig, res, err
+	}
+	// Neither held nor waiting: it may be parked for the next session. The
+	// lock waits out an arming at the open, after which the call is in the
+	// strategy: hence the second try.
+	svc.parkMu.Lock()
+	defer svc.parkMu.Unlock()
+	dropped, perr := svc.cancelParked(f)
+	switch {
+	case perr != nil:
+		return nil, "", fmt.Errorf("%v; %w", err, perr)
+	case dropped:
+		return nil, "DROPPED", nil
+	}
+	return tg.FollowUp(f)
 }
 
 var istZone = time.FixedZone("IST", 5*3600+1800)
@@ -338,6 +352,9 @@ func (svc *Service) publishTGOutcome(ctx context.Context, callKey, event, detail
 
 // publishTGOutcomeAt publishes an outcome that happened at at.
 func (svc *Service) publishTGOutcomeAt(_ context.Context, at time.Time, callKey, event, detail string) {
+	if svc.tgOutcomeHook != nil {
+		svc.tgOutcomeHook(callKey, event, detail)
+	}
 	svc.queueTGOutcome(at, callKey, event, detail)
 }
 
@@ -384,6 +401,9 @@ func (svc *Service) publishTGOutcomeAsync(name, callKey, event, detail string) {
 			svc.syncTGLevels(name)
 		case "DROPPED", "REFUSED", "ENTRY_REFUSED", "EXIT":
 			svc.releaseTGContractLater(callKey)
+		}
+		if svc.tgOutcomeHook != nil {
+			svc.tgOutcomeHook(callKey, event, detail)
 		}
 	}()
 }

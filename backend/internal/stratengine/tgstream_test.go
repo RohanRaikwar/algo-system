@@ -94,8 +94,8 @@ func TestTGStreamResumesAfterRestart(t *testing.T) {
 func TestTGFollowUpExitNeverTooOldSameDay(t *testing.T) {
 	now := time.Date(2026, 12, 2, 6, 0, 0, 0, time.UTC) // 11:30 IST
 	old := now.Add(-10 * time.Minute)
-	if !isTGExit(model.TGExit) || !isTGExit(model.TGSLHit) || isTGExit(model.TGMoveSL) {
-		t.Fatal("isTGExit")
+	if !model.TGExit.Closes() || !model.TGSLHit.Closes() || !model.TGCancel.Closes() || model.TGMoveSL.Closes() || model.TGActivate.Closes() {
+		t.Fatal("Closes")
 	}
 	if !sameISTDay(old, now) || sameISTDay(now.Add(-24*time.Hour), now) {
 		t.Fatal("sameISTDay")

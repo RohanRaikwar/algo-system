@@ -2,6 +2,7 @@ package stratengine
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -72,5 +73,55 @@ func TestArmParked(t *testing.T) {
 	}
 	if arms[0].Call.ForNextDay {
 		t.Fatal("armed call still flagged ForNextDay (would re-park)")
+	}
+}
+
+// The caller cancels a parked call: it is gone and never arms at the open.
+func TestCancelDropsParkedCall(t *testing.T) {
+	now := time.Date(2026, 10, 27, 14, 0, 0, 0, markethours.IST)
+	svc, _ := tgService(&offlineFake{known: map[int64]bool{24500: true}})
+	stop := parkRedis(t, svc)
+	var events []string
+	svc.tgOutcomeHook = func(key, event, _ string) { events = append(events, key+" "+event) }
+	svc.tgBTST = map[int64]bool{1: true}
+	ctx := context.Background()
+	for _, id := range []int{2, 5} {
+		call := tgCall(now)
+		call.MsgID, call.ForNextDay = id, true
+		if _, err := svc.armTGSignal(ctx, call, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	at := now.Add(time.Hour)
+	f := model.TGFollowUp{ChatID: 1, MsgID: 9, ReplyToMsgID: 2, Action: model.TGMoveSL, NewSLPaise: 11000, ReceivedAt: at}
+	svc.applyTGFollowUp(ctx, f, at)
+	if n := len(svc.loadNextDay(ctx)); n != 2 {
+		t.Fatalf("a stop move removed a parked call: %d left", n)
+	}
+	f.Action, f.NewSLPaise = model.TGCancel, 0
+	f.ReceivedAt = at.Add(-24 * time.Hour)
+	svc.applyTGFollowUp(ctx, f, at)
+	if n := len(svc.loadNextDay(ctx)); n != 2 {
+		t.Fatalf("yesterday's cancel applied: %d left", n)
+	}
+	events = nil
+	f.ReceivedAt = at
+	svc.applyTGFollowUp(ctx, f, at)
+	if left := svc.loadNextDay(ctx); len(left) != 1 || left[0].MsgID != 5 {
+		t.Fatalf("parked after the cancel: %+v", left)
+	}
+	if len(events) != 1 || events[0] != "1:2 DROPPED" {
+		t.Fatalf("events %v", events)
+	}
+	svc.armParkedCalls(ctx, time.Date(2026, 10, 28, 9, 15, 1, 0, markethours.IST))
+	if arms := svc.tgForChat(1).Arms(); len(arms) != 1 || arms[0].Call.MsgID != 5 {
+		t.Fatalf("armed at the open: %+v", arms)
+	}
+
+	// Redis away: the cancel is reported as not applied, never as done.
+	stop()
+	f.ReplyToMsgID = 77
+	if _, res, err := svc.tgFollowUp(f, at); err == nil || res != "" || !strings.Contains(err.Error(), "parked") {
+		t.Fatalf("cancel without Redis: %q %v", res, err)
 	}
 }

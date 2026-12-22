@@ -124,6 +124,23 @@ func TestTGFollowUpStale(t *testing.T) {
 	}
 }
 
+// A cancel read back late after a restart still drops the waiting call.
+func TestTGLateCancelDropsWaitingCall(t *testing.T) {
+	now := time.Date(2026, 10, 27, 10, 0, 0, 0, markethours.IST)
+	svc, _ := tgService(&offlineFake{known: map[int64]bool{24500: true}})
+	call := tgCall(now)
+	if _, err := svc.armTGSignal(context.Background(), call, now); err != nil {
+		t.Fatal(err)
+	}
+	f := model.TGFollowUp{ChatID: call.ChatID, MsgID: call.MsgID + 1, ReplyToMsgID: call.MsgID, Action: model.TGCancel, ReceivedAt: now.Add(time.Minute)}
+	if _, res, err := svc.tgFollowUp(f, now.Add(10*time.Minute)); err != nil || res != "DROPPED" {
+		t.Fatalf("late cancel: %q %v", res, err)
+	}
+	if n := len(svc.tgForChat(call.ChatID).Arms()); n != 0 {
+		t.Fatalf("%d calls still waiting", n)
+	}
+}
+
 // tgHolding is a service whose TELEGRAM_SIGNAL holds CE24500 at 120.
 func tgHolding(t *testing.T) *Service {
 	t.Helper()

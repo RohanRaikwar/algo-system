@@ -116,10 +116,15 @@ type Service struct {
 	orderQueues   map[string]chan strategy.Signal
 	orderRunner   func(context.Context, strategy.Signal) // nil = executeAndPersist
 
+	// parkMu makes loading and arming the parked calls one step against a
+	// caller's cancel (cancelParked).
+	parkMu sync.Mutex
+
 	// parkHook, when set (tests), captures a BTST/next-day call instead of
 	// the Redis park store; nil uses Redis (model.TGNextDayKey).
 	parkHook func(model.TGSignal) error
 
+	tgOutcomeHook func(callKey, event, detail string) // tests: sees every outcome
 	// tgPosSaveMu holds one *sync.Mutex per Telegram strategy (saveTGPosition).
 	tgPosSaveMu sync.Map
 	// tgExits are the Telegram exits the executor has not finished

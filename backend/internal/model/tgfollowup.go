@@ -31,6 +31,13 @@ const (
 	TGWaitPrice TGFollowUpAction = "wait_price"
 )
 
+// Closes reports an action that ends the call: it sells a held trade and
+// drops a waiting call. Such a follow-up is applied at any age within its
+// day (stratengine) and kept that long when Redis is away (tgsignal).
+func (a TGFollowUpAction) Closes() bool {
+	return a == TGExit || a == TGSLHit || a == TGTargetHit || a == TGCancel
+}
+
 // TGFollowUp is the caller's message about an earlier call. ReplyToMsgID
 // links it to the call: the message replied to, or the call itself when
 // tgsignal linked the message through the call's trade context. Without
