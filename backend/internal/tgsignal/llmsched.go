@@ -252,7 +252,8 @@ type llmProvider struct {
 	dayReqs tokenBucket
 	lastErr string // kind of the last failure
 
-	// company: its keys rest together after a 429 (limited). okMS is this
+	// company: the provider group of this key (display only; a 429 rests
+	// just this key, the next key reads). okMS is this
 	// one's recent time to answer (0 = unknown); limits how many 429s in a
 	// row it gave.
 	company string
@@ -393,11 +394,10 @@ type llmLimits struct {
 	// RPD is its requests-per-day limit, 0 = unknown (learnt from Groq's
 	// headers or a requests-per-day 429).
 	RPD int
-	// Company groups the keys of one company: a 429 on one rests them all.
-	// "" = the provider's name.
+	// Company groups the keys of one company (display and health only): a 429
+	// rests only the key that got it. "" = the provider's name.
 	Company string
 	// Account tells the keys of one company apart (a hash, never the key).
-	// Models of one account have their own limits and rest one by one.
 	Account string
 }
 
@@ -1045,11 +1045,6 @@ func (s *llmScheduler) noteAttempt(a attempt) {
 	}
 }
 
-// otherModelOf reports p and q as two models of one account.
-func (p *llmProvider) otherModelOf(q *llmProvider) bool {
-	return p.lim.Account != "" && p.lim.Account == q.lim.Account && p.model != q.model
-}
-
 // block leaves p alone until t. It never shortens a longer block.
 func (p *llmProvider) block(t time.Time) {
 	if t.After(p.blocked) {
@@ -1057,12 +1052,11 @@ func (p *llmProvider) block(t time.Time) {
 	}
 }
 
-// limited rests p after a 429, with the other keys of its company (a second
-// account is no way around a company's limit), but not with other models of
-// the same key, which have limits of their own: for as long as the company
-// said, else until its token budget is full again, else for the rest time of
-// the dashboard. Several 429s in a row rest it longer (limitBackoff): its
-// stated wait was not enough. The caller holds s.mu.
+// limited rests p after a 429, and only p: the next key (of this company or
+// another) reads. It rests for as long as the company said, else until its
+// token budget is full again, else for the rest time of the dashboard.
+// Several 429s in a row rest it longer (limitBackoff): its stated wait was
+// not enough. The caller holds s.mu.
 func (s *llmScheduler) limited(p *llmProvider, re *rateError, now time.Time) {
 	p.limits++
 	wait, why := max(re.stated, re.dayWait), "its own wait"
@@ -1077,12 +1071,7 @@ func (s *llmScheduler) limited(p *llmProvider, re *rateError, now time.Time) {
 	}
 	until := now.Add(wait)
 	p.block(until)
-	for _, q := range s.providers {
-		if q.company == p.company && !p.otherModelOf(q) {
-			q.block(until)
-		}
-	}
-	log.Printf("[tgsignal] 😴 LLM %s: rate limit, rests %s (%s), the next free company reads", p.name, wait.Round(time.Second), why)
+	log.Printf("[tgsignal] 😴 LLM %s: rate limit, rests %s (%s), the next free key reads", p.name, wait.Round(time.Second), why)
 }
 
 // store caches a reading. The caller holds s.mu.
