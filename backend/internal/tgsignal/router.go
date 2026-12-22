@@ -640,6 +640,11 @@ func (r *router) armFirst(it *item) {
 // regex call (an outage is no disagreement); a disagreement drops it.
 func (r *router) verifyFirst(it *item) {
 	h := r.h
+	if h.prepare != nil {
+		c := it.rx
+		c.ChatID, c.MsgID, c.ReceivedAt, c.Text = it.m.ChatID, it.m.MsgID, it.now, it.m.Text
+		h.prepare(c)
+	}
 	r.read(prioVerify, it, h.replyText(it.m), func(res LLMResult, err error) {
 		r.chatBox(it.m.ChatID).push(func() {
 			english := r.readDone(it, res, err)

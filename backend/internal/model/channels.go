@@ -82,6 +82,10 @@ const (
 	// TGSignalChannel carries option calls parsed from Telegram group
 	// messages (tgsignal → stratengine), payload TGSignal.
 	TGSignalChannel = "cmd:tgsignal"
+	// TGPrepareChannel names a call tgsignal read but still checks with the
+	// LLM, payload TGSignal: stratengine streams its contract and reads its
+	// past candles meanwhile. Never a trade; a lost message only costs time.
+	TGPrepareChannel = "cmd:tgprepare"
 	// TGFollowUpChannel carries the caller's replies to a call ("exit",
 	// "SL hit", "SL cost") read by the LLM (tgsignal → stratengine),
 	// payload TGFollowUp.

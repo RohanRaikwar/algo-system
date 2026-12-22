@@ -57,6 +57,12 @@ describe('orders that never filled', () => {
         expect(tradeStatus([ev('ARMED'), ev('ENTERED'), ev('FILLED'), ok]).label).toBe('In trade');
         expect(tradeStatus([ev('ARMED', 'x, waits 90m'), ev('ACTIVE', 'caller 1:9')]).label).toBe('Confirmed, buying');
     });
+
+    it('a falling price is only a warning', () => {
+        const falling = ev('PAST_FALLING', 'last 10 candles: falling from 15200, now 14400');
+        expect(tradeStatus([ev('ARMED'), falling])).toEqual(tradeStatus([ev('ARMED')]));
+        expect(tradeStatus([ev('ARMED'), ev('ENTERED'), ev('FILLED'), falling]).label).toBe('In trade');
+    });
 });
 
 describe('llmStatus', () => {

@@ -124,6 +124,11 @@ func (svc *Service) applyTGFollowUp(ctx context.Context, f model.TGFollowUp, now
 		return
 	}
 	log.Printf("[stratengine] ↩️ telegram follow-up %s → %s %s", f.Key(), f.Action, res)
+	if f.Action == model.TGActivate && res != strategy.TGConfirmedHeld { // a warning only, behind the buy
+		if c, ok := svc.tgContracts.get(key); ok {
+			defer svc.startPastCheck(ctx, key, c.Exchange, c.Token)
+		}
+	}
 	if sig != nil && sig.Action == strategy.ActionExit {
 		svc.sendTGExit(ctx, f, *sig)
 		return
@@ -271,12 +276,12 @@ func (svc *Service) armTGSignal(ctx context.Context, call model.TGSignal, now ti
 	if err := svc.tgMarketCheck(call, prof, info); err != nil {
 		return "", err
 	}
-	svc.tgContracts.put(call.Key(), tgContractRef{Exchange: prof.FNOExchange, Token: info.Token}, now)
-	if svc.subscribeHook != nil {
-		svc.subscribeHook([]string{info.Token})
-	} else if svc.redisWriter != nil {
-		svc.publishSubscriptionMode(ctx, prof.FNOExchType, svc.fnoSubscribeMode(), info.Token)
+	if old, ok := svc.tgContracts.get(call.Key()); ok && old.Token != info.Token {
+		// The caller's edit names another contract.
+		svc.releaseContractAfter(tgReleaseAfter, old, call.Key())
 	}
+	svc.tgContracts.put(call.Key(), tgContractRef{Exchange: prof.FNOExchange, Token: info.Token}, now)
+	svc.subscribeTGContract(ctx, prof, info.Token)
 	arm := strategy.TGArm{
 		Call:          call,
 		IndexToken:    prof.IndexToken,
@@ -292,6 +297,7 @@ func (svc *Service) armTGSignal(ctx context.Context, call model.TGSignal, now ti
 		// The caller edited the call before our entry filled: cancel that
 		// entry (exit of a resting order) and wait for a new Active.
 		svc.tfEngine.SendSignal(*sig)
+		svc.startPastCheck(ctx, call.Key(), prof.FNOExchange, info.Token)
 		log.Printf("[stratengine] ✏️ telegram call %s edited before fill: entry cancelled, %s waits for Active", call.Key(), info.Symbol)
 		return strategy.TGReplaced, nil
 	}
@@ -311,7 +317,19 @@ func (svc *Service) armTGSignal(ctx context.Context, call model.TGSignal, now ti
 		svc.publishTGOutcome(ctx, call.Key(), res, detail)
 	}
 	log.Printf("[stratengine] 📨 telegram call %s %s: %s", call.Key(), res, detail)
+	if res != strategy.TGSLRaised {
+		svc.startPastCheck(ctx, call.Key(), prof.FNOExchange, info.Token)
+	}
 	return res, nil
+}
+
+// subscribeTGContract asks mdengine for the contract's live prices.
+func (svc *Service) subscribeTGContract(ctx context.Context, prof underlying.Profile, token string) {
+	if svc.subscribeHook != nil {
+		svc.subscribeHook([]string{token})
+	} else if svc.redisWriter != nil {
+		svc.publishSubscriptionMode(ctx, prof.FNOExchType, svc.fnoSubscribeMode(), token)
+	}
 }
 
 // tgMarketCheck refuses a call that does not match the market: a strike
@@ -938,11 +956,24 @@ var tgReleaseAfter = time.Minute
 // it.
 func (svc *Service) releaseTGContractLater(callKey string) {
 	c, ok := svc.tgContracts.get(callKey)
-	if !ok || c.Token == "" || svc.redisWriter == nil {
+	if ok {
+		svc.releaseContractAfter(tgReleaseAfter, c, callKey)
+	}
+}
+
+// releaseContractAfter forgets contract c of call callKey after d, unless a
+// Telegram call or trade uses it then: its past candles and its live
+// prices.
+func (svc *Service) releaseContractAfter(d time.Duration, c tgContractRef, callKey string) {
+	if c.Token == "" {
 		return
 	}
-	time.AfterFunc(tgReleaseAfter, func() {
+	time.AfterFunc(d, func() {
 		if svc.tgUsesToken(c.Token) {
+			return
+		}
+		svc.pastBook.drop(pastKey(c.Exchange, c.Token))
+		if svc.redisWriter == nil {
 			return
 		}
 		svc.publishUnsubscribe(context.Background(), tgExchType(c.Exchange), svc.fnoSubscribeMode(), c.Token)

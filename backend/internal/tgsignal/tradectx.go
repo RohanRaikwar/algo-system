@@ -667,7 +667,7 @@ func (tc *tradeCtx) apply(event string, now time.Time) {
 		// stratengine did not take the follow-up (e.g. an activate before
 		// the call was armed): a later price post may confirm again.
 		tc.confirmSent = false
-	case TGEventFirstTick, "TARGETS_SET":
+	case TGEventFirstTick, TGEventPastCheck, TGEventPastFalling, "TARGETS_SET":
 		return // not a state
 	}
 	tc.state = event
@@ -688,6 +688,8 @@ const (
 	TGEventFollowUpIgnored = "FOLLOW_UP_IGNORED"
 	TGEventFirstTick       = "FIRST_TICK"
 	TGEventConfirmedHeld   = "CONFIRMED_IN_TRADE"
+	TGEventPastCheck       = "PAST_CHECK"
+	TGEventPastFalling     = "PAST_FALLING"
 )
 
 // ctxHeader starts a trade-context block; Read puts the new message after

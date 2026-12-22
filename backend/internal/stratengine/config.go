@@ -125,6 +125,10 @@ type Config struct {
 	// wait-for-Active setting (STRAT_TG_CONFIRM_ALL, default on).
 	TGConfirmAll bool
 	TGArmMin     int // minutes a call waits for its trigger
+	// TGPastCheck (STRAT_TG_PAST_CHECK, default on): the contract's last 10
+	// one-minute candles are read when the caller signals; falling ones
+	// are a warning on the timeline, never a block (tg_pastcheck.go).
+	TGPastCheck bool
 	// TGMaxStrikeGapPct refuses a call whose strike is this % from spot;
 	// TGMaxPriceGapPct one whose entry is this % from the live premium.
 	TGMaxStrikeGapPct int64
@@ -247,6 +251,7 @@ func LoadConfig() Config {
 		TGTrailLockPct:        config.GetEnvInt64("STRAT_TG_TRAIL_LOCK_PCT", 50),
 		TGArmMin:              config.GetEnvInt("STRAT_TG_ARM_MIN", 30),
 		TGEvents:              config.GetEnvBool("STRAT_TG_EVENTS", true),
+		TGPastCheck:           config.GetEnvBool("STRAT_TG_PAST_CHECK", true),
 		TGMaxStrikeGapPct:     config.GetEnvInt64("STRAT_TG_MAX_STRIKE_GAP_PCT", 3),
 		TGMaxPriceGapPct:      config.GetEnvInt64("STRAT_TG_MAX_PRICE_GAP_PCT", 40),
 		TGCallTargets:         config.GetEnvBool("STRAT_TG_CALL_TARGETS", true),

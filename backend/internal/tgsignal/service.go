@@ -94,6 +94,7 @@ func New(cfg Config) (*Service, error) {
 	svc.out = newOutbox(svc.sendItem, svc.noteOutbox)
 	svc.status = newStatusTracker(cfg)
 	svc.h = newHandler(cfg, reader, journal, svc.publishCall, svc.publishFollowUp)
+	svc.h.prepare = svc.publishPrepare
 	svc.h.started, svc.h.lateExitMax = time.Now(), cfg.LateExitMax
 	svc.h.status, svc.h.sink = svc.status, svc.showMessage
 	svc.h.note = func(key, line string) { svc.addOutcome(context.Background(), key, line) }
@@ -163,6 +164,22 @@ func (svc *Service) publishCall(sig model.TGSignal) error {
 	sig.RecvLagMS = recvLagMS(sig.SentAt, sig.ReceivedAt)
 	return svc.publishJSON(outItem{channel: model.TGSignalChannel, stream: model.TGSignalStream, chat: sig.ChatID, msgID: sig.MsgID,
 		what: "call", expires: expiresAt(sig.ReceivedAt, sig.ForNextDay)}, sig)
+}
+
+// publishPrepare sends c on model.TGPrepareChannel in the background: the
+// LLM read must not wait for it, and losing it only costs time.
+func (svc *Service) publishPrepare(c model.TGSignal) {
+	go func() {
+		b, err := json.Marshal(c)
+		if err != nil {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if err := svc.rdb.Publish(ctx, model.TGPrepareChannel, b).Err(); err != nil {
+			log.Printf("[tgsignal] prepare %s: %v", c.Key(), err)
+		}
+	}()
 }
 
 func (svc *Service) publishFollowUp(f model.TGFollowUp) error {

@@ -67,6 +67,8 @@ export const STEP: Record<string, string> = {
     REFUSED: 'Refused',
     PARKED: 'Parked for next session',
     ENTRY_REFUSED: 'Not bought',
+    PAST_CHECK: 'Past 10 min',
+    PAST_FALLING: 'Price falling',
     EDIT_IGNORED: 'Edit ignored',
     FOLLOW_UP_IGNORED: 'Follow-up ignored',
     LATE_EXIT: 'Exit came too late',
@@ -76,6 +78,11 @@ export const STEP: Record<string, string> = {
 
 export function stepName(event: string): string {
     return STEP[event] ?? event.toLowerCase().replace(/_/g, ' ');
+}
+
+/** How long the past-candle check took. */
+function checkedIn(n?: string): string {
+    return n === undefined ? '' : ` Checked in ${ms(n)}.`;
 }
 
 type Rule = [RegExp, (m: RegExpExecArray) => string];
@@ -136,6 +143,16 @@ const RULES: Record<string, Rule[]> = {
         [/^not filled: TG TARGET premium=(\d+) target=(\d+)\b.*$/, m =>
             `Order not filled: the price ${rupees(m[1])} reached the target ${rupees(m[2])} before the buy order filled. Order withdrawn, nothing was bought.`],
         [/^not filled: (?:TG )?(.*)$/, m => `Order not filled and withdrawn, nothing was bought (${m[1]}).`],
+    ],
+    PAST_CHECK: [
+        [/^last (\d+) candles: (rising|falling|flat) from (\d+), now (\d+)(?: \(checked in (\d+) ms\))?$/, m =>
+            `Last ${m[1]} one-minute candles: ${m[2] === 'rising' ? 'going up' : m[2]} from ${rupees(m[3])} to ${rupees(m[4])}.${checkedIn(m[5])}`],
+        [/^past candles not available \((.*)\): following the caller(?: \(checked in (\d+) ms\))?$/, m =>
+            `Past candles not available (${m[1]}). Following the caller's signal.${checkedIn(m[2])}`],
+    ],
+    PAST_FALLING: [
+        [/^last (\d+) candles: falling from (\d+), now (\d+)(?: \(checked in (\d+) ms\))?$/, m =>
+            `Warning: the last ${m[1]} one-minute candles are falling, from ${rupees(m[2])} to ${rupees(m[3])}. The trade is not blocked.${checkedIn(m[4])}`],
     ],
     SL_RAISED: [
         [/^(.*): stop (\d+) → (\d+)$/, m => `Stop loss moved from ${rupees(m[2])} to ${rupees(m[3])} (${m[1]}).`],

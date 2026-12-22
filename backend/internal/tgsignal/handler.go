@@ -55,6 +55,9 @@ type handler struct {
 
 	publishCall     func(model.TGSignal) error
 	publishFollowUp func(model.TGFollowUp) error
+	// prepare tells stratengine which contract a call still being checked
+	// is on (model.TGPrepareChannel); it must not block. nil = off.
+	prepare func(model.TGSignal)
 
 	status *statusTracker              // nil = not tracked
 	sink   func(v model.TGMessageView) // nil = not shown (dashboard list)

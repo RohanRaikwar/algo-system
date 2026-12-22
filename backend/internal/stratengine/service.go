@@ -124,7 +124,14 @@ type Service struct {
 	// the Redis park store; nil uses Redis (model.TGNextDayKey).
 	parkHook func(model.TGSignal) error
 
+	// tgCloses, when set (tests), replaces the broker's one-minute candles
+	// of the past check (tg_pastcheck.go).
+	tgCloses      func(exchange, token string, now time.Time) ([]pastClose, error)
 	tgOutcomeHook func(callKey, event, detail string) // tests: sees every outcome
+	// candleSM reads those candles in paper mode (startCandleSession).
+	candleSM   atomic.Pointer[smartconnect.SessionManager]
+	candleRate candlePacer
+	pastBook   pastBook // recent closes of the called contracts
 	// tgPosSaveMu holds one *sync.Mutex per Telegram strategy (saveTGPosition).
 	tgPosSaveMu sync.Map
 	// tgExits are the Telegram exits the executor has not finished
@@ -407,6 +414,8 @@ func (svc *Service) Run(ctx context.Context) error {
 	// ── Telegram group calls (cmd:tgsignal) for TELEGRAM_SIGNAL ──
 	if len(svc.tgAll()) > 0 {
 		go svc.tgChannelsLoop(ctx)
+		go svc.startCandleSession(ctx)
+		go svc.tgPrepareLoop(ctx)
 		go svc.startTGReaders(ctx)
 	}
 
@@ -478,6 +487,7 @@ func (svc *Service) tickRouterLoop(ctx context.Context, tfTickCh chan<- model.Ti
 			svc.orderExecutor.UpdateLTP(tick)
 			svc.updateLiveOrdersFromTick(ctx, tick)
 			svc.exitPolicyTick(tick)
+			svc.pastBook.tick(pastKey(tick.Exchange, tick.Token), tick.Price, tick.CanonicalTS())
 
 			// Forward to strategy engine for index SL checks
 			select {

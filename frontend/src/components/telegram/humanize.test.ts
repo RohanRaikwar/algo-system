@@ -60,6 +60,10 @@ group('wait for Active', () => {
             'Waiting for the caller to confirm (Active) on NIFTY 25800 PE (1 Dec): entry ₹105.00, stop loss ₹103.00. Waits up to 90 min, then drops. Read by: fast pattern read, LLM checks after.');
         expect(describe('LATE_FILL', 'fill 17900 is 700 above entry 17200: stop 15700→16400, T1 18000→18700')).toBe(
             "Bought ₹7.00 above the caller's entry ₹172.00: stop loss moved ₹157.00 → ₹164.00, first target ₹180.00 → ₹187.00.");
+        expect(describe('LATE_FILL', 'fill 16386 is 386 above entry 16000: stop 14500 unchanged, targets unchanged [17500]')).toBe(
+            "Bought ₹3.86 above the caller's entry ₹160.00: stop loss stays ₹145.00, targets unchanged.");
+        expect(describe('LATE_FILL', 'fill 16386 is 386 above entry 16000: stop 14500→14886, targets unchanged [17500]')).toBe(
+            "Bought ₹3.86 above the caller's entry ₹160.00: stop loss moved ₹145.00 → ₹148.86, targets unchanged.");
         expect(stepName('LATE_FILL')).toBe('Late fill');
         expect(stepName('ENTRY_MODIFIED')).toBe('Entry modified');
         expect(describe('ENTRY_MODIFIED', 'caller 42:5765: entry 23500→21500, stop 22500→20500, default targets [24500 27000 30000]→[22500 25000 28000]')).toBe(
@@ -80,5 +84,14 @@ group('wait for Active', () => {
         expect(describe('DROPPED', 'expired: no Active from the caller within 1h30m0s (entry 10500)')).toBe(
             'Dropped: the caller did not confirm (Active) within 1 h 30 min. Entry was ₹105.00.');
         expect(stepName('AT_STOP_WAITING')).toBe('Price at stop');
+    });
+
+    it('past candles and unfilled orders', () => {
+        expect(describe('CONFIRMED_IN_TRADE', 'caller 1:9')).toBe('Caller confirmed, already in the trade. Nothing more is bought.');
+        expect(describe('PAST_FALLING', 'last 10 candles: falling from 15200, now 14400 (checked in 120 ms)')).toBe(
+            'Warning: the last 10 one-minute candles are falling, from ₹152.00 to ₹144.00. The trade is not blocked. Checked in 120 ms.');
+        expect(describe('PAST_CHECK', 'last 10 candles: rising from 14220, now 14665 (checked in 0 ms)')).toBe('Last 10 one-minute candles: going up from ₹142.20 to ₹146.65. Checked in 0 ms.');
+        expect(describe('ENTRY_REFUSED', 'not filled: TG TARGET premium=15045 target=15000 sell=15000 entry=14000')).toBe(
+            'Order not filled: the price ₹150.45 reached the target ₹150.00 before the buy order filled. Order withdrawn, nothing was bought.');
     });
 });
