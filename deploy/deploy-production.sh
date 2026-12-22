@@ -257,7 +257,7 @@ for svc in $SERVICES; do
   fi
 done
 
-HEALTH=$($SSH_CMD "curl -sf http://localhost:9090/api/config 2>&1" || echo "FAIL")
+HEALTH=$($SSH_CMD "curl -sf http://localhost:9090/health 2>&1" || echo "FAIL")
 if [ "$HEALTH" != "FAIL" ]; then
   echo "  ✅ API Gateway responding on :9090"
 else

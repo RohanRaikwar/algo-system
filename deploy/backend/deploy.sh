@@ -91,7 +91,7 @@ systemctl restart trading-backend
 sleep 2
 
 # ── 5. Health check ──
-if curl -sf http://localhost:9090/api/config > /dev/null 2>&1; then
+if curl -sf http://localhost:9090/health > /dev/null 2>&1; then
   echo "  ✅ API Gateway responding on :9090"
 else
   echo "  ⚠️  API Gateway not ready yet (check: journalctl -u trading-backend -f)"

@@ -61,12 +61,16 @@ The kill switch blocks **new entries only**: BUY signals are dropped in `straten
 | `redis-cli PUBLISH cmd:config_update '{"killSwitch":true}'` | Immediate. stratengine only honours `killSwitch` from this payload. | **Not** persisted, so it is lost on stratengine restart |
 | Dashboard / `POST /api/trading/config` | Immediate. It also `SET`s `trading:config`, which stratengine reloads on start. | Persisted in Redis. Lost if Redis restarts without persistence. |
 
-The POST endpoint validates the whole config (quantity 1–10, target 0.5–10 %, hard SL 5–50 %), so a bare `{"killSwitch":true}` is rejected. Use read-modify-write:
+The POST endpoint validates the whole config (quantity 1–10, target 0.5–10 %, hard SL 5–50 %), so a bare `{"killSwitch":true}` is rejected. Use read-modify-write. With `TG_ADMIN_PIN` set, every `/api` path but the login needs a session token, so log in first (`read` asks for the PIN and keeps it out of the shell history):
 
 ```bash
-curl -s localhost:9090/api/trading/config | jq '.killSwitch=true' \
-  | curl -s -X POST -H 'Content-Type: application/json' -d @- localhost:9090/api/trading/config
+read -rsp 'Dashboard PIN: ' PIN; echo
+TOKEN=$(jq -n --arg p "$PIN" '{password:$p}' | curl -s -d @- localhost:9090/api/auth/login | jq -r .token)
+curl -sf -H "Authorization: Bearer $TOKEN" localhost:9090/api/trading/config | jq '.killSwitch=true' \
+  | curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d @- localhost:9090/api/trading/config
 ```
+
+If it prints `{"error":"unauthorized"}` or nothing, the switch is **not** on: use the `redis-cli PUBLISH` row above, which needs no login.
 
 To stop entries fast and durably, do both: PUBLISH now, and set the env var before the next restart. Confirm with the stratengine log line `🛑 dashboard kill switch → true (effective=true)`, then `KILL SWITCH: blocked entry signal ...` on the next BUY.
 
