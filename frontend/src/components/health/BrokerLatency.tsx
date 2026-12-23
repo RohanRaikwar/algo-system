@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { fetchBrokerLatency, runBrokerLatency, type BrokerLatencyResult } from '../../services/api';
-import { latencyVerdict, ackComparison } from './brokerLatency';
+import { latencyVerdict, ackComparison, orderDelayVerdict } from './brokerLatency';
 import { useWSStore } from '../../store/useWSStore';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
@@ -79,9 +79,17 @@ export function BrokerLatency() {
                         {cmp && <p className={cn('text-[0.82rem] mt-[6px]', TONE_TEXT[cmp.tone])}>{cmp.text}</p>}
                         <ul className="mt-[6px] text-[0.78rem] text-sg-muted">
                             {acks.recent.slice(0, 6).map((r, i) => (
-                                <li key={i} className="flex justify-between gap-[10px] tabular-nums">
-                                    <span>{new Date(r.at).toLocaleTimeString()} {r.direction} {r.symbol}</span>
-                                    <span className={r.ok ? '' : 'text-sg-loss'}>{ms(r.ms)}{r.ok ? '' : ' refused'}</span>
+                                <li key={i} className="tabular-nums">
+                                    <div className="flex justify-between gap-[10px]">
+                                        <span>{new Date(r.at).toLocaleTimeString()} {r.direction} {r.symbol}</span>
+                                        <span className={r.ok ? '' : 'text-sg-loss'}>{ms(r.ms)}{r.ok ? '' : ' refused'}</span>
+                                    </div>
+                                    {r.total_ms ? (
+                                        <div className="text-sg-faint text-[0.74rem]">
+                                            Telegram to us ~{((r.tg_lag_ms ?? 0) / 1000).toFixed(1)} s · us to executor {ms(r.recv_to_exec_ms ?? 0)} · journal {ms(r.journal_ms ?? 0)} · persist {ms(r.persist_ms ?? 0)} · Angel {ms(r.ms)} · from our receive {ms(r.total_ms)}
+                                            {(() => { const v = orderDelayVerdict(r); return v ? <span className={cn('block', TONE_TEXT[v.tone])}>{v.text}</span> : null; })()}
+                                        </div>
+                                    ) : null}
                                 </li>
                             ))}
                         </ul>

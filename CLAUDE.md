@@ -166,7 +166,7 @@ The dashboard's **Option chain** button (next to the index picker; an icon in th
 
 ## Angel latency check (dashboard)
 
-System health → **Check Angel latency** (`frontend/src/components/health/BrokerLatency.tsx`) calls `POST /api/broker/latency` (`gateway/broker_latency.go`; `GET` = last result). `smartconnect.LatencyProbe` sends six read-only GETs to the keep-warm route (`warmRoute`) with the API headers: one on a throwaway connection (DNS, TCP, TLS, first byte), five on the live pooled client. No order, no state change; one run per 10 s; it measures from the gateway host.
+System health → **Check Angel latency** (`frontend/src/components/health/BrokerLatency.tsx`) calls `POST /api/broker/latency` (`gateway/broker_latency.go`; `GET` = last result). `smartconnect.LatencyProbe` sends six read-only GETs to the keep-warm route (`warmRoute`) with the API headers: one on a throwaway connection (DNS, TCP, TLS, first byte), five on the live pooled client. No order, no state change; one run per 10 s; it measures from the gateway host. Real orders also show where the time went (`PlaceAckSample`): a signal made by a Telegram post carries that post's receive time and Telegram lag (`Signal.TriggerAt`/`TriggerLagMS`, set from the caller's Active in `activate`, or from the call itself when it buys within 5 s; a buy on price has none), and the executor adds receive→executor, journal, persist, send→ack and receive→ack per order; the card names the largest stage (`orderDelayVerdict`). Display only, nothing on the order path changes.
 
 ## Market data source
 

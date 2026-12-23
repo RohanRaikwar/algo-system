@@ -55,3 +55,31 @@ export function ackComparison(ackAvgMs: number, ackCount: number, warmAvgMs: num
     }
     return { tone: 'ok', text: `Real orders took about ${Math.round(ackAvgMs)} ms to be accepted, close to a plain API call (${Math.round(warmAvgMs)} ms): the connection is not the delay.` };
 }
+
+export interface OrderStages {
+    tg_lag_ms?: number;
+    recv_to_exec_ms?: number;
+    journal_ms?: number;
+    persist_ms?: number;
+    ms: number; // send → Angel's reply
+}
+
+/** A stage is the main cause of a late order when it is over this and the largest. */
+export const STAGE_SLOW_MS = 300;
+
+/**
+ * Names the largest stage of one real order (Telegram to server, our own
+ * handling, or Angel's reply). Null when the order has no trigger timing.
+ */
+export function orderDelayVerdict(o: OrderStages): LatencyVerdict | null {
+    if (o.recv_to_exec_ms === undefined) return null;
+    const ours = (o.recv_to_exec_ms ?? 0) + (o.journal_ms ?? 0) + (o.persist_ms ?? 0);
+    const stages: [string, number][] = [
+        ['Telegram to our server', o.tg_lag_ms ?? 0],
+        ['our own handling', ours],
+        ["Angel's reply", o.ms],
+    ];
+    const [name, value] = stages.reduce((a, b) => (b[1] > a[1] ? b : a));
+    if (value < STAGE_SLOW_MS) return { tone: 'ok', text: 'Every stage was fast.' };
+    return { tone: value >= BAD_MS ? 'bad' : 'warn', text: `Most of the delay was ${name} (${Math.round(value)} ms).` };
+}

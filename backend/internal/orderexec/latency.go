@@ -20,7 +20,10 @@ func (oe *OrderExecutor) ObserveStage(stage string, d time.Duration) {
 // stageTimes is one real order's pre-send and send timings.
 type stageTimes struct {
 	toExecutor, journal, persist, placeAck time.Duration
-	failed                                 bool // the broker refused the order or the call failed
+	failed                                 bool      // the broker refused the order or the call failed
+	triggerAt                              time.Time // Signal.TriggerAt: the Telegram post's receive time
+	triggerLagMS                           int64
+	recvToExec                             time.Duration
 }
 
 // ackKeep is how many recent send→ack samples the dashboard shows.
@@ -71,7 +74,14 @@ func (oe *OrderExecutor) logStages(direction, strategy, symbol string, st stageT
 		oe.ObserveStage("persist", st.persist)
 	}
 	oe.ObserveStage("place_ack", st.placeAck)
-	oe.acks.add(metrics.PlaceAckSample{At: time.Now().Format(time.RFC3339), Direction: direction, Symbol: symbol, MS: ms(st.placeAck), OK: !st.failed})
+	sample := metrics.PlaceAckSample{At: time.Now().Format(time.RFC3339), Direction: direction, Symbol: symbol, MS: ms(st.placeAck), OK: !st.failed}
+	if !st.triggerAt.IsZero() {
+		sample.TGLagMS = st.triggerLagMS
+		sample.RecvToExecMS = ms(st.recvToExec)
+		sample.JournalMS, sample.PersistMS = ms(st.journal), ms(st.persist)
+		sample.TotalMS = ms(time.Since(st.triggerAt))
+	}
+	oe.acks.add(sample)
 	log.Printf("%s ⏱ %s %s %s: signal→executor %.1fms | journal %.1fms | persist %.1fms | send→ack %.1fms",
 		oe.logPrefix(), direction, strategy, symbol, ms(st.toExecutor), ms(st.journal), ms(st.persist), ms(st.placeAck))
 }

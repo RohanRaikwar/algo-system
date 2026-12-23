@@ -22,3 +22,22 @@ func TestLogStagesKeepsRecentAcks(t *testing.T) {
 		t.Fatalf("snapshot %+v", snap)
 	}
 }
+
+func TestLogStagesCarriesTriggerTiming(t *testing.T) {
+	oe := &OrderExecutor{}
+	trig := time.Now().Add(-150 * time.Millisecond)
+	oe.logStages("BUY", "S", "SYM", stageTimes{placeAck: 40 * time.Millisecond, journal: 2 * time.Millisecond,
+		persist: 3 * time.Millisecond, triggerAt: trig, triggerLagMS: 700, recvToExec: 100 * time.Millisecond})
+	oe.logStages("BUY", "S", "SYM", stageTimes{placeAck: 50 * time.Millisecond})
+	snap := oe.PlaceAckSnapshot()
+	with, without := snap.Recent[1], snap.Recent[0]
+	if with.TGLagMS != 700 || with.RecvToExecMS != 100 || with.JournalMS != 2 || with.PersistMS != 3 || with.TotalMS < 150 {
+		t.Fatalf("with trigger: %+v", with)
+	}
+	if without.TotalMS != 0 || without.TGLagMS != 0 {
+		t.Fatalf("without trigger must have no total: %+v", without)
+	}
+	if snap.AvgTotalMS < 150 {
+		t.Fatalf("avg total %v", snap.AvgTotalMS)
+	}
+}

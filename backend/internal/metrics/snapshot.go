@@ -76,16 +76,27 @@ type PlaceAckSample struct {
 	Symbol    string  `json:"symbol"`
 	MS        float64 `json:"ms"`
 	OK        bool    `json:"ok"` // false: the broker refused or the call failed
+	// Stages before the send, from the Telegram post that triggered the
+	// order (0 = unknown). TGLagMS is Telegram send → our receive (1 s
+	// resolution); RecvToExecMS is our receive → executor start; TotalMS is
+	// our receive → Angel ack.
+	TGLagMS      int64   `json:"tg_lag_ms,omitempty"`
+	RecvToExecMS float64 `json:"recv_to_exec_ms,omitempty"`
+	JournalMS    float64 `json:"journal_ms,omitempty"`
+	PersistMS    float64 `json:"persist_ms,omitempty"`
+	TotalMS      float64 `json:"total_ms,omitempty"`
 }
 
 // PlaceAckSnapshot summarises the last real orders' send→ack times.
 type PlaceAckSnapshot struct {
-	Count  int              `json:"count"` // samples in Recent that were accepted
-	LastMS float64          `json:"last_ms"`
-	AvgMS  float64          `json:"avg_ms"`
-	P95MS  float64          `json:"p95_ms"`
-	MaxMS  float64          `json:"max_ms"`
-	Recent []PlaceAckSample `json:"recent"` // newest first
+	Count  int     `json:"count"` // samples in Recent that were accepted
+	LastMS float64 `json:"last_ms"`
+	AvgMS  float64 `json:"avg_ms"`
+	P95MS  float64 `json:"p95_ms"`
+	MaxMS  float64 `json:"max_ms"`
+	// AvgTotalMS averages TotalMS over accepted rows that have one.
+	AvgTotalMS float64          `json:"avg_total_ms,omitempty"`
+	Recent     []PlaceAckSample `json:"recent"` // newest first
 }
 
 // SummarizePlaceAcks builds the snapshot from samples, newest first. Failed
@@ -93,10 +104,19 @@ type PlaceAckSnapshot struct {
 func SummarizePlaceAcks(recent []PlaceAckSample) *PlaceAckSnapshot {
 	s := &PlaceAckSnapshot{Recent: recent}
 	var ok []float64
+	var totalSum float64
+	var totals int
 	for _, r := range recent {
 		if r.OK {
 			ok = append(ok, r.MS)
+			if r.TotalMS > 0 {
+				totalSum += r.TotalMS
+				totals++
+			}
 		}
+	}
+	if totals > 0 {
+		s.AvgTotalMS = totalSum / float64(totals)
 	}
 	s.Count = len(ok)
 	if len(ok) == 0 {

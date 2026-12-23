@@ -53,3 +53,23 @@ func TestTGActiveStaleConfirmPrice(t *testing.T) {
 		t.Fatalf("plain Active: %v %s", sig, res)
 	}
 }
+
+// A buy made by the caller's Active carries that post's receive time and
+// Telegram lag, so the dashboard can time Telegram → order.
+func TestTGEntryCarriesTriggerTiming(t *testing.T) {
+	s := NewTelegramSignal("TG_VIKASH", 65, TelegramSignalConfig{MaxChasePct: 5, MaxPriceGapPct: 40, ArmFor: 15 * time.Minute,
+		WaitActive: true, EntryCapPaise: 100, TargetPct: 40})
+	if _, err := s.Arm(tgArm()); err != nil {
+		t.Fatal(err)
+	}
+	s.OnTick(tgTick("45001", 12050, time.Minute))
+	f := tgFollow(9, model.TGActivate, 0)
+	f.ReceivedAt, f.RecvLagMS = time.Now().Add(-80*time.Millisecond), 650
+	sig, res, _ := s.FollowUp(f)
+	if sig == nil || res != "ENTERED" {
+		t.Fatalf("not entered: %v %s", sig, res)
+	}
+	if !sig.TriggerAt.Equal(f.ReceivedAt) || sig.TriggerLagMS != 650 {
+		t.Fatalf("trigger %v lag %d", sig.TriggerAt, sig.TriggerLagMS)
+	}
+}

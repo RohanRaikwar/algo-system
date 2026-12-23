@@ -120,8 +120,12 @@ type TGArm struct {
 	// lots × 20); 0 = the strategy's qty (NIFTY STRAT_QTY).
 	Qty     int64
 	ArmedAt time.Time
-	Active  bool  // WaitActive: the caller said "Active", buy on the next price
-	Last    int64 // last premium seen (paise), 0 = none yet
+	Active  bool // WaitActive: the caller said "Active", buy on the next price
+	// TriggerAt/TriggerLagMS: receive time and Telegram lag of the caller's
+	// Active post (timing display only, see Signal.TriggerAt).
+	TriggerAt    time.Time `json:"trigger_at,omitzero"`
+	TriggerLagMS int64     `json:"trigger_lag_ms,omitempty"`
+	Last         int64     // last premium seen (paise), 0 = none yet
 	// AboveSL: a premium above the call's stop was seen. Only then is a
 	// fall to the stop reported (AT_STOP_WAITING); a premium that starts
 	// below the stop is a breakout call ("buy above 130, SL 122" at 99).
@@ -678,6 +682,7 @@ func (s *TelegramSignal) activate(held bool, armIdx int, f model.TGFollowUp) (*S
 		return nil, TGActiveStale, nil
 	}
 	a.Active = true
+	a.TriggerAt, a.TriggerLagMS = f.ReceivedAt, f.RecvLagMS
 	detail := "caller " + f.Key()
 	if a.Last > 0 {
 		detail += fmt.Sprintf(" premium=%d", a.Last)
@@ -1337,6 +1342,19 @@ func (s *TelegramSignal) capFor(c model.TGSignal) int64 {
 	return v
 }
 
+// triggerFor is the post a buy is timed from: the caller's Active, else the
+// call itself when it buys within a few seconds of arriving. A buy on price
+// came from a tick, not a post: no trigger.
+func (a TGArm) triggerFor(now time.Time) (time.Time, int64) {
+	if !a.TriggerAt.IsZero() {
+		return a.TriggerAt, a.TriggerLagMS
+	}
+	if r := a.Call.ReceivedAt; !r.IsZero() && now.Sub(r) >= 0 && now.Sub(r) < 5*time.Second {
+		return r, a.Call.RecvLagMS
+	}
+	return time.Time{}, 0
+}
+
 func (s *TelegramSignal) enter(a TGArm, price int64, now time.Time) *Signal {
 	entry := price
 	capP := s.capFor(a.Call)
@@ -1387,6 +1405,7 @@ func (s *TelegramSignal) enter(a TGArm, price int64, now time.Time) *Signal {
 		StopPaise:   p.SL,
 		TargetPaise: s.orderTarget(p),
 	}
+	sig.TriggerAt, sig.TriggerLagMS = a.triggerFor(now)
 	if cap := capP; cap > 0 {
 		// On Active: a LIMIT at the cap, marketable now. On price: the
 		// trigger too, so the exchange fires it if the premium dipped back.

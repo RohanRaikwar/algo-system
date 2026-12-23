@@ -1297,6 +1297,10 @@ func (oe *OrderExecutor) executeReal(sig model.Signal, posKey, direction, fnoTok
 	if !sig.EmittedAt.IsZero() {
 		st.toExecutor = time.Since(sig.EmittedAt)
 	}
+	if !sig.TriggerAt.IsZero() {
+		st.triggerAt, st.triggerLagMS = sig.TriggerAt, sig.TriggerLagMS
+		st.recvToExec = time.Since(sig.TriggerAt)
+	}
 
 	// ── Intent ──
 	// Record what is about to be sent, and persist it, before the broker

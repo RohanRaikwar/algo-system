@@ -96,6 +96,12 @@ export interface PlaceAckSample {
     symbol: string;
     ms: number;
     ok: boolean;       // false: refused or failed
+    /** Stages from the Telegram post that triggered the order; absent when unknown. */
+    tg_lag_ms?: number;        // Telegram send → our receive (1 s resolution)
+    recv_to_exec_ms?: number;  // our receive → executor start
+    journal_ms?: number;
+    persist_ms?: number;
+    total_ms?: number;         // our receive → Angel's reply
 }
 
 /** Send→ack times of the last real orders (newest first); empty in paper mode. */
@@ -105,6 +111,7 @@ export interface PlaceAckSnapshot {
     avg_ms: number;
     p95_ms: number;
     max_ms: number;
+    avg_total_ms?: number; // our receive → Angel's reply, rows that have it
     recent: PlaceAckSample[];
 }
 
