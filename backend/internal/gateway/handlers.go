@@ -545,6 +545,7 @@ func RegisterRoutes(mux *http.ServeMux, hub *Hub, rdb *goredis.Client, ctx conte
 		mux.HandleFunc("/api/account/orders", makeLastOrdersHandler(accountSvc))
 		mux.HandleFunc("/api/account/profile", makeUserProfileHandler(accountSvc))
 		mux.HandleFunc("/api/account/session-health", makeSessionHealthHandler(accountSvc))
+		mux.HandleFunc("/api/broker/latency", makeBrokerLatencyHandler(newBrokerLatency(accountSvc)))
 		log.Println("✅ Account routes registered")
 	}
 

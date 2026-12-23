@@ -51,11 +51,15 @@ type TGFollowUp struct {
 	NewSLPaise   int64            `json:"new_sl_paise,omitempty"` // move_sl only
 	Targets      []int64          `json:"targets,omitempty"`      // set_targets, modify_entry (paise, ascending)
 	// NewEntryPaise is modify_entry's new entry (paise).
-	NewEntryPaise int64     `json:"new_entry_paise,omitempty"`
-	Strike        int64     `json:"strike,omitempty"`
-	OptionType    string    `json:"option_type,omitempty"`
-	Text          string    `json:"text,omitempty"`
-	ReceivedAt    time.Time `json:"received_at"`
+	NewEntryPaise int64 `json:"new_entry_paise,omitempty"`
+	// ConfirmPricePaise is the premium the caller posted with an activate
+	// ("Buy at 121", "Active 215"); 0 when the confirmation names none. A
+	// waiting call whose live premium is far below it is not bought.
+	ConfirmPricePaise int64     `json:"confirm_price_paise,omitempty"`
+	Strike            int64     `json:"strike,omitempty"`
+	OptionType        string    `json:"option_type,omitempty"`
+	Text              string    `json:"text,omitempty"`
+	ReceivedAt        time.Time `json:"received_at"`
 	// SentAt is Telegram's send time (1 s resolution); PublishedAt is when
 	// tgsignal published this follow-up. Latency stamps only.
 	SentAt      time.Time `json:"sent_at,omitzero"`

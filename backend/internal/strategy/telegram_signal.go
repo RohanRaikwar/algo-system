@@ -240,6 +240,29 @@ const TGWaitPriceEvent = "WAIT_PRICE"
 // Nothing is bought; a stop loss now ends the call (rearmForActive).
 const TGConfirmedHeld = "CONFIRMED_IN_TRADE"
 
+// TGActiveStale: the caller's confirmation price is far above our live
+// premium, so the call was not bought.
+const TGActiveStale = "ACTIVE_STALE"
+
+// staleConfirm reports whether f, a confirmation that names the caller's
+// price, is contradicted by our own premium of the waiting call a: the
+// premium is more than the entry cap (2 % of the price without a cap)
+// below it. The caller holds s.mu.
+func (s *TelegramSignal) staleConfirm(a *TGArm, f model.TGFollowUp) (bool, string) {
+	cp := f.ConfirmPricePaise
+	if cp <= 0 || a.Last <= 0 {
+		return false, ""
+	}
+	tol := s.capFor(a.Call)
+	if tol <= 0 {
+		tol = cp / 50
+	}
+	if a.Last >= cp-tol {
+		return false, ""
+	}
+	return true, fmt.Sprintf("caller %s says %d but our premium is %d (more than %d below): not bought, call keeps waiting", f.Key(), cp, a.Last, tol)
+}
+
 // TGFirstTick is the first premium tick of an armed call's contract: the
 // subscription works and the feed delivers.
 const TGFirstTick = "FIRST_TICK"
@@ -647,6 +670,13 @@ func (s *TelegramSignal) activate(held bool, armIdx int, f model.TGFollowUp) (*S
 		return nil, TGConfirmedHeld, nil
 	}
 	a := &s.arms[armIdx]
+	if stale, why := s.staleConfirm(a, f); stale {
+		// The caller's price is not ours: it never reached the call's
+		// entry on our feed (Dec 23 #5938: "Buy at 121" while our premium
+		// was 99.75). Nothing is bought; the call keeps waiting.
+		s.event(a.Call.Key(), TGActiveStale, why)
+		return nil, TGActiveStale, nil
+	}
 	a.Active = true
 	detail := "caller " + f.Key()
 	if a.Last > 0 {

@@ -1206,7 +1206,7 @@ func (r *router) sendActivate(tc *tradeCtx, m inMsg, why string) {
 		recv = time.Now()
 	}
 	f := model.TGFollowUp{ChatID: m.ChatID, MsgID: m.MsgID, ReplyToMsgID: tc.call.MsgID, Action: model.TGActivate,
-		ReceivedAt: recv, SentAt: m.Sent, Text: m.Text}
+		ReceivedAt: recv, SentAt: m.Sent, Text: m.Text, ConfirmPricePaise: confirmPrice(m.Text)}
 	if err := h.publishFollowUp(f); err != nil {
 		log.Printf("[tgsignal] 🚨 publish follow-up %s: %v", f.Key(), err)
 		return
@@ -1326,6 +1326,9 @@ func (r *router) publish(it *item, d decision) decision {
 		f := *d.followUp
 		f.ChatID, f.MsgID, f.ReplyToMsgID, f.ReceivedAt, f.Text = m.ChatID, m.MsgID, m.ReplyTo, it.now, m.Text
 		f.SentAt = m.Sent
+		if f.Action == model.TGActivate && f.ConfirmPricePaise == 0 {
+			f.ConfirmPricePaise = confirmPrice(m.Text)
+		}
 		if d.callMsgID != 0 {
 			f.ReplyToMsgID = d.callMsgID // linked through the call's context
 		}
