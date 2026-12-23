@@ -43,11 +43,32 @@ func TestApplyTradingConfig_IgnoresGarbageAndMissingField(t *testing.T) {
 	}
 }
 
-func TestApplyTradingConfig_NeverEnablesLiveOrders(t *testing.T) {
-	svc := &Service{cfg: Config{LiveOrders: false}}
+// Real orders are armed only from the dashboard, and only when the server
+// can log in to Angel: without credentials the switch reports why and every
+// order stays paper. The old liveOrders field does nothing.
+func TestRealOrdersSwitch_NoCredentialsStaysPaper(t *testing.T) {
+	svc := &Service{orderExecutor: orderexec.NewOrderExecutor(orderexec.Config{Qty: 1, LogPrefix: "[test]"})}
 	svc.applyTradingConfig([]byte(`{"liveOrders":true}`))
-	if svc.cfg.LiveOrders {
-		t.Fatal("UI config must never turn on live orders")
+	if svc.liveOn() {
+		t.Fatal("the liveOrders field must do nothing")
+	}
+	svc.enableRealOrders()
+	if svc.liveOn() {
+		t.Fatal("armed without Angel credentials")
+	}
+	if got := svc.armError(); got == "" {
+		t.Fatal("no reason reported for the failed arming")
+	}
+	if svc.orderExecutor.IsRealStrategy("TG_X") {
+		t.Fatal("a channel went real without its Live switch")
+	}
+}
+
+func TestRealOrdersSwitch_OffKeepsNewEntriesPaper(t *testing.T) {
+	svc := &Service{orderExecutor: orderexec.NewOrderExecutor(orderexec.Config{Qty: 1, LogPrefix: "[test]"})}
+	svc.disableRealOrders()
+	if !svc.orderExecutor.RealEntriesOff() {
+		t.Fatal("switch off did not stop new real entries")
 	}
 }
 
@@ -183,4 +204,15 @@ func waitUntil(t *testing.T, what string, cond func() bool) {
 		time.Sleep(2 * time.Millisecond)
 	}
 	t.Fatalf("timed out waiting for %s", what)
+}
+
+func TestSessionHealthPayload_PaperIsNeutral(t *testing.T) {
+	svc := &Service{}
+	p := svc.sessionHealthPayload()
+	if p["status"] != "paper" {
+		t.Fatalf("status %v, want paper", p["status"])
+	}
+	if _, has := p["healthy"]; has {
+		t.Fatal("paper payload must not carry healthy")
+	}
 }

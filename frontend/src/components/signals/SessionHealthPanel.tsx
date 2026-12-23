@@ -5,12 +5,14 @@ import { cn } from '@/lib/utils';
 import { Card } from '@/components/ui/card';
 import { Empty } from '@/components/ui/empty';
 import { Spinner } from '@/components/ui/spinner';
+import { formatGoDuration } from './sessionHealthFormat';
 import { errorText, footerNote, summaryGrid, summaryLabel, summaryValue } from './classes';
 
 const STATUS_TONE: Record<string, string> = {
     healthy: 'text-sg-profit bg-sg-profit-soft',
     unhealthy: 'text-sg-loss bg-sg-loss-soft',
     unknown: 'text-sg-muted bg-sg-raised',
+    paper: 'text-sg-muted bg-sg-raised',
 };
 
 export function SessionHealthPanel() {
@@ -58,8 +60,9 @@ export function SessionHealthPanel() {
 
     const renderSessionCard = (session: SessionHealth) => {
         const isHealthy = session.healthy === true;
-        const isConfigured = session.status !== 'not_configured' && session.status !== 'unknown';
-        const statusClass = isHealthy ? 'healthy' : isConfigured ? 'unhealthy' : 'unknown';
+        const isPaper = session.status === 'paper';
+        const isConfigured = session.status !== 'not_configured' && session.status !== 'unknown' && !isPaper;
+        const statusClass = isHealthy ? 'healthy' : isPaper ? 'paper' : isConfigured ? 'unhealthy' : 'unknown';
 
         return (
             <Card className="p-[14px]">
@@ -72,6 +75,8 @@ export function SessionHealthPanel() {
                     <div className={cn('inline-flex items-center gap-[5px] py-[3px] px-[10px] rounded-pill text-[0.76rem] font-semibold', STATUS_TONE[statusClass])}>
                         {isHealthy ? (
                             <><CheckCircle size={14} /> Healthy</>
+                        ) : isPaper ? (
+                            <><Shield size={14} /> Paper</>
                         ) : isConfigured ? (
                             <><AlertTriangle size={14} /> Unhealthy</>
                         ) : (
@@ -85,8 +90,8 @@ export function SessionHealthPanel() {
 
                 {/* Message (if any) */}
                 {session.message && (
-                    <div className="flex items-start gap-[8px] mt-[10px] py-[9px] px-[12px] rounded-ctrl bg-sg-warn-soft text-sg-warn text-[0.84rem] [&_svg]:shrink-0 [&_svg]:mt-[2px]">
-                        <AlertTriangle size={14} />
+                    <div className={cn('flex items-start gap-[8px] mt-[10px] py-[9px] px-[12px] rounded-ctrl text-[0.84rem] [&_svg]:shrink-0 [&_svg]:mt-[2px]', isPaper ? 'bg-sg-raised text-sg-muted' : 'bg-sg-warn-soft text-sg-warn')}>
+                        {isPaper ? <Shield size={14} /> : <AlertTriangle size={14} />}
                         {session.message}
                     </div>
                 )}
@@ -117,7 +122,7 @@ export function SessionHealthPanel() {
                                 Next refresh
                             </div>
                             <div className={summaryValue(undefined, true)}>
-                                {session.time_until_refresh || 'N/A'}
+                                {formatGoDuration(session.time_until_refresh)}
                             </div>
                         </Card>
 

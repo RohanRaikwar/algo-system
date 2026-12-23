@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { latencyVerdict } from '../brokerLatency';
+import { latencyVerdict, ackComparison, orderDelayVerdict } from '../brokerLatency';
 import type { BrokerLatencyResult, ProbeStep } from '../../../services/api';
 
 const step = (total: number): ProbeStep => ({ dns_ms: 1, connect_ms: 1, tls_ms: 1, ttfb_ms: 1, total_ms: total, reused: false });
@@ -30,5 +30,41 @@ describe('latencyVerdict', () => {
         expect(v.tone).toBe('warn');
         expect(v.text).toContain('DNS');
         expect(v.text).not.toContain('keep-warm');
+    });
+});
+
+describe('ackComparison', () => {
+    it('is null without data', () => {
+        expect(ackComparison(0, 0, 70)).toBeNull();
+        expect(ackComparison(120, 3, 0)).toBeNull();
+    });
+    it('says the connection is not the delay when acks are near the API time', () => {
+        const v = ackComparison(110, 5, 70)!;
+        expect(v.tone).toBe('ok');
+        expect(v.text).toContain('not the delay');
+    });
+    it('blames Angel order handling when acks are far above the API time', () => {
+        const v = ackComparison(600, 5, 70)!;
+        expect(v.tone).toBe('warn');
+        expect(v.text).toContain("Angel's order handling");
+    });
+});
+
+describe('orderDelayVerdict', () => {
+    it('is null without trigger timing', () => {
+        expect(orderDelayVerdict({ ms: 80 })).toBeNull();
+    });
+    it('names Telegram when it is the largest stage', () => {
+        const v = orderDelayVerdict({ tg_lag_ms: 900, recv_to_exec_ms: 5, journal_ms: 2, persist_ms: 3, ms: 70 });
+        expect(v?.text).toContain('Telegram to our server');
+        expect(v?.tone).toBe('bad');
+    });
+    it('names Angel when its reply is the largest', () => {
+        const v = orderDelayVerdict({ tg_lag_ms: 100, recv_to_exec_ms: 5, journal_ms: 2, persist_ms: 3, ms: 350 });
+        expect(v?.text).toContain("Angel's reply");
+        expect(v?.tone).toBe('warn');
+    });
+    it('says fast when nothing is slow', () => {
+        expect(orderDelayVerdict({ tg_lag_ms: 120, recv_to_exec_ms: 8, journal_ms: 2, persist_ms: 3, ms: 60 })?.tone).toBe('ok');
     });
 });

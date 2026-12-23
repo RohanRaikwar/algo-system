@@ -7,6 +7,7 @@ import { Card } from '@/components/ui/card';
 import { Empty } from '@/components/ui/empty';
 import { Spinner } from '@/components/ui/spinner';
 import { Switch } from '@/components/ui/switch';
+import { useWSStore } from '../../store/useWSStore';
 import { errorText } from './classes';
 
 const cardTitle = 'text-[1rem] font-semibold';
@@ -22,7 +23,7 @@ function nowIST(): string {
  * Dashboard trading controls.
  *
  * stratengine (internal/stratengine/controls.go) applies only the kill switch
- * from POST /api/trading/config. Live orders, sizing, targets and stops are
+ * from POST /api/trading/config (plus the Real orders switch, realOrders). Sizing, targets and stops are
  * env-only, so they are listed read-only here rather than offered as inputs
  * that would be saved and silently ignored.
  */
@@ -33,6 +34,8 @@ export function TradingSettingsTab() {
     const [confirmResume, setConfirmResume] = useState(false);
     const [error, setError] = useState('');
     const [savedAt, setSavedAt] = useState('');
+    const [confirmReal, setConfirmReal] = useState(false);
+    const orders = useWSStore(s => s.metrics?.orders);
 
     const load = useCallback(async () => {
         setLoading(true);
@@ -62,6 +65,25 @@ export function TradingSettingsTab() {
             setSavedAt(nowIST());
         } catch (err) {
             setError(`Kill switch not changed: ${(err as Error).message}`);
+        } finally {
+            setSaving(false);
+        }
+    };
+
+    // Real orders switch: stored with the other system settings (saved in
+    // MEGA by the gateway), so it is the same after a restart.
+    const setRealOrders = async (on: boolean) => {
+        if (!config) return;
+        setSaving(true);
+        setError('');
+        setConfirmReal(false);
+        const next = { ...config, realOrders: on };
+        try {
+            await saveTradingConfig(next);
+            setConfig(next);
+            setSavedAt(nowIST());
+        } catch (err) {
+            setError(`Real orders switch not changed: ${(err as Error).message}`);
         } finally {
             setSaving(false);
         }
@@ -99,9 +121,59 @@ export function TradingSettingsTab() {
     }
 
     const blocked = config.killSwitch;
+    const realOn = !!config.realOrders;
+    const canArm = orders?.can_arm !== false;
+    const armError = orders?.arm_error;
 
     return (
         <div className="flex flex-col gap-[12px] max-w-[760px]">
+            <Card variant="settings" tone={realOn ? 'danger' : undefined} render={<section />} aria-labelledby="real-orders-title">
+                <div className="flex items-start justify-between gap-[16px]">
+                    <div>
+                        <h3 id="real-orders-title" className={cardTitle}>Real orders</h3>
+                        <p className={cardDesc}>
+                            Off (default): every order is paper. On: the Angel session starts and the channels you
+                            switched <b>Live</b> (Telegram, Manage) place real orders. Turning it off makes new
+                            entries paper; open real positions still exit at Angel. Saved with the other settings,
+                            so it is the same after a restart or a move to another server.
+                        </p>
+                    </div>
+                    <Switch
+                        variant="danger"
+                        checked={realOn}
+                        onCheckedChange={v => (v ? setConfirmReal(true) : void setRealOrders(false))}
+                        aria-labelledby="real-orders-title"
+                        disabled={saving || confirmReal || (!realOn && !canArm)}
+                    />
+                </div>
+                <Alert variant="soft" tone={armError ? 'loss' : realOn ? 'loss' : 'muted'} className="mt-[14px]" role="status">
+                    {!canArm && !realOn
+                        ? <><AlertTriangle size={16} /> This server has no Angel credentials, so real orders cannot be turned on.</>
+                        : armError
+                            ? <><AlertTriangle size={16} /> Could not start the Angel session: {armError}</>
+                            : orders?.arming
+                                ? <><RefreshCw size={16} /> Starting the Angel session…</>
+                                : realOn && orders?.real_on
+                                    ? <><Octagon size={16} /> Real orders ON: Live channels spend real money.</>
+                                    : realOn
+                                        ? <><RefreshCw size={16} /> Real orders on, waiting for the Angel session.</>
+                                        : orders?.live_armed
+                                            ? <><CheckCircle size={16} /> Paper only. The Angel session stays up for any open real position.</>
+                                            : <><CheckCircle size={16} /> Paper only. No real order can be sent.</>}
+                </Alert>
+                {confirmReal && (
+                    <div className="flex items-center gap-[10px] flex-wrap mt-[12px] p-[12px] border border-solid border-sg-line rounded-ctrl bg-sg-surface text-[0.86rem]">
+                        <p className="flex-[1_1_260px] text-sg-text-2">Turn real orders on? Calls of channels switched Live will spend real money.</p>
+                        <Button variant="secondary" size="md" onClick={() => setConfirmReal(false)} disabled={saving}>
+                            Keep paper
+                        </Button>
+                        <Button variant="default" size="md" className="border border-solid border-transparent" onClick={() => void setRealOrders(true)} disabled={saving}>
+                            {saving ? 'Turning on…' : 'Turn on'}
+                        </Button>
+                    </div>
+                )}
+            </Card>
+
             <Card variant="settings" tone={blocked ? 'danger' : undefined} render={<section />} aria-labelledby="kill-switch-title">
                 <div className="flex items-start justify-between gap-[16px]">
                     <div>
@@ -162,7 +234,6 @@ export function TradingSettingsTab() {
                     restart the service.
                 </p>
                 <ul className="mt-[12px] list-none">
-                    <li className={listItem}><span>Live or paper orders</span><code className={code}>STRAT_LIVE_ORDERS</code></li>
                     <li className={listItem}><span>Quantity (lots)</span><code className={code}>STRAT_QTY</code></li>
                     <li className={listItem}><span>NIFTY50_SR on/off</span><code className={code}>STRAT_SR_ENABLED</code></li>
                     <li className={listItem}><span>End-of-day exit time</span><code className={code}>STRAT_EOD_EXIT_TIME</code></li>

@@ -140,7 +140,7 @@ carry a sequence number and fit this replay contract.
 Real orders require **all three** conditions in `internal/orderexec/executor.go`:
 
 ```go
-isRealOrderStrategy := oe.IsRealStrategy(sig.StrategyName)   // STRAT_LIVE_STRATEGIES allowlist
+isRealOrderStrategy := oe.IsRealStrategy(sig.StrategyName)   // channels with the dashboard Live switch
 sendReal := isRealOrderStrategy && live                      // live = oe.live && oe.sessionOK && oe.api != nil
 ```
 

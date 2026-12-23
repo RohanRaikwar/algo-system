@@ -60,7 +60,7 @@ func (svc *Service) loginInPlace(sc *smartconnect.SmartConnect) error {
 	if svc.greekLogin != nil {
 		return svc.greekLogin(sc)
 	}
-	if sm := svc.sessionManager; sm != nil && sm.GetClient() == sc {
+	if sm := svc.sessionManager.Load(); sm != nil && sm.GetClient() == sc {
 		return sm.RefreshSession()
 	}
 	if svc.cfg.AngelClientID == "" || svc.cfg.AngelPassword == "" || svc.cfg.AngelTOTP == "" {

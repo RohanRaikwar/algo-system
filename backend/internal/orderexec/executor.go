@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -145,6 +146,9 @@ type OrderExecutor struct {
 	// pushes holds terminal statuses from the order-status socket.
 	pushes pushBook
 
+	// acks holds the last real orders' send→ack times for the dashboard.
+	acks ackRing
+
 	// Rate-limited order-book reader, created on first use.
 	bookOnce sync.Once
 	books    *bookReader
@@ -198,6 +202,20 @@ type OrderExecutor struct {
 	lotSizeOf func(symbol string) (int64, error)
 
 	liveStrategies map[string]bool
+
+	// dashLive holds the channel strategies the dashboard switched live
+	// (SetLiveChannels), beside the env allowlist above. Own lock, so the
+	// routing check never waits on oe.mu.
+	liveMu   sync.RWMutex
+	dashLive map[string]bool
+
+	// liveSM is the Angel session manager attached by ArmLive (guarded by mu);
+	// RefreshSession delegates to it.
+	liveSM *smartconnect.SessionManager
+
+	// realEntriesOff is the dashboard's master "Real orders" switch turned
+	// off: new BUYs go the paper way, exits of real positions are untouched.
+	realEntriesOff atomic.Bool
 
 	mu  sync.RWMutex
 	ltp map[string]int64 // token → latest price (paise)
@@ -490,9 +508,15 @@ func (oe *OrderExecutor) GetLTP(token string) int64 {
 func (oe *OrderExecutor) RefreshSession() error {
 	prefix := oe.logPrefix()
 
-	if oe.cfg.SessionManager != nil {
+	oe.mu.RLock()
+	sm := oe.liveSM
+	if sm == nil {
+		sm = oe.cfg.SessionManager
+	}
+	oe.mu.RUnlock()
+	if sm != nil {
 		log.Printf("%s 🔄 delegating session refresh to SessionManager...", prefix)
-		return oe.cfg.SessionManager.RefreshSession()
+		return sm.RefreshSession()
 	}
 
 	if oe.cfg.AngelAPIKey == "" || oe.cfg.AngelClientID == "" {
@@ -552,7 +576,99 @@ func (oe *OrderExecutor) SetPnLTracker(tracker PnLTracker) {
 // does not say a real order will be sent: that also needs LiveOrders and a
 // live session.
 func (oe *OrderExecutor) IsRealStrategy(name string) bool {
-	return oe.liveStrategies[name]
+	if oe.liveStrategies[name] {
+		return true
+	}
+	oe.liveMu.RLock()
+	on := oe.dashLive[name]
+	oe.liveMu.RUnlock()
+	// A dashboard switch-off never strands an open real trade: while the
+	// strategy still holds a real entry its exits keep going to the broker.
+	return on || oe.holdsRealEntry(name)
+}
+
+// ArmLive attaches a logged-in Angel session and makes the executor live:
+// from then on an allowlisted (dashboard-Live) strategy's orders go to the
+// broker. Call SetRealEntriesOff(true) first to keep new BUYs paper until
+// the dashboard says otherwise.
+func (oe *OrderExecutor) ArmLive(sm *smartconnect.SessionManager) error {
+	if sm == nil {
+		return errNoSession
+	}
+	c := sm.GetClient()
+	if c == nil {
+		return errNoSession
+	}
+	oe.mu.Lock()
+	oe.sc, oe.api, oe.sessionOK, oe.live, oe.liveSM = c, c, true, true, sm
+	oe.mu.Unlock()
+	log.Printf("%s 🔴 LIVE ORDER MODE armed from the dashboard (real money, per-channel Live switches decide who trades)", oe.logPrefix())
+	return nil
+}
+
+// HasRealEntries reports whether any real entry is tracked (open, pending
+// or resting at the broker): such a position needs the broker session for
+// its exits even when real orders are switched off.
+func (oe *OrderExecutor) HasRealEntries() bool {
+	oe.mu.RLock()
+	defer oe.mu.RUnlock()
+	for _, r := range oe.entryOrders {
+		if r.Real {
+			return true
+		}
+	}
+	return false
+}
+
+// SetRealEntriesOff switches the dashboard's master "Real orders" switch:
+// true = new BUYs are paper only. It never touches exits or open real trades.
+// It reports whether the state changed.
+func (oe *OrderExecutor) SetRealEntriesOff(off bool) bool {
+	return oe.realEntriesOff.Swap(off) != off
+}
+
+// RealEntriesOff reports the dashboard switch (true = new BUYs are paper).
+func (oe *OrderExecutor) RealEntriesOff() bool { return oe.realEntriesOff.Load() }
+
+// SetLiveChannels replaces the set of strategies the dashboard switched
+// live. It returns the names that were added and removed.
+func (oe *OrderExecutor) SetLiveChannels(names []string) (added, removed []string) {
+	next := make(map[string]bool, len(names))
+	for _, n := range names {
+		if n = strings.TrimSpace(n); n != "" {
+			next[n] = true
+		}
+	}
+	oe.liveMu.Lock()
+	for n := range next {
+		if !oe.dashLive[n] {
+			added = append(added, n)
+		}
+	}
+	for n := range oe.dashLive {
+		if !next[n] {
+			removed = append(removed, n)
+		}
+	}
+	oe.dashLive = next
+	oe.liveMu.Unlock()
+	sort.Strings(added)
+	sort.Strings(removed)
+	return added, removed
+}
+
+// holdsRealEntry reports whether strategy name has a tracked real entry
+// (open, pending or resting at the broker).
+func (oe *OrderExecutor) holdsRealEntry(name string) bool {
+	prefix := name + "|"
+	oe.mu.RLock()
+	defer oe.mu.RUnlock()
+	for k, r := range oe.entryOrders {
+		if r.Real && strings.HasPrefix(k, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // realEntryQty is the quantity of a real entry: LiveLots lots of the
@@ -594,6 +710,13 @@ func (oe *OrderExecutor) dayLossBlocked(strategyName string) (int64, bool) {
 		for name := range oe.liveStrategies {
 			total += tracker.GetStrategyDailyPnL(name)
 		}
+		oe.liveMu.RLock()
+		for name := range oe.dashLive {
+			if !oe.liveStrategies[name] {
+				total += tracker.GetStrategyDailyPnL(name)
+			}
+		}
+		oe.liveMu.RUnlock()
 		if total <= -oe.cfg.MaxDayLossTotalPaise {
 			return total, true
 		}
@@ -806,6 +929,12 @@ func (oe *OrderExecutor) ExecuteSignal(sig model.Signal) {
 	entry, hasEntry := oe.entry(posKey)
 	realEntry := hasEntry && entry.Real
 	sendReal := isRealOrderStrategy && live
+	if sendReal && !isExit && oe.realEntriesOff.Load() {
+		// Dashboard switch: no new real entries. Paper instead, so the
+		// strategy still follows the call; open real trades are unaffected.
+		sendReal = false
+		log.Printf("%s ⏸ %s BUY %s stays paper: real orders are switched off on the dashboard", prefix, sig.StrategyName, sig.Side)
+	}
 	if isExit && realEntry && live && sig.ExitLots == 0 && sig.ExitKind == "target" && sig.ExitAtPaise > 0 &&
 		!entry.Pending && entry.SLOrderID != "" && entry.ExitOrderID == "" {
 		// A target exit never sells at market below the target: the
@@ -1148,6 +1277,7 @@ func (oe *OrderExecutor) executeReal(sig model.Signal, posKey, direction, fnoTok
 	}
 	if limitPrice <= 0 && !isExit && oe.chaseMode() {
 		oe.alertf("real BUY %s %s refused: no price (LTP/quote) to build a LIMIT from", sig.StrategyName, fnoSymbol)
+		oe.refuseEntry(sig, "no price (LTP/quote) to build a LIMIT from")
 		return
 	}
 	if !isExit {
@@ -1158,6 +1288,7 @@ func (oe *OrderExecutor) executeReal(sig model.Signal, posKey, direction, fnoTok
 		if need, have, short := oe.marginShort(est, qty); short {
 			oe.alertf("real BUY %s %s refused: needs ~%s with buffer, available margin %s",
 				sig.StrategyName, fnoSymbol, paiseToRupees(need), paiseToRupees(have))
+			oe.refuseEntry(sig, fmt.Sprintf("not enough margin: needs ~%s with buffer, available %s", paiseToRupees(need), paiseToRupees(have)))
 			return
 		}
 	}
@@ -1165,6 +1296,10 @@ func (oe *OrderExecutor) executeReal(sig model.Signal, posKey, direction, fnoTok
 	var st stageTimes
 	if !sig.EmittedAt.IsZero() {
 		st.toExecutor = time.Since(sig.EmittedAt)
+	}
+	if !sig.TriggerAt.IsZero() {
+		st.triggerAt, st.triggerLagMS = sig.TriggerAt, sig.TriggerLagMS
+		st.recvToExec = time.Since(sig.TriggerAt)
 	}
 
 	// ── Intent ──
@@ -1260,6 +1395,7 @@ func (oe *OrderExecutor) executeReal(sig model.Signal, posKey, direction, fnoTok
 		cbErr = rejectErr
 	}
 	st.placeAck = time.Since(sendStart)
+	st.failed = cbErr != nil
 	oe.journalPlacement(key, orderID, cbErr, sellPositionFlat)
 	oe.logStages(direction, sig.StrategyName, fnoSymbol, st)
 
@@ -1275,6 +1411,7 @@ func (oe *OrderExecutor) executeReal(sig model.Signal, posKey, direction, fnoTok
 				oe.scheduleExitRetry(sig)
 			} else {
 				oe.dropEntry(sig)
+				oe.notifyEntryDropped(sig, "entry refused: broker circuit open")
 			}
 		default:
 			log.Printf("%s ❌ ORDER FAILED (circuit breaker failures %d/%d): %v",
@@ -1286,6 +1423,10 @@ func (oe *OrderExecutor) executeReal(sig model.Signal, posKey, direction, fnoTok
 				oe.scheduleExitRetry(sig)
 			} else {
 				oe.dropEntry(sig)
+				// Nothing was bought (Angel refused it, e.g. no margin): tell
+				// the strategy so it forgets the trade, with the broker's words.
+				oe.alertf("real BUY %s %s rejected by the broker: %v", sig.StrategyName, fnoSymbol, cbErr)
+				oe.notifyEntryDropped(sig, fmt.Sprintf("entry refused: broker rejected the order: %v", cbErr))
 				log.Printf("%s 🔄 BUY failed — no entry recorded, %s free for the next signal", prefix, posKey)
 			}
 		}

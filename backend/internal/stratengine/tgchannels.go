@@ -50,6 +50,7 @@ func (svc *Service) applyTGChannels(ctx context.Context, list []model.TGChannel,
 	chats := make(map[int64]*strategy.TelegramSignal, len(list))
 	paused := make(map[int64]bool)
 	btst := make(map[int64]bool)
+	var live []string
 	for _, c := range list {
 		// Every call needs the caller's confirmation with CONFIRM_ALL,
 		// except on a channel the dashboard marks buy-on-price.
@@ -87,9 +88,13 @@ func (svc *Service) applyTGChannels(ctx context.Context, list []model.TGChannel,
 		if c.BTST {
 			btst[c.ChatID] = true
 		}
+		if c.Live {
+			live = append(live, c.Strategy)
+		}
 	}
 	svc.tgChats, svc.tgPaused, svc.tgBTST = chats, paused, btst
 	svc.tgMu.Unlock()
+	svc.applyTGLive(live)
 	log.Printf("[stratengine] 📡 Telegram channels: %d followed, %d paused, %d new strategies", len(list), len(paused), len(created))
 	if restore {
 		for _, s := range created {
@@ -143,4 +148,29 @@ func parseTGChannelList(raw string) ([]model.TGChannel, error) {
 		return nil, err
 	}
 	return model.ValidateTGChannels(list)
+}
+
+// applyTGLive sets which channel strategies place real orders, from the
+// dashboard's Live switches. Real money still needs STRAT_LIVE_ORDERS and a
+// healthy broker session (the executor's own gate); without live orders the
+// switch changes nothing and says so.
+func (svc *Service) applyTGLive(names []string) {
+	if svc.orderExecutor == nil {
+		return
+	}
+	added, removed := svc.orderExecutor.SetLiveChannels(names)
+	for _, n := range added {
+		if svc.liveOn() {
+			log.Printf("[stratengine] 💰 Telegram %s: REAL orders ON (dashboard)", n)
+			svc.operatorAlert("Telegram " + n + ": real orders switched ON from the dashboard")
+		} else {
+			log.Printf("[stratengine] Telegram %s: Live switch on, but real orders are not armed (dashboard Settings → Real orders): orders stay paper", n)
+		}
+	}
+	for _, n := range removed {
+		log.Printf("[stratengine] Telegram %s: real orders OFF (an open real trade still exits at the broker)", n)
+		if svc.liveOn() {
+			svc.operatorAlert("Telegram " + n + ": real orders switched OFF from the dashboard")
+		}
+	}
 }

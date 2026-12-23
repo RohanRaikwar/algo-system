@@ -92,6 +92,13 @@ type Signal struct {
 	// EmittedAt is the local time the engine emitted the signal (wall
 	// clock), for the signal → order latency (orderpath_stage_ms).
 	EmittedAt time.Time `json:"emitted_at,omitempty"`
+
+	// TriggerAt is when tgsignal received the Telegram post that caused this
+	// signal (a caller's Active, or a call that buys at once); TriggerLagMS
+	// is that post's Telegram send → receive lag (model.TGRecvLagMS). Zero =
+	// unknown (price-triggered buys, other strategies). Timing display only.
+	TriggerAt    time.Time `json:"trigger_at,omitzero"`
+	TriggerLagMS int64     `json:"trigger_lag_ms,omitempty"`
 }
 
 // LegSpec is one option leg of a basket signal.

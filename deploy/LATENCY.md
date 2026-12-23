@@ -59,3 +59,4 @@ stratengine keeps the HTTPS connection to Angel open between orders (`startKeepW
 - Exit by stop modify: `⚡ EXIT … modified … in Nms`.
 - Prometheus (stratengine metrics endpoint): `orderpath_stage_ms{stage=tg_sent_to_recv|tg_recv_to_publish|tg_publish_to_engine|signal_to_executor|journal|persist|place_ack|exit_modify_ack}`.
 - Angel API on demand: the dashboard's System health page has a **Check Angel latency** button (`POST /api/broker/latency`, `smartconnect.LatencyProbe`). It sends 6 read-only GETs to the warm route from the gateway host (1 on a new connection with DNS/TCP/TLS/first-byte split, 5 on the pooled one), no order. One run per 10 s; `GET` returns the last result. Use it to tell a slow broker or network from slow code when an order was late.
+- Per real order, same card: Telegram lag, receive→executor, journal, persist, send→ack and receive→ack, with the largest stage named (orders made by a Telegram post; a buy on price has no trigger).

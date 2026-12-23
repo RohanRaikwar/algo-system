@@ -33,6 +33,12 @@ type TGChannel struct {
 	// (park them and arm at the next session's open). Default off: a
 	// next-day call on a channel without this is refused, not traded.
 	BTST bool `json:"btst,omitempty"`
+	// Live: this channel's calls place real Angel orders. Default off
+	// (paper). Real money moves only with this AND STRAT_LIVE_ORDERS=true
+	// AND a healthy broker session; STRAT_LIVE_STRATEGIES still names
+	// channels too. Switching it off never strands an open real trade: its
+	// exits still go to the broker.
+	Live bool `json:"live,omitempty"`
 }
 
 // TGDialog is a channel or group the Telegram account has joined.

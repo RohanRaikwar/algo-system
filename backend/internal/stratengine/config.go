@@ -44,7 +44,6 @@ type Config struct {
 	PELMinIdleMs int64
 
 	// ── FNO Order Execution ──
-	LiveOrders     bool   // true = place real orders, false = dry-run (log only)
 	OrderStream    bool   // follow Angel's order-status socket for faster fills (live only)
 	CallFNOToken   string // static CALL token for the executor's contract fallback (empty = none)
 	CallFNOSymbol  string // trading symbol (e.g. "NIFTY05MAR2523000CE")
@@ -55,10 +54,9 @@ type Config struct {
 	FNOProductType string // "CARRYFORWARD" or "INTRADAY"
 
 	// Real-order gates (see orderexec.Config).
-	LiveStrategies      []string // strategies allowed to send real orders
-	LiveLots            int64    // lots per real entry
-	FreezeQty           int64    // exchange freeze quantity, units
-	LiveMaxDayLossPaise int64    // block real entries at this daily loss; 0 = off
+	LiveLots            int64 // lots per real entry
+	FreezeQty           int64 // exchange freeze quantity, units
+	LiveMaxDayLossPaise int64 // block real entries at this daily loss; 0 = off
 	// LiveMaxDayLossTotalPaise blocks real entries once all live strategies
 	// together (one broker account) lose this much today; 0 = off.
 	LiveMaxDayLossTotalPaise int64
@@ -202,7 +200,6 @@ func LoadConfig() Config {
 		PELMinIdleMs:      config.GetEnvInt64("STRAT_PEL_MIN_IDLE_MS", 30000),
 
 		// FNO
-		LiveOrders:     config.GetEnvBool("STRAT_LIVE_ORDERS", false),
 		OrderStream:    config.GetEnvBool("STRAT_ORDER_WS", true),
 		CallFNOToken:   config.GetEnv("STRAT_CALL_FNO_TOKEN", ""),
 		CallFNOSymbol:  config.GetEnv("STRAT_CALL_FNO_SYMBOL", ""),
@@ -212,7 +209,6 @@ func LoadConfig() Config {
 		FNOOrderType:   config.GetEnv("STRAT_FNO_ORDER_TYPE", "MARKET"),
 		FNOProductType: config.GetEnv("STRAT_FNO_PRODUCT_TYPE", "CARRYFORWARD"),
 
-		LiveStrategies:           splitList(config.GetEnv("STRAT_LIVE_STRATEGIES", "NIFTY50_FNO")),
 		LiveLots:                 config.GetEnvInt64("STRAT_LIVE_LOTS", 1),
 		FreezeQty:                config.GetEnvInt64("STRAT_FREEZE_QTY", 1800),
 		LiveMaxDayLossPaise:      config.GetEnvInt64("STRAT_LIVE_MAX_DAY_LOSS_PAISE", 200000),
@@ -292,11 +288,6 @@ func LoadConfig() Config {
 
 // Validate checks the config for logical consistency.
 func (c *Config) Validate() error {
-	if c.LiveOrders {
-		if c.AngelAPIKey == "" || c.AngelClientID == "" || c.AngelPassword == "" || c.AngelTOTP == "" {
-			return fmt.Errorf("STRAT_LIVE_ORDERS=true requires all Angel One credentials (ANGEL_API_KEY, ANGEL_CLIENT_CODE, ANGEL_PASSWORD, ANGEL_TOTP_SECRET)")
-		}
-	}
 	if len(c.SubscribeTokenKeys) == 0 {
 		return fmt.Errorf("no index to subscribe (INDEX_TOKEN)")
 	}

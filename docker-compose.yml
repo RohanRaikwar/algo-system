@@ -4,8 +4,8 @@
 #
 #   docker compose --env-file .env.staging up --build
 #
-# Real orders need STRAT_LIVE_ORDERS=true AND Angel credentials; it
-# defaults to false here.
+# Real orders are armed from the dashboard (Settings → Real orders) and need Angel credentials; it
+# stay paper until then.
 
 services:
   redis:
@@ -27,7 +27,6 @@ services:
     environment:
       REDIS_ADDR: redis:6379
       GATEWAY_ADDR: ":9090"
-      STRAT_LIVE_ORDERS: ${STRAT_LIVE_ORDERS:-false}
     depends_on:
       redis:
         condition: service_healthy

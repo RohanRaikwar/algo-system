@@ -38,3 +38,48 @@ export function latencyVerdict(r: BrokerLatencyResult): LatencyVerdict {
     if (extra > 100 && r.cold.dns_ms <= DNS_SLOW_MS) text += ` A cold connection costs ${extra} ms more, so the keep-warm ping matters.`;
     return { tone, text };
 }
+
+/** Real orders took this many times the warm API average: Angel's order handling, not the network. */
+export const ACK_SLOW_FACTOR = 3;
+
+/**
+ * Compares real orders' send→ack average with the API check's warm average:
+ * a big gap means the delay is Angel's order handling (checks, exchange),
+ * not our connection. Null when either side has no data.
+ */
+export function ackComparison(ackAvgMs: number, ackCount: number, warmAvgMs: number): LatencyVerdict | null {
+    if (ackCount <= 0 || ackAvgMs <= 0 || warmAvgMs <= 0) return null;
+    const ratio = ackAvgMs / warmAvgMs;
+    if (ratio >= ACK_SLOW_FACTOR && ackAvgMs > OK_MS) {
+        return { tone: 'warn', text: `Real orders took about ${Math.round(ackAvgMs)} ms to be accepted, ${ratio.toFixed(1)} times a plain API call. The extra time is Angel's order handling, not our connection.` };
+    }
+    return { tone: 'ok', text: `Real orders took about ${Math.round(ackAvgMs)} ms to be accepted, close to a plain API call (${Math.round(warmAvgMs)} ms): the connection is not the delay.` };
+}
+
+export interface OrderStages {
+    tg_lag_ms?: number;
+    recv_to_exec_ms?: number;
+    journal_ms?: number;
+    persist_ms?: number;
+    ms: number; // send → Angel's reply
+}
+
+/** A stage is the main cause of a late order when it is over this and the largest. */
+export const STAGE_SLOW_MS = 300;
+
+/**
+ * Names the largest stage of one real order (Telegram to server, our own
+ * handling, or Angel's reply). Null when the order has no trigger timing.
+ */
+export function orderDelayVerdict(o: OrderStages): LatencyVerdict | null {
+    if (o.recv_to_exec_ms === undefined) return null;
+    const ours = (o.recv_to_exec_ms ?? 0) + (o.journal_ms ?? 0) + (o.persist_ms ?? 0);
+    const stages: [string, number][] = [
+        ['Telegram to our server', o.tg_lag_ms ?? 0],
+        ['our own handling', ours],
+        ["Angel's reply", o.ms],
+    ];
+    const [name, value] = stages.reduce((a, b) => (b[1] > a[1] ? b : a));
+    if (value < STAGE_SLOW_MS) return { tone: 'ok', text: 'Every stage was fast.' };
+    return { tone: value >= BAD_MS ? 'bad' : 'warn', text: `Most of the delay was ${name} (${Math.round(value)} ms).` };
+}
