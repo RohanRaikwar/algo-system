@@ -457,6 +457,22 @@ func postedPrice(text string) int64 {
 	return lexExitPrice(text)
 }
 
+// reBuyAt is "Buy at 121", "buy @ 115", "entry above 120": a confirmation
+// that names the caller's price. The preposition is required, so "Buy
+// SENSEX 83300 CE" names none.
+var reBuyAt = regexp.MustCompile(`(?i)\b(?:buy|bought|entry|entered)\s*(?:now\s*)?(?:at|@|above|near|on)\s*₹?\s*(\d+(?:\.\d+)?)`)
+
+// confirmPrice is the premium (paise) a confirming post names, 0 if none.
+func confirmPrice(text string) int64 {
+	if p := postedPrice(text); p > 0 {
+		return p
+	}
+	if m := reBuyAt.FindStringSubmatch(text); m != nil {
+		return toPaise(m[1])
+	}
+	return 0
+}
+
 // add records a message in tc.
 func (cs *contexts) add(tc *tradeCtx, m inMsg, read string) {
 	cs.mu.Lock()
