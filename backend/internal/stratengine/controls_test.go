@@ -205,3 +205,14 @@ func waitUntil(t *testing.T, what string, cond func() bool) {
 	}
 	t.Fatalf("timed out waiting for %s", what)
 }
+
+func TestSessionHealthPayload_PaperIsNeutral(t *testing.T) {
+	svc := &Service{}
+	p := svc.sessionHealthPayload()
+	if p["status"] != "paper" {
+		t.Fatalf("status %v, want paper", p["status"])
+	}
+	if _, has := p["healthy"]; has {
+		t.Fatal("paper payload must not carry healthy")
+	}
+}

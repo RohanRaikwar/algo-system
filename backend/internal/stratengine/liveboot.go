@@ -100,7 +100,6 @@ func (svc *Service) armLive(entriesOff bool) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	go svc.publishSessionHealth(ctx)
 	svc.startOrderStream(ctx)
 	svc.startKeepWarm(ctx)
 	return nil

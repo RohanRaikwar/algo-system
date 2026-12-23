@@ -873,34 +873,42 @@ func makeAllSessionsHealthHandler(rdb *goredis.Client, ctx context.Context, acco
 		}
 
 		// 3. Overall Health Status
-		allHealthy := true
-		sessionCount := 0
-		healthyCount := 0
-
-		for _, sessionData := range response["sessions"].(map[string]interface{}) {
-			sessionCount++
-			if sessionMap, ok := sessionData.(map[string]interface{}); ok {
-				if healthy, exists := sessionMap["healthy"]; exists {
-					if h, ok := healthy.(bool); ok && h {
-						healthyCount++
-					} else {
-						allHealthy = false
-					}
-				} else if status, exists := sessionMap["status"]; exists {
-					if s, ok := status.(string); ok && s != "healthy" {
-						allHealthy = false
-					}
-				}
-			}
-		}
-
-		response["overall"] = map[string]interface{}{
-			"all_healthy":      allHealthy,
-			"total_sessions":   sessionCount,
-			"healthy_sessions": healthyCount,
-		}
+		response["overall"] = overallSessionHealth(response["sessions"].(map[string]interface{}))
 
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(response)
+	}
+}
+
+// overallSessionHealth sums the sessions. A session in status "paper" (no
+// broker session on purpose) counts as neither healthy nor unhealthy.
+func overallSessionHealth(sessions map[string]interface{}) map[string]interface{} {
+	allHealthy := true
+	sessionCount := 0
+	healthyCount := 0
+	for _, sessionData := range sessions {
+		sessionMap, ok := sessionData.(map[string]interface{})
+		if !ok {
+			sessionCount++
+			continue
+		}
+		if s, _ := sessionMap["status"].(string); s == "paper" {
+			continue
+		}
+		sessionCount++
+		if healthy, exists := sessionMap["healthy"]; exists {
+			if h, ok := healthy.(bool); ok && h {
+				healthyCount++
+			} else {
+				allHealthy = false
+			}
+		} else if s, ok := sessionMap["status"].(string); ok && s != "healthy" {
+			allHealthy = false
+		}
+	}
+	return map[string]interface{}{
+		"all_healthy":      allHealthy,
+		"total_sessions":   sessionCount,
+		"healthy_sessions": healthyCount,
 	}
 }

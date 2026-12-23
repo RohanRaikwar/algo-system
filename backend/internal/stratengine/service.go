@@ -339,6 +339,7 @@ func (svc *Service) Run(ctx context.Context) error {
 
 	// ── Dashboard kill switch + broker position reconciliation ──
 	go svc.configUpdateLoop(ctx)
+	go svc.publishSessionHealth(ctx)
 	go svc.positionReconcileLoop(ctx)
 	svc.startOrderStream(ctx)
 	svc.startKeepWarm(ctx)
@@ -500,6 +501,37 @@ func (svc *Service) tickRouterLoop(ctx context.Context, tfTickCh chan<- model.Ti
 	}
 }
 
+// sessionHealthPayload is what the Session health page shows for stratengine:
+// the order session's metrics once real orders are armed, else a neutral
+// "paper" status (no broker session is a valid state, not a fault).
+func (svc *Service) sessionHealthPayload() map[string]interface{} {
+	sm := svc.sessionManager.Load()
+	if sm == nil {
+		return map[string]interface{}{
+			"service":      "stratengine",
+			"purpose":      "Order Execution",
+			"status":       "paper",
+			"message":      "Paper mode: no broker session (turn on Settings → Real orders to start one)",
+			"last_updated": time.Now().UTC().Format(time.RFC3339),
+		}
+	}
+	sessionInfo := sm.GetSessionInfo()
+	return map[string]interface{}{
+		"service":              "stratengine",
+		"purpose":              "Order Execution",
+		"healthy":              sm.IsHealthy(),
+		"valid":                sessionInfo["valid"],
+		"age_minutes":          sessionInfo["age_minutes"],
+		"time_until_refresh":   sessionInfo["time_until_refresh"],
+		"circuit_breaker_open": sessionInfo["circuit_breaker_open"],
+		"total_refreshes":      sessionInfo["total_refreshes"],
+		"successful_refreshes": sessionInfo["successful_refreshes"],
+		"failed_refreshes":     sessionInfo["failed_refreshes"],
+		"last_refresh":         sessionInfo["last_refresh"],
+		"last_updated":         time.Now().UTC().Format(time.RFC3339),
+	}
+}
+
 // publishSessionHealth publishes session health to Redis every 30 seconds
 // This allows the API Gateway to monitor StratEngine's session status
 func (svc *Service) publishSessionHealth(ctx context.Context) {
@@ -507,28 +539,7 @@ func (svc *Service) publishSessionHealth(ctx context.Context) {
 	defer ticker.Stop()
 
 	publish := func() {
-		sm := svc.sessionManager.Load()
-		if sm == nil {
-			return
-		}
-
-		sessionInfo := sm.GetSessionInfo()
-		healthData := map[string]interface{}{
-			"service":              "stratengine",
-			"purpose":              "Order Execution",
-			"healthy":              sm.IsHealthy(),
-			"valid":                sessionInfo["valid"],
-			"age_minutes":          sessionInfo["age_minutes"],
-			"time_until_refresh":   sessionInfo["time_until_refresh"],
-			"circuit_breaker_open": sessionInfo["circuit_breaker_open"],
-			"total_refreshes":      sessionInfo["total_refreshes"],
-			"successful_refreshes": sessionInfo["successful_refreshes"],
-			"failed_refreshes":     sessionInfo["failed_refreshes"],
-			"last_refresh":         sessionInfo["last_refresh"],
-			"last_updated":         time.Now().UTC().Format(time.RFC3339),
-		}
-
-		data, err := json.Marshal(healthData)
+		data, err := json.Marshal(svc.sessionHealthPayload())
 		if err != nil {
 			log.Printf("[stratengine] ⚠️  failed to marshal session health: %v", err)
 			return

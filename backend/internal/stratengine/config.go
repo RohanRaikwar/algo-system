@@ -54,9 +54,9 @@ type Config struct {
 	FNOProductType string // "CARRYFORWARD" or "INTRADAY"
 
 	// Real-order gates (see orderexec.Config).
-	LiveLots            int64    // lots per real entry
-	FreezeQty           int64    // exchange freeze quantity, units
-	LiveMaxDayLossPaise int64    // block real entries at this daily loss; 0 = off
+	LiveLots            int64 // lots per real entry
+	FreezeQty           int64 // exchange freeze quantity, units
+	LiveMaxDayLossPaise int64 // block real entries at this daily loss; 0 = off
 	// LiveMaxDayLossTotalPaise blocks real entries once all live strategies
 	// together (one broker account) lose this much today; 0 = off.
 	LiveMaxDayLossTotalPaise int64
