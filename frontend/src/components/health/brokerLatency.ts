@@ -38,3 +38,20 @@ export function latencyVerdict(r: BrokerLatencyResult): LatencyVerdict {
     if (extra > 100 && r.cold.dns_ms <= DNS_SLOW_MS) text += ` A cold connection costs ${extra} ms more, so the keep-warm ping matters.`;
     return { tone, text };
 }
+
+/** Real orders took this many times the warm API average: Angel's order handling, not the network. */
+export const ACK_SLOW_FACTOR = 3;
+
+/**
+ * Compares real orders' send→ack average with the API check's warm average:
+ * a big gap means the delay is Angel's order handling (checks, exchange),
+ * not our connection. Null when either side has no data.
+ */
+export function ackComparison(ackAvgMs: number, ackCount: number, warmAvgMs: number): LatencyVerdict | null {
+    if (ackCount <= 0 || ackAvgMs <= 0 || warmAvgMs <= 0) return null;
+    const ratio = ackAvgMs / warmAvgMs;
+    if (ratio >= ACK_SLOW_FACTOR && ackAvgMs > OK_MS) {
+        return { tone: 'warn', text: `Real orders took about ${Math.round(ackAvgMs)} ms to be accepted, ${ratio.toFixed(1)} times a plain API call. The extra time is Angel's order handling, not our connection.` };
+    }
+    return { tone: 'ok', text: `Real orders took about ${Math.round(ackAvgMs)} ms to be accepted, close to a plain API call (${Math.round(warmAvgMs)} ms): the connection is not the delay.` };
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log"
+	"sort"
 	"time"
 
 	goredis "github.com/go-redis/redis/v8"
@@ -52,8 +53,70 @@ type OrderSnapshot struct {
 	RLCount    float64 `json:"rl_count"`    // orders in the current window
 	RLMax      float64 `json:"rl_max"`      // allowed orders per window
 	// OrderWS is the broker order-status socket. Nil from an older build.
-	OrderWS   *OrderWSSnapshot `json:"order_ws,omitempty"`
-	UpdatedAt string           `json:"updated_at"`
+	OrderWS *OrderWSSnapshot `json:"order_ws,omitempty"`
+	// PlaceAck is how long Angel took to answer recent real orders
+	// (send→ack). Nil from an older build; empty Recent in paper mode.
+	PlaceAck *PlaceAckSnapshot `json:"place_ack,omitempty"`
+	// LiveArmed: an Angel order session is attached (real orders possible).
+	// RealOn: armed and the dashboard Real orders switch is on. Arming: the
+	// login is in progress. ArmError: why arming failed. CanArm: the server
+	// holds Angel credentials.
+	LiveArmed bool   `json:"live_armed"`
+	RealOn    bool   `json:"real_on"`
+	Arming    bool   `json:"arming,omitempty"`
+	ArmError  string `json:"arm_error,omitempty"`
+	CanArm    bool   `json:"can_arm"`
+	UpdatedAt string `json:"updated_at"`
+}
+
+// PlaceAckSample is one real order's send→ack time.
+type PlaceAckSample struct {
+	At        string  `json:"at"` // RFC3339
+	Direction string  `json:"direction"`
+	Symbol    string  `json:"symbol"`
+	MS        float64 `json:"ms"`
+	OK        bool    `json:"ok"` // false: the broker refused or the call failed
+}
+
+// PlaceAckSnapshot summarises the last real orders' send→ack times.
+type PlaceAckSnapshot struct {
+	Count  int              `json:"count"` // samples in Recent that were accepted
+	LastMS float64          `json:"last_ms"`
+	AvgMS  float64          `json:"avg_ms"`
+	P95MS  float64          `json:"p95_ms"`
+	MaxMS  float64          `json:"max_ms"`
+	Recent []PlaceAckSample `json:"recent"` // newest first
+}
+
+// SummarizePlaceAcks builds the snapshot from samples, newest first. Failed
+// orders are listed but do not count toward the averages.
+func SummarizePlaceAcks(recent []PlaceAckSample) *PlaceAckSnapshot {
+	s := &PlaceAckSnapshot{Recent: recent}
+	var ok []float64
+	for _, r := range recent {
+		if r.OK {
+			ok = append(ok, r.MS)
+		}
+	}
+	s.Count = len(ok)
+	if len(ok) == 0 {
+		return s
+	}
+	for _, r := range recent {
+		if r.OK {
+			s.LastMS = r.MS
+			break
+		}
+	}
+	sorted := append([]float64(nil), ok...)
+	sort.Float64s(sorted)
+	sum := 0.0
+	for _, v := range sorted {
+		sum += v
+	}
+	s.AvgMS, s.MaxMS = sum/float64(len(sorted)), sorted[len(sorted)-1]
+	s.P95MS = sorted[(len(sorted)*95+99)/100-1]
+	return s
 }
 
 // OrderWSSnapshot is the state of Angel One's order-status socket.

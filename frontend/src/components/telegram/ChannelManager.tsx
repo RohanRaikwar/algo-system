@@ -210,6 +210,17 @@ export function ChannelManager({ onSaved }: { onSaved?: () => void }) {
                                                         />
                                                         BTST
                                                     </label>
+                                                    <label className="flex items-center gap-[8px] cursor-pointer" title="ON: this channel's calls place REAL Angel orders (real money). OFF: paper only. Takes effect on Save. Also needs Settings → Real orders switched on. Switching off never strands an open real trade: its exits still go to Angel.">
+                                                        <Switch
+                                                            checked={!!c.live}
+                                                            onCheckedChange={v => {
+                                                                if (v && !window.confirm(`Turn REAL orders on for "${c.title || c.strategy}"? Its Telegram calls will spend real money once you Save.`)) return;
+                                                                update(c.chat_id, { live: v || undefined });
+                                                            }}
+                                                            aria-label="Real orders"
+                                                        />
+                                                        <span className={c.live ? 'text-sg-loss font-semibold' : ''}>Real orders{c.live ? ' (live)' : ''}</span>
+                                                    </label>
                                                     <label className="flex items-center gap-[8px] cursor-pointer">
                                                         <Switch checked={!!c.paused} onCheckedChange={v => update(c.chat_id, { paused: v })} aria-label="Pause" />
                                                         Paused
@@ -248,7 +259,7 @@ export function ChannelManager({ onSaved }: { onSaved?: () => void }) {
 
                                 <p className="text-[0.74rem] text-sg-faint m-0">
                                     Removing a channel stops reading it. An open trade from it keeps its stop, but gets no more caller follow-ups.
-                                    Trades stay paper unless the strategy is named in STRAT_LIVE_STRATEGIES.
+                                    Trades stay paper unless the channel has Real orders (Live) switched on here and Settings → Real orders is on.
                                 </p>
                             </>
                         )}

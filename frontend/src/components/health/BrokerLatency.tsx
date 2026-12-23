@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { fetchBrokerLatency, runBrokerLatency, type BrokerLatencyResult } from '../../services/api';
-import { latencyVerdict } from './brokerLatency';
+import { latencyVerdict, ackComparison } from './brokerLatency';
+import { useWSStore } from '../../store/useWSStore';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Card as UICard } from '@/components/ui/card';
@@ -43,6 +44,8 @@ export function BrokerLatency() {
     };
 
     const verdict = res ? latencyVerdict(res) : null;
+    const acks = useWSStore(s => s.metrics?.orders?.place_ack);
+    const cmp = acks && res ? ackComparison(acks.avg_ms, acks.count, res.reused_avg_ms) : null;
     return (
         <UICard variant="panel" render={<section />}>
             <header className="flex items-center justify-between gap-[10px] mb-[12px]">
@@ -64,6 +67,27 @@ export function BrokerLatency() {
                     <p className="text-sg-faint text-[0.78rem] mt-[8px]">Measured from the gateway host at {new Date(res.at).toLocaleTimeString()}.</p>
                 </>
             )}
+            <div className="mt-[14px] pt-[10px] border-t border-solid border-sg-line-soft">
+                <h3 className="text-sg-text text-[0.86rem] font-semibold mb-[4px]">Real orders: time to accepted (send to Angel's reply)</h3>
+                {!acks || acks.recent.length === 0 ? (
+                    <p className="text-sg-faint text-[0.8rem]">No real order since this service started (paper orders never reach Angel).</p>
+                ) : (
+                    <>
+                        <Line label={`Last order`} value={ms(acks.last_ms)} />
+                        <Line label={`Average of ${acks.count}`} value={ms(acks.avg_ms)} />
+                        <Line label="Slowest 5% / worst" value={`${ms(acks.p95_ms)} / ${ms(acks.max_ms)}`} />
+                        {cmp && <p className={cn('text-[0.82rem] mt-[6px]', TONE_TEXT[cmp.tone])}>{cmp.text}</p>}
+                        <ul className="mt-[6px] text-[0.78rem] text-sg-muted">
+                            {acks.recent.slice(0, 6).map((r, i) => (
+                                <li key={i} className="flex justify-between gap-[10px] tabular-nums">
+                                    <span>{new Date(r.at).toLocaleTimeString()} {r.direction} {r.symbol}</span>
+                                    <span className={r.ok ? '' : 'text-sg-loss'}>{ms(r.ms)}{r.ok ? '' : ' refused'}</span>
+                                </li>
+                            ))}
+                        </ul>
+                    </>
+                )}
+            </div>
         </UICard>
     );
 }

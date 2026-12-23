@@ -2,7 +2,7 @@
 # ═══════════════════════════════════════════════════════
 #  LOCAL runner — called by Air via scripts/air_local.sh
 #  Production services (Angel One live feed) with the repo-root .env ONLY.
-#  .env.prod is NOT loaded: it sets STRAT_LIVE_ORDERS=true.
+#  .env.prod is NOT loaded.
 # ═══════════════════════════════════════════════════════
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -15,7 +15,7 @@ fi
 
 trap 'kill $(jobs -p) 2>/dev/null; exit 0' SIGINT SIGTERM
 
-echo "LOCAL (.env only): STRAT_LIVE_ORDERS=${STRAT_LIVE_ORDERS:-}"
+echo "LOCAL (.env only): real orders are armed from the dashboard, never by env"
 
 ./tmp/mdengine    2>&1 | sed 's/^/[mdengine]    /' &
 ./tmp/indengine   2>&1 | sed 's/^/[indengine]   /' &

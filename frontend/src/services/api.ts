@@ -464,6 +464,8 @@ export interface TelegramChannel {
     paused?: boolean;
     /** Trade next-day / BTST / "for tomorrow" calls; absent = off (refused). */
     btst?: boolean;
+    /** Place real Angel orders for this channel; absent = paper. Needs Settings → Real orders on. */
+    live?: boolean;
 }
 
 /** A channel or group the Telegram account has joined. */

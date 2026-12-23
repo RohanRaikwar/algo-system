@@ -74,7 +74,38 @@ export interface OrderSnapshot {
     rl_max: number;
     /** Broker order-status socket; absent from older stratengine builds. */
     order_ws?: OrderWSSnapshot;
+    /** How long Angel took to answer recent real orders; absent from older builds. */
+    place_ack?: PlaceAckSnapshot;
+    /** An Angel order session is attached (real orders possible). Absent from older builds. */
+    live_armed?: boolean;
+    /** Armed and the dashboard Real orders switch is on. */
+    real_on?: boolean;
+    /** The Angel login is in progress. */
+    arming?: boolean;
+    /** Why arming failed ('' / absent = no error). */
+    arm_error?: string;
+    /** The server holds Angel credentials, so real orders can be armed. */
+    can_arm?: boolean;
     updated_at: string;
+}
+
+/** One real order's send→ack time. */
+export interface PlaceAckSample {
+    at: string;        // RFC3339
+    direction: string; // BUY | SELL
+    symbol: string;
+    ms: number;
+    ok: boolean;       // false: refused or failed
+}
+
+/** Send→ack times of the last real orders (newest first); empty in paper mode. */
+export interface PlaceAckSnapshot {
+    count: number;     // accepted orders in recent
+    last_ms: number;
+    avg_ms: number;
+    p95_ms: number;
+    max_ms: number;
+    recent: PlaceAckSample[];
 }
 
 /** Angel One order-status socket, as seen by stratengine. */

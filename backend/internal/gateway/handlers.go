@@ -556,7 +556,9 @@ func RegisterRoutes(mux *http.ServeMux, hub *Hub, rdb *goredis.Client, ctx conte
 	mux.HandleFunc("/api/sessions/health", makeAllSessionsHealthHandler(rdb, ctx, accountSvc))
 
 	// REST: trading configuration
-	mux.HandleFunc("/api/trading/config", makeTradingConfigHandler(rdb, ctx))
+	tradingBackup := newTradingBackup()
+	go restoreTradingConfig(ctx, rdb, tradingBackup)
+	mux.HandleFunc("/api/trading/config", makeTradingConfigHandler(rdb, ctx, tradingBackup))
 
 	// REST: paper position commands (move SL/target, exit) → stratengine
 	mux.HandleFunc("/api/positions/command", makePositionCommandHandler(func(c context.Context, payload string) error {
@@ -693,20 +695,24 @@ func querySignalRowsForAPI(db *sql.DB, limit int, strategy string) (*sql.Rows, e
 
 // TradingConfig represents the trading configuration structure
 type TradingConfig struct {
-	LiveOrders       bool    `json:"liveOrders"`
-	Quantity         int     `json:"quantity"`
-	TargetProfitPct  float64 `json:"targetProfitPct"`
-	HardSLPct        float64 `json:"hardSLPct"`
-	TrailSLPct       float64 `json:"trailSLPct"`
-	TrailStartPct    float64 `json:"trailStartPct"`
-	KillSwitch       bool    `json:"killSwitch"`
-	MaxDailyLoss     int     `json:"maxDailyLoss"`
-	SkipFirstMinutes int     `json:"skipFirstMinutes"`
-	SkipLastMinutes  int     `json:"skipLastMinutes"`
+	LiveOrders      bool    `json:"liveOrders"`
+	Quantity        int     `json:"quantity"`
+	TargetProfitPct float64 `json:"targetProfitPct"`
+	HardSLPct       float64 `json:"hardSLPct"`
+	TrailSLPct      float64 `json:"trailSLPct"`
+	TrailStartPct   float64 `json:"trailStartPct"`
+	KillSwitch      bool    `json:"killSwitch"`
+	// RealOrders: the dashboard's Real orders switch. On arms the Angel
+	// session and lets Live channels place real orders; absent/false = paper
+	// for everyone. Saved in MEGA with the rest.
+	RealOrders       bool `json:"realOrders"`
+	MaxDailyLoss     int  `json:"maxDailyLoss"`
+	SkipFirstMinutes int  `json:"skipFirstMinutes"`
+	SkipLastMinutes  int  `json:"skipLastMinutes"`
 }
 
 // makeTradingConfigHandler creates a handler for GET/POST /api/trading/config
-func makeTradingConfigHandler(rdb *goredis.Client, ctx context.Context) http.HandlerFunc {
+func makeTradingConfigHandler(rdb *goredis.Client, ctx context.Context, backup tradingBackup) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		SetCORS(w, r)
 		w.Header().Set("Content-Type", "application/json")
@@ -779,6 +785,9 @@ func makeTradingConfigHandler(rdb *goredis.Client, ctx context.Context) http.Han
 				http.Error(w, "Failed to save configuration", http.StatusInternalServerError)
 				return
 			}
+
+			// Keep a copy in MEGA: Redis can be lost, the setting must not be.
+			saveTradingBackup(backup, configJSON)
 
 			// Publish configuration update to strategy engine
 			if err := rdb.Publish(ctx, model.TradingConfigChannel, string(configJSON)).Err(); err != nil {

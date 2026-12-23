@@ -35,13 +35,13 @@ func (svc *Service) killSwitchActive() bool {
 }
 
 // applyTradingConfig applies a trading config published by the gateway
-// (POST /api/trading/config). Only the kill switch is honoured: the gateway
-// has no auth, so the dashboard may stop entries but never enable live
-// orders or change sizing.
+// (POST /api/trading/config, dashboard login). Honoured: the kill switch and
+// the Real orders switch (realOrders), which arms or disarms real orders
+// (liveboot.go). Sizing and the rest stay env-only.
 func (svc *Service) applyTradingConfig(data []byte) {
 	var cfg struct {
 		KillSwitch *bool `json:"killSwitch"`
-		LiveOrders *bool `json:"liveOrders"`
+		RealOrders *bool `json:"realOrders"`
 	}
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		log.Printf("[stratengine] ⚠️  bad trading config payload: %v", err)
@@ -52,8 +52,12 @@ func (svc *Service) applyTradingConfig(data []byte) {
 			log.Printf("[stratengine] 🛑 dashboard kill switch → %v (effective=%v)", *cfg.KillSwitch, svc.killSwitchActive())
 		}
 	}
-	if cfg.LiveOrders != nil && *cfg.LiveOrders != svc.cfg.LiveOrders {
-		log.Printf("[stratengine] ℹ️  dashboard liveOrders=%v ignored — live orders are set only by env", *cfg.LiveOrders)
+	if cfg.RealOrders != nil && svc.orderExecutor != nil {
+		if *cfg.RealOrders {
+			go svc.enableRealOrders() // logs in to Angel: never on the message loop
+		} else {
+			svc.disableRealOrders()
+		}
 	}
 }
 
@@ -130,6 +134,12 @@ func (svc *Service) startMetrics() func() {
 			}
 			snap := m.OrderSnapshot()
 			snap.OrderWS = svc.orderWS.snapshot()
+			snap.PlaceAck = svc.orderExecutor.PlaceAckSnapshot()
+			snap.LiveArmed = svc.liveOn()
+			snap.RealOn = svc.liveOn() && !svc.orderExecutor.RealEntriesOff()
+			snap.Arming = svc.live.arming.Load()
+			snap.ArmError = svc.armError()
+			snap.CanArm = svc.hasAngelCreds()
 			snap.UpdatedAt = metrics.Stamp()
 			data, err := json.Marshal(snap)
 			if err != nil {
@@ -243,10 +253,14 @@ const keepWarmEvery = 30 * time.Second
 // startKeepWarm pings the broker API host every keepWarmEvery while live
 // orders are on.
 func (svc *Service) startKeepWarm(ctx context.Context) {
-	if !svc.cfg.LiveOrders || svc.sessionManager == nil {
+	if !svc.live.warmStarted.CompareAndSwap(false, true) {
 		return
 	}
-	sm := svc.sessionManager
+	sm := svc.sessionManager.Load()
+	if !svc.liveOn() || sm == nil {
+		svc.live.warmStarted.Store(false)
+		return
+	}
 	go func() {
 		t := time.NewTicker(keepWarmEvery)
 		defer t.Stop()
@@ -273,12 +287,15 @@ func (svc *Service) startOrderStream(ctx context.Context) {
 		svc.orderWS.setStatus(orderWSOff)
 		return
 	}
-	if !svc.cfg.LiveOrders || svc.sessionManager == nil {
+	sm := svc.sessionManager.Load()
+	if !svc.liveOn() || sm == nil {
 		svc.orderWS.setStatus(orderWSPaper)
 		log.Printf("[stratengine] order-status socket off (paper mode or no live session)")
 		return
 	}
-	sm := svc.sessionManager
+	if !svc.live.streamStarted.CompareAndSwap(false, true) {
+		return
+	}
 	stream := smartconnect.NewOrderStream(func() string {
 		if c := sm.GetClient(); c != nil {
 			return c.GetAccessToken()

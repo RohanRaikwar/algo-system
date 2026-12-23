@@ -85,7 +85,8 @@ type Service struct {
 	portfolio  *portfolio.Portfolio
 
 	// Session manager for health monitoring
-	sessionManager *smartconnect.SessionManager
+	sessionManager atomic.Pointer[smartconnect.SessionManager]
+	live           liveBoot                               // real-order arming (liveboot.go)
 	greekSession   greekSessionState                      // greek-triggered logins (greek_session.go)
 	greekLogin     func(*smartconnect.SmartConnect) error // test hook for loginInPlace
 	// orderWS is the order-status socket state for the Health page.
@@ -261,28 +262,15 @@ func (svc *Service) buildStrategies(cfg Config) {
 // buildExecution creates the session manager (live orders), the order
 // executor and the option pickers.
 func (svc *Service) buildExecution(cfg Config) {
-	// ── Session Manager for Order Execution ──
-	var sessionManager *smartconnect.SessionManager
-	if cfg.LiveOrders && cfg.AngelAPIKey != "" && cfg.AngelClientID != "" && cfg.AngelPassword != "" && cfg.AngelTOTP != "" {
-		log.Println("[stratengine] 🔑 initializing session manager for order execution...")
-		log.Println("[stratengine] 📦 session manager created (TTL: 30min, proactive refresh at: 20min)")
-		sessionManager = smartconnect.NewSessionManager(cfg.AngelAPIKey, cfg.AngelClientID, cfg.AngelPassword, cfg.AngelTOTP, false)
-		if err := sessionManager.Login(); err != nil {
-			log.Printf("[stratengine] ⚠️  session manager login failed: %v — order executor will create own session", err)
-			sessionManager = nil
-		} else {
-			sessionManager.Start() // Start proactive refresh
-			log.Println("[stratengine] ✅ session manager initialized with auto-refresh")
-			svc.sessionManager = sessionManager // Store for health monitoring
-		}
-	}
+	// The executor starts paper. Real orders are armed from the dashboard
+	// (liveboot.go: armLive logs in the Angel session and attaches it), never
+	// by env: STRAT_LIVE_ORDERS and STRAT_LIVE_STRATEGIES are ignored.
 
 	// ── Order Executor ──
 	svc.orderExecutor = orderexec.NewOrderExecutor(orderexec.Config{
 		LotSizeOf: func(symbol string) (int64, error) {
 			return instruments.GetInstrumentMaster().GetLotSize(symbol)
 		},
-		LiveOrders:           cfg.LiveOrders,
 		Qty:                  cfg.Qty,
 		CallFNOToken:         cfg.CallFNOToken,
 		CallFNOSymbol:        cfg.CallFNOSymbol,
@@ -293,14 +281,13 @@ func (svc *Service) buildExecution(cfg Config) {
 		FNOProductType:       cfg.FNOProductType,
 		FNOStopLossPaise:     cfg.GTTStopLossPaise,
 		GTTTargetBps:         cfg.GTTTargetBps,
-		LiveStrategies:       cfg.LiveStrategies,
 		LiveLots:             cfg.LiveLots,
 		FreezeQty:            cfg.FreezeQty,
 		MaxDayLossPaise:      cfg.LiveMaxDayLossPaise,
 		MaxDayLossTotalPaise: cfg.LiveMaxDayLossTotalPaise,
 		MaxOpenTrades:        cfg.MaxOpenTrades,
 		MaxSameContract:      cfg.MaxSameContract,
-		RequireJournal:       cfg.LiveOrders,
+		RequireJournal:       true,
 		ProtectionMode:       cfg.ProtectionMode,
 		ExitModifiesStop:     cfg.ExitModifiesStop,
 		ExecMode:             cfg.ExecMode,
@@ -313,7 +300,6 @@ func (svc *Service) buildExecution(cfg Config) {
 		AngelPassword:        cfg.AngelPassword,
 		AngelTOTP:            cfg.AngelTOTP,
 		LogPrefix:            "[order_executor]",
-		SessionManager:       sessionManager, // Pass session manager for auto-refresh
 
 		PaperSlippageBps:      cfg.PaperSlippageBps,
 		PaperSlippageMinPaise: cfg.PaperSlippageMinPaise,
@@ -328,8 +314,15 @@ func (svc *Service) buildExecution(cfg Config) {
 // Run starts all subsystems and blocks until ctx is cancelled.
 func (svc *Service) Run(ctx context.Context) error {
 	log.Println("[stratengine] starting Strategy Engine...")
+	svc.live.ctx = ctx
+	for _, name := range []string{"STRAT_LIVE_ORDERS", "STRAT_LIVE_STRATEGIES"} {
+		if os.Getenv(name) != "" {
+			log.Printf("[stratengine] ℹ️  %s is ignored: real orders are armed from the dashboard (Settings → Real orders, and each channel's Live switch)", name)
+		}
+	}
 
 	svc.restoreAndWire(ctx)
+	svc.armForRestoredPositions()
 	if svc.cfg.TGEnabled {
 		svc.loadTGChannels(ctx) // dashboard channel list over the env one
 	}
@@ -379,9 +372,6 @@ func (svc *Service) Run(ctx context.Context) error {
 	go heartbeat.NewPublisher("stratengine", svc.redisWriter.Client()).Run(ctx)
 
 	// ── Start session health publisher ──
-	if svc.sessionManager != nil {
-		go svc.publishSessionHealth(ctx)
-	}
 
 	// ── Start consumer (Redis → tfCandleCh) ──
 	svc.startConsumer(ctx)
@@ -468,7 +458,7 @@ func (svc *Service) Run(ctx context.Context) error {
 	log.Println("[stratengine] ║                                                       ║")
 	log.Println("[stratengine] ║  [Redis Streams] → [TFEngine] → [Journal + Notify]    ║")
 	log.Printf("[stratengine] ║  Strategies: NIFTY50, HYBRID                         ║")
-	log.Printf("[stratengine] ║  Qty: %d | Snapshot: %ds | Live: %v                ║", svc.cfg.Qty, svc.cfg.SnapshotIntervalS, svc.cfg.LiveOrders)
+	log.Printf("[stratengine] ║  Qty: %d | Snapshot: %ds | Live: %v                ║", svc.cfg.Qty, svc.cfg.SnapshotIntervalS, svc.liveOn())
 	if svc.cfg.KillSwitch {
 		log.Println("[stratengine] ║  ⚠️  KILL SWITCH ACTIVE — entries blocked             ║")
 	}
@@ -517,15 +507,16 @@ func (svc *Service) publishSessionHealth(ctx context.Context) {
 	defer ticker.Stop()
 
 	publish := func() {
-		if svc.sessionManager == nil {
+		sm := svc.sessionManager.Load()
+		if sm == nil {
 			return
 		}
 
-		sessionInfo := svc.sessionManager.GetSessionInfo()
+		sessionInfo := sm.GetSessionInfo()
 		healthData := map[string]interface{}{
 			"service":              "stratengine",
 			"purpose":              "Order Execution",
-			"healthy":              svc.sessionManager.IsHealthy(),
+			"healthy":              sm.IsHealthy(),
 			"valid":                sessionInfo["valid"],
 			"age_minutes":          sessionInfo["age_minutes"],
 			"time_until_refresh":   sessionInfo["time_until_refresh"],

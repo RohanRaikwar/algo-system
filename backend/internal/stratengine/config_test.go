@@ -7,7 +7,6 @@ import (
 func validBaseConfig() Config {
 	return Config{
 		SubscribeTokenKeys: []string{"NSE:99926000"},
-		LiveOrders:         false,
 		CallFNOToken:       "111",
 		PutFNOToken:        "222",
 	}
@@ -25,18 +24,6 @@ func TestConfigValidate_RequiresSubscribeTokens(t *testing.T) {
 	cfg.SubscribeTokenKeys = nil
 	if err := cfg.Validate(); err == nil {
 		t.Fatalf("expected error with no index to subscribe")
-	}
-}
-
-func TestConfigValidate_LiveOrdersRequireCredentials(t *testing.T) {
-	cfg := validBaseConfig()
-	cfg.LiveOrders = true
-	cfg.AngelAPIKey = ""
-	cfg.AngelClientID = ""
-	cfg.AngelPassword = ""
-	cfg.AngelTOTP = ""
-	if err := cfg.Validate(); err == nil {
-		t.Fatalf("expected credential validation error for live orders")
 	}
 }
 

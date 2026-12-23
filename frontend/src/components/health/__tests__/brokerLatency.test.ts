@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { latencyVerdict } from '../brokerLatency';
+import { latencyVerdict, ackComparison } from '../brokerLatency';
 import type { BrokerLatencyResult, ProbeStep } from '../../../services/api';
 
 const step = (total: number): ProbeStep => ({ dns_ms: 1, connect_ms: 1, tls_ms: 1, ttfb_ms: 1, total_ms: total, reused: false });
@@ -30,5 +30,22 @@ describe('latencyVerdict', () => {
         expect(v.tone).toBe('warn');
         expect(v.text).toContain('DNS');
         expect(v.text).not.toContain('keep-warm');
+    });
+});
+
+describe('ackComparison', () => {
+    it('is null without data', () => {
+        expect(ackComparison(0, 0, 70)).toBeNull();
+        expect(ackComparison(120, 3, 0)).toBeNull();
+    });
+    it('says the connection is not the delay when acks are near the API time', () => {
+        const v = ackComparison(110, 5, 70)!;
+        expect(v.tone).toBe('ok');
+        expect(v.text).toContain('not the delay');
+    });
+    it('blames Angel order handling when acks are far above the API time', () => {
+        const v = ackComparison(600, 5, 70)!;
+        expect(v.tone).toBe('warn');
+        expect(v.text).toContain("Angel's order handling");
     });
 });

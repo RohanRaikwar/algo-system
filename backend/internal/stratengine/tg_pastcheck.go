@@ -249,8 +249,8 @@ func isCandleRateLimit(err error) bool {
 // candleSession is the session candles are read with: the order session
 // with live orders, else the past check's own (startCandleSession).
 func (svc *Service) candleSession() *smartconnect.SessionManager {
-	if svc.sessionManager != nil {
-		return svc.sessionManager
+	if sm := svc.sessionManager.Load(); sm != nil {
+		return sm
 	}
 	return svc.candleSM.Load()
 }
@@ -260,7 +260,7 @@ func (svc *Service) candleSession() *smartconnect.SessionManager {
 // so it cannot place an order.
 func (svc *Service) startCandleSession(ctx context.Context) {
 	c := svc.cfg
-	if !c.TGPastCheck || svc.sessionManager != nil {
+	if !c.TGPastCheck || svc.sessionManager.Load() != nil {
 		return
 	}
 	if c.AngelAPIKey == "" || c.AngelClientID == "" || c.AngelPassword == "" || c.AngelTOTP == "" {

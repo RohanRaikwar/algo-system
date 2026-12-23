@@ -286,7 +286,8 @@ func (svc *Service) bookEntry(book *signalBook, sig strategy.Signal, posKey, fno
 // positions.
 func (svc *Service) orderModeFor(sig strategy.Signal) (orderMode string, liveMode, profitCapHit bool) {
 	orderMode = "PAPER"
-	if svc.orderExecutor.IsRealStrategy(sig.StrategyName) && svc.cfg.LiveOrders {
+	if svc.orderExecutor.IsRealStrategy(sig.StrategyName) && svc.liveOn() &&
+		!(svc.orderExecutor.RealEntriesOff() && sig.Action == strategy.ActionBuy) {
 		dailyPnL := svc.pnlTracker.GetStrategyDailyPnL(sig.StrategyName)
 		// 10 points profit cap for 65 qty = 65 × 10 × 100 paise = 65,000 paise
 		const profitCapPaise int64 = 65000 // 65 qty × 10 points = ₹650.00
