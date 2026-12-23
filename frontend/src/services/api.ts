@@ -677,3 +677,43 @@ export async function renewSession(): Promise<boolean> {
         return false;
     }
 }
+
+export interface ProbeStep {
+    dns_ms: number;
+    connect_ms: number;
+    tls_ms: number;
+    ttfb_ms: number;
+    total_ms: number;
+    reused: boolean;
+    status?: number;
+    error?: string;
+}
+
+export interface BrokerLatencyResult {
+    at: string;
+    route: string;
+    cold: ProbeStep;
+    reused: ProbeStep[];
+    reused_min_ms: number;
+    reused_avg_ms: number;
+    reused_p95_ms: number;
+    reused_max_ms: number;
+    errors: number;
+    requests: number;
+}
+
+/** Last Angel latency check, null before the first one. */
+export async function fetchBrokerLatency(): Promise<BrokerLatencyResult | null> {
+    const res = await authFetch(`${BASE}/api/broker/latency`);
+    if (!res.ok) throw new Error('Failed to read the last latency check');
+    return (await res.json()).result ?? null;
+}
+
+/** Runs a read-only check of Angel's API (no orders) and returns its timings. */
+export async function runBrokerLatency(): Promise<BrokerLatencyResult> {
+    const res = await authFetch(`${BASE}/api/broker/latency`, { method: 'POST' });
+    if (res.status === 429) throw new Error('A check ran a moment ago, wait 10 seconds');
+    if (res.status === 503) throw new Error('The gateway has no Angel session');
+    if (!res.ok) throw new Error('Latency check failed');
+    return (await res.json()).result;
+}

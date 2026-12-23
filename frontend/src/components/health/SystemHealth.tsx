@@ -4,6 +4,7 @@ import { useWSStore } from '../../store/useWSStore';
 import { fmtUptime } from '../../utils/helpers';
 import type { SystemMetrics } from '../../types/ws';
 import { Sparkline } from './Sparkline';
+import { BrokerLatency } from './BrokerLatency';
 import { SERVICE_LABELS, collectIssues, isStale, isTicking } from './healthStatus';
 import { cn } from '@/lib/utils';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
@@ -433,6 +434,8 @@ export function SystemHealth() {
                             <Row label="Memory" value={`${(m.mem_used_mb / 1024).toFixed(1)} of ${(m.mem_total_mb / 1024).toFixed(1)} GB`} tone={memTone} />
                             <Meter pct={m.mem_percent} tone={memTone} />
                         </Card>
+
+                        <BrokerLatency />
 
                         {/* Gateway process */}
                         <Card title="API gateway process" meta={`up ${fmtUptime(m.uptime_sec)}`}>

@@ -17,6 +17,10 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates tzdata tesseract-ocr tesseract-ocr-eng \
  && rm -rf /var/lib/apt/lists/*
 ENV TZ=Asia/Kolkata
+# Ask DNS for IPv4 and IPv6 one after the other. Some networks drop one of two
+# parallel queries and every new connection to Angel then waits the 5s resolver
+# timeout (measured 5.1s vs 0.1s). Read by glibc and Go's resolver.
+ENV RES_OPTIONS="single-request-reopen"
 WORKDIR /app
 COPY --from=build /out/ /app/bin/
 COPY config/ /app/config/
