@@ -2,6 +2,7 @@ package smartconnect
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -41,6 +42,12 @@ type SessionManager struct {
 	circuitOpen         bool      // Circuit breaker state
 	circuitOpenTime     time.Time // When circuit was opened
 	circuitResetTimeout time.Duration
+
+	// Why the last login failed; empty after a good one. lastError is safe
+	// to show: no URL (the profile URL carries the refresh token).
+	lastError     string
+	lastErrorKind string
+	failingSince  time.Time // first failure in a row of this kind
 
 	// Metrics
 	metrics SessionMetrics
@@ -100,19 +107,20 @@ func (sm *SessionManager) Login() error {
 
 	totpCode, err := totp.GenerateCode(sm.totpSecret, time.Now())
 	if err != nil {
+		sm.noteError(SessionErrLocal, "TOTP code could not be made: check ANGEL_TOTP_SECRET")
 		sm.recordFailure()
 		return fmt.Errorf("TOTP generation failed: %w", err)
 	}
 
 	_, err = sm.client.GenerateSession(sm.clientID, sm.password, totpCode)
 	if err != nil {
-		sm.sessionValid = false
-		sm.recordFailure()
+		sm.loginFailed(err)
 		return fmt.Errorf("login failed: %w", err)
 	}
 
 	sm.lastRefresh = time.Now()
 	sm.sessionValid = true
+	sm.clearError()
 	sm.consecutiveFailures = 0
 	sm.circuitOpen = false
 	
@@ -126,6 +134,60 @@ func (sm *SessionManager) Login() error {
 		sm.lastRefresh.Format("15:04:05"), sm.metrics.LastRefreshDuration)
 
 	return nil
+}
+
+// Kinds of login failure in GetSessionInfo's last_error_kind.
+const (
+	SessionErrUnreachable = "unreachable"  // no answer, or only a 5xx from a gateway
+	SessionErrRateLimited = "rate_limited" // turned away for too many requests
+	SessionErrRefused     = "refused"      // Angel answered no
+	SessionErrLocal       = "local"        // our own setup (TOTP secret)
+)
+
+// loginFailed records a failed login. Only an answer from Angel refusing the
+// login ends the session: a timeout or a rate limit says nothing about the
+// token we hold, so it stays valid until its lifetime ends. Caller holds mu.
+func (sm *SessionManager) loginFailed(err error) {
+	switch {
+	case errors.Is(err, ErrOutcomeUnknown):
+		sm.noteError(SessionErrUnreachable, unreachableText(err))
+	case errors.Is(err, ErrRateLimited):
+		sm.noteError(SessionErrRateLimited, "Angel turned the login away: too many requests")
+	default:
+		sm.sessionValid = false
+		sm.noteError(SessionErrRefused, err.Error())
+	}
+	sm.recordFailure()
+}
+
+func (sm *SessionManager) noteError(kind, text string) {
+	if sm.lastErrorKind != kind {
+		sm.failingSince = time.Now()
+	}
+	sm.lastErrorKind, sm.lastError = kind, text
+}
+
+func (sm *SessionManager) clearError() {
+	sm.lastErrorKind, sm.lastError, sm.failingSince = "", "", time.Time{}
+}
+
+// unreachableText describes a transport failure without its URL.
+func unreachableText(err error) string {
+	s := err.Error()
+	switch {
+	case strings.Contains(s, "deadline exceeded"), strings.Contains(s, "imeout"):
+		return "No answer from Angel in time"
+	case strings.Contains(s, ": status "):
+		return "Angel's gateway answered with a server error"
+	default:
+		return "Connection to Angel failed"
+	}
+}
+
+// valid reports whether the token can still be used: not refused by Angel
+// and within its lifetime. Caller holds mu.
+func (sm *SessionManager) valid() bool {
+	return sm.sessionValid && time.Since(sm.lastRefresh) < sm.sessionTTL
 }
 
 // recordFailure tracks consecutive failures for circuit breaker
@@ -163,19 +225,20 @@ func (sm *SessionManager) RefreshSession() error {
 
 	totpCode, err := totp.GenerateCode(sm.totpSecret, time.Now())
 	if err != nil {
+		sm.noteError(SessionErrLocal, "TOTP code could not be made: check ANGEL_TOTP_SECRET")
 		sm.recordFailure()
 		return fmt.Errorf("TOTP generation failed: %w", err)
 	}
 
 	_, err = sm.client.GenerateSession(sm.clientID, sm.password, totpCode)
 	if err != nil {
-		sm.sessionValid = false
-		sm.recordFailure()
+		sm.loginFailed(err)
 		return fmt.Errorf("session refresh failed: %w", err)
 	}
 
 	sm.lastRefresh = time.Now()
 	sm.sessionValid = true
+	sm.clearError()
 	sm.consecutiveFailures = 0
 	
 	// Update metrics
@@ -220,7 +283,7 @@ func (sm *SessionManager) checkAndRefreshIfNeeded() {
 	}
 	sessionAge := time.Since(sm.lastRefresh)
 	refreshThreshold := sm.sessionTTL - sm.proactiveThreshold
-	valid := sm.sessionValid
+	valid := sm.valid()
 	sm.mu.RUnlock()
 
 	shouldRefresh := !valid || sessionAge >= refreshThreshold
@@ -288,6 +351,12 @@ func (sm *SessionManager) executeWithRetry(fn func() (map[string]any, error)) (m
 
 	// Session expired - refresh and retry
 	log.Printf("[session_manager] ⚠️  detected expired session: %v", err)
+
+	// Angel itself refused the token, so it is dead even if the login below
+	// gets no answer.
+	sm.mu.Lock()
+	sm.sessionValid = false
+	sm.mu.Unlock()
 
 	if refreshErr := sm.RefreshSession(); refreshErr != nil {
 		return nil, fmt.Errorf("session refresh failed: %w (original error: %v)", refreshErr, err)
@@ -378,8 +447,16 @@ func (sm *SessionManager) GetSessionInfo() map[string]any {
 		timeUntilRefresh = 0
 	}
 
+	failingSince := ""
+	if !sm.failingSince.IsZero() {
+		failingSince = sm.failingSince.Format(time.RFC3339)
+	}
+
 	return map[string]any{
-		"valid":                  sm.sessionValid,
+		"valid":                  sm.valid(),
+		"last_error":             sm.lastError,
+		"last_error_kind":        sm.lastErrorKind,
+		"failing_since":          failingSince,
 		"last_refresh":           sm.lastRefresh.Format(time.RFC3339),
 		"age_seconds":            sessionAge.Seconds(),
 		"age_minutes":            sessionAge.Minutes(),
@@ -405,9 +482,10 @@ func (sm *SessionManager) GetMetrics() SessionMetrics {
 	return metrics
 }
 
-// IsHealthy returns true if session is valid and circuit breaker is closed
+// IsHealthy returns true if the session is valid, the last login worked and
+// the circuit breaker is closed
 func (sm *SessionManager) IsHealthy() bool {
 	sm.mu.RLock()
 	defer sm.mu.RUnlock()
-	return sm.sessionValid && !sm.circuitOpen
+	return sm.valid() && !sm.circuitOpen && sm.lastErrorKind == ""
 }

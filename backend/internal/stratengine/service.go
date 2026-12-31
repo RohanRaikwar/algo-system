@@ -543,6 +543,9 @@ func (svc *Service) sessionHealthPayload() map[string]interface{} {
 		"successful_refreshes": sessionInfo["successful_refreshes"],
 		"failed_refreshes":     sessionInfo["failed_refreshes"],
 		"last_refresh":         sessionInfo["last_refresh"],
+		"last_error":           sessionInfo["last_error"],
+		"last_error_kind":      sessionInfo["last_error_kind"],
+		"failing_since":        sessionInfo["failing_since"],
 		"last_updated":         time.Now().UTC().Format(time.RFC3339),
 	}
 }

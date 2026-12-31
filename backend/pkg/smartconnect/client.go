@@ -101,6 +101,10 @@ const (
 // resend. A broker JSON rejection is definitive and is NOT wrapped with this.
 var ErrOutcomeUnknown = errors.New("request outcome unknown")
 
+// ErrRateLimited marks a request Angel turned away for "exceeding access
+// rate". It says nothing about the session's token.
+var ErrRateLimited = errors.New("Angel One API rate limit")
+
 var routes = map[string]string{
 	"api.login":        "/rest/auth/angelbroking/user/v1/loginByPassword",
 	"api.logout":       "/rest/secure/angelbroking/user/v1/logout",
@@ -440,7 +444,7 @@ func (sc *SmartConnect) doRequest(method, route string, params map[string]any) (
 
 			// Check for rate limiting in raw response
 			if resp.StatusCode == http.StatusForbidden && strings.Contains(string(raw), "exceeding access rate") {
-				return nil, raw, resp.StatusCode, fmt.Errorf("Angel One API rate limit: %s", string(raw))
+				return nil, raw, resp.StatusCode, fmt.Errorf("%w: %s", ErrRateLimited, string(raw))
 			}
 
 			// A 5xx HTML/empty body comes from a proxy or gateway, not the
@@ -574,6 +578,9 @@ func (sc *SmartConnect) GenerateSession(clientCode, password, totp string) (map[
 
 	st, _ := res["status"].(bool)
 	if !st {
+		if msg, _ := res["message"].(string); msg != "" {
+			return res, fmt.Errorf("login failed: %s", msg)
+		}
 		return res, errors.New("login failed")
 	}
 	data, ok := res["data"].(map[string]any)

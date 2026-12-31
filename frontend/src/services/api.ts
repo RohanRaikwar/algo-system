@@ -242,6 +242,10 @@ export interface SessionHealth {
     successful_refreshes?: number;
     failed_refreshes?: number;
     last_refresh?: string;
+    /** Why the last login failed; empty after a good one. */
+    last_error?: string;
+    last_error_kind?: string;
+    failing_since?: string;
     status?: string;
     message?: string;
 }
