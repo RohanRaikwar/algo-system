@@ -21,6 +21,7 @@ function TestResult({ test, ip }: { test: ServerIPTest; ip: string }) {
                     ? <><AlertTriangle size={16} /> Refused: register {ip} in the Angel SmartAPI app.</>
                     : <><AlertTriangle size={16} /> Not clear: this answer does not show whether the IP is accepted.</>}
             {' '}Answer: “{test.message}” ({at})
+            {!!test.ms && <> Angel answered in {test.ms.toFixed(0)} ms, on the same route as real orders. One try: press again to compare.</>}
         </Alert>
     );
 }

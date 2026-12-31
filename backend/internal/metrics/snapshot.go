@@ -98,6 +98,9 @@ type ServerIPTest struct {
 	Message string `json:"message"` // Angel's words, or why there are none
 	IP      string `json:"ip"`      // the address tested
 	At      string `json:"at"`      // RFC3339
+	// MS is send → answer of the cancel on an open connection, the route and
+	// client of real orders; 0 when Angel gave no answer.
+	MS float64 `json:"ms,omitempty"`
 }
 
 // Matches reports whether the address is the registered one.

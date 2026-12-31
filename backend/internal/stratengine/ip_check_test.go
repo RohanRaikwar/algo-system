@@ -16,9 +16,18 @@ type fakeCanceller struct {
 	res map[string]any
 	err error
 	ids []string
+
+	warmFor, answerIn time.Duration
+}
+
+func (f *fakeCanceller) WarmOnce() bool {
+	time.Sleep(f.warmFor)
+	f.ids = append(f.ids, "warm")
+	return true
 }
 
 func (f *fakeCanceller) CancelOrder(id, variety string) (map[string]any, error) {
+	time.Sleep(f.answerIn)
 	f.ids = append(f.ids, id+"/"+variety)
 	return f.res, f.err
 }
@@ -63,7 +72,7 @@ func TestIPCheckSendsOnlyAFakeCancel(t *testing.T) {
 	f := &fakeCanceller{res: angelSays("Order not found")}
 	svc.checkAngelIP(context.Background(), f, pendNow)
 	svc.checkAngelIP(context.Background(), f, pendNow.Add(5*time.Second))
-	if len(f.ids) != 1 || f.ids[0] != "0/NORMAL" {
+	if len(f.ids) != 2 || f.ids[0] != "warm" || f.ids[1] != "0/NORMAL" {
 		t.Fatalf("sent %v", f.ids)
 	}
 	got := svc.serverIP.snapshot("").Test
@@ -72,8 +81,24 @@ func TestIPCheckSendsOnlyAFakeCancel(t *testing.T) {
 	}
 	f.res = angelSays("Invalid IP")
 	svc.checkAngelIP(context.Background(), f, pendNow.Add(11*time.Second))
-	if r := svc.serverIP.snapshot("").Test; len(f.ids) != 2 || r.Result != metrics.IPRefused {
+	if r := svc.serverIP.snapshot("").Test; len(f.ids) != 4 || r.Result != metrics.IPRefused {
 		t.Fatalf("second test: sent %v, result %+v", f.ids, r)
+	}
+}
+
+// The time shown is the cancel's alone: opening the connection is not in it.
+func TestIPCheckMeasuresTheAnswer(t *testing.T) {
+	svc := &Service{}
+	f := &fakeCanceller{res: angelSays("Order not found"), warmFor: 300 * time.Millisecond, answerIn: 20 * time.Millisecond}
+	svc.checkAngelIP(context.Background(), f, pendNow)
+	if ms := svc.serverIP.snapshot("").Test.MS; ms < 20 || ms >= 300 {
+		t.Fatalf("measured %.1f ms, want the 20 ms answer without the 300 ms warm-up", ms)
+	}
+	// No answer from Angel: no time to show.
+	f.res, f.err = nil, fmt.Errorf("%w: timeout", smartconnect.ErrOutcomeUnknown)
+	svc.checkAngelIP(context.Background(), f, pendNow.Add(time.Minute))
+	if ms := svc.serverIP.snapshot("").Test.MS; ms != 0 {
+		t.Fatalf("measured %.1f ms without an answer", ms)
 	}
 }
 

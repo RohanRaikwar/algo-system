@@ -40,6 +40,11 @@ describe('server IP for Angel', () => {
         expect(h).toContain('Not clear');
         expect(h).toContain('Something went wrong');
     });
+    it('shows how long Angel took, when it answered', () => {
+        const test = { result: 'accepted' as const, message: 'Order not found', ip: '198.51.100.9', at: '2026-12-31T09:00:00Z' };
+        expect(html({ ip: '198.51.100.9', test: { ...test, ms: 84.6 } })).toContain('Angel answered in 85 ms');
+        expect(html({ ip: '198.51.100.9', test })).not.toContain('answered in');
+    });
     it('marks a result for an earlier IP as out of date', () => {
         const h = tested('accepted', 'Order not found', '203.0.113.7');
         expect(h).toContain('Out of date');

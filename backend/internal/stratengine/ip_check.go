@@ -24,8 +24,10 @@ const (
 	ipCheckMsgMax  = 200
 )
 
-// orderCanceller is all the test may do with the Angel client.
+// orderCanceller is all the test may do with the Angel client. WarmOnce is
+// a read-only call that opens the connection, as keep-warm does for orders.
 type orderCanceller interface {
+	WarmOnce() bool
 	CancelOrder(orderID, variety string) (map[string]any, error)
 }
 
@@ -89,13 +91,20 @@ func (svc *Service) checkAngelIP(ctx context.Context, c orderCanceller, now time
 	w.mu.Unlock()
 
 	result, msg := metrics.IPUnclear, "no Angel login on the server"
+	var ms float64
 	if c != nil {
-		result, msg = readIPAnswer(c.CancelOrder(ipCheckOrderID, "NORMAL"))
+		c.WarmOnce()
+		sent := time.Now()
+		res, err := c.CancelOrder(ipCheckOrderID, "NORMAL")
+		if !errors.Is(err, smartconnect.ErrOutcomeUnknown) {
+			ms = float64(time.Since(sent).Microseconds()) / 1000
+		}
+		result, msg = readIPAnswer(res, err)
 	}
 	w.mu.Lock()
-	w.cur.Test = &metrics.ServerIPTest{Result: result, Message: msg, IP: ip, At: now.UTC().Format(time.RFC3339Nano)}
+	w.cur.Test = &metrics.ServerIPTest{Result: result, Message: msg, IP: ip, At: now.UTC().Format(time.RFC3339Nano), MS: ms}
 	w.mu.Unlock()
-	log.Printf("[stratengine] Angel IP test (no order): %s — %q", result, msg)
+	log.Printf("[stratengine] Angel IP test (no order): %s in %.0f ms — %q", result, ms, msg)
 	svc.saveServerIP(ctx)
 }
 
