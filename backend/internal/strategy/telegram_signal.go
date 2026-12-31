@@ -3,6 +3,7 @@ package strategy
 import (
 	"fmt"
 	"log"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -99,8 +100,8 @@ type TelegramSignalConfig struct {
 	// DefaultTargetLots is the size of a trade whose call gave no target
 	// (default targets), paper like Lots; 0 = Lots.
 	DefaultTargetLots int64
-	// LotsByIndex is the trade size per underlying (STRAT_TG_LOTS_BY_INDEX,
-	// default NIFTY=1). It wins over Lots and DefaultTargetLots. A trade of
+	// LotsByIndex is the trade size per underlying (the dashboard's lots per
+	// trade, SetLots). It wins over Lots and DefaultTargetLots. A trade of
 	// one lot cannot be split, so it sells whole at the first target.
 	LotsByIndex map[string]int64
 	// ChannelCapPaise is the channel's entry cap from the dashboard
@@ -120,8 +121,10 @@ type TGArm struct {
 	FNOExchange   string // NFO, BFO
 	FNOToken      string // bare option token
 	FNOSymbol     string
-	// Qty is the signal quantity for the contract's underlying (SENSEX:
-	// lots × 20); 0 = the strategy's qty (NIFTY STRAT_QTY).
+	// LotSize is the contract's lot size from the instrument master (0 =
+	// unknown). Qty is the signal quantity, lots × LotSize, set when the
+	// call is bought; 0 = the strategy's own qty.
+	LotSize int64
 	Qty     int64
 	ArmedAt time.Time
 	Active  bool // WaitActive: the caller said "Active", buy on the next price
@@ -318,6 +321,15 @@ func (s *TelegramSignal) SetEntryCap(p int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.cfg.ChannelCapPaise = p
+}
+
+// SetLots sets the lots per new trade by underlying (dashboard setting). A
+// held trade keeps its size.
+func (s *TelegramSignal) SetLots(lots map[string]int64) {
+	m := maps.Clone(lots)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cfg.LotsByIndex = m
 }
 
 // SetTrail switches the trail stop on or off (dashboard channel
@@ -1455,6 +1467,9 @@ func (a TGArm) triggerFor(now time.Time) (time.Time, int64) {
 }
 
 func (s *TelegramSignal) enter(a TGArm, price int64, now time.Time) *Signal {
+	if a.LotSize > 0 {
+		a.Qty = max(s.lotsFor(a.Call), 1) * a.LotSize
+	}
 	entry := price
 	capP := s.capFor(a.Call)
 	if capP > 0 {

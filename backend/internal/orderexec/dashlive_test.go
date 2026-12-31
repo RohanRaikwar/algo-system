@@ -88,7 +88,7 @@ func TestRealEntriesOff_BuyPaperExitUntouched(t *testing.T) {
 // ArmLive needs a logged-in session; a manager that never logged in is
 // refused and the executor stays paper.
 func TestArmLive_NeedsASession(t *testing.T) {
-	oe := NewOrderExecutor(Config{Qty: 1, LogPrefix: "[test]"})
+	oe := NewOrderExecutor(Config{LotSizeOf: lotOf(1), LogPrefix: "[test]"})
 	if err := oe.ArmLive(nil); err == nil {
 		t.Fatal("armed without a session manager")
 	}
@@ -98,7 +98,7 @@ func TestArmLive_NeedsASession(t *testing.T) {
 }
 
 func TestHasRealEntries(t *testing.T) {
-	oe := NewOrderExecutor(Config{Qty: 1, LogPrefix: "[test]"})
+	oe := NewOrderExecutor(Config{LotSizeOf: lotOf(1), LogPrefix: "[test]"})
 	if oe.HasRealEntries() {
 		t.Fatal("real entry in a fresh executor")
 	}

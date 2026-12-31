@@ -8,7 +8,7 @@ import (
 )
 
 func TestPaperSlippage(t *testing.T) {
-	oe := NewOrderExecutor(Config{Qty: 1, FNOExchange: "NFO", LogPrefix: "[test]", PaperSlippageBps: 50, PaperSlippageMinPaise: 50})
+	oe := NewOrderExecutor(Config{LotSizeOf: lotOf(1), FNOExchange: "NFO", LogPrefix: "[test]", PaperSlippageBps: 50, PaperSlippageMinPaise: 50})
 	// 0.5% of ₹100 = ₹0.50; min ₹0.50 → 50 paise.
 	if got := oe.paperFillPrice("BUY", 10000); got != 10050 {
 		t.Fatalf("buy fill = %d", got)
@@ -27,14 +27,14 @@ func TestPaperSlippage(t *testing.T) {
 	if got := oe.paperFillPrice("BUY", 0); got != 0 {
 		t.Fatal("no price stays no price")
 	}
-	off := NewOrderExecutor(Config{Qty: 1, LogPrefix: "[test]"})
+	off := NewOrderExecutor(Config{LotSizeOf: lotOf(1), LogPrefix: "[test]"})
 	if got := off.paperFillPrice("BUY", 10000); got != 10000 {
 		t.Fatal("zero config must not slip")
 	}
 }
 
 func TestPaperSlippageAppliedToFills(t *testing.T) {
-	oe := NewOrderExecutor(Config{Qty: 1, FNOExchange: "NFO", LogPrefix: "[test]", PaperSlippageBps: 100,
+	oe := NewOrderExecutor(Config{LotSizeOf: lotOf(1), FNOExchange: "NFO", LogPrefix: "[test]", PaperSlippageBps: 100,
 		CallFNOToken: "111", CallFNOSymbol: "CE"})
 	fills := captureFills(oe)
 	setLTP(oe, "111", 10000)
@@ -60,7 +60,7 @@ type fixedQuotes struct {
 func (f fixedQuotes) BidAsk(string, time.Time) (int64, int64, bool) { return f.bid, f.ask, f.ok }
 
 func TestPaperFillUsesQuotedAskBid(t *testing.T) {
-	oe := NewOrderExecutor(Config{Qty: 1, FNOExchange: "NFO", LogPrefix: "[test]", PaperSlippageBps: 50, PaperSlippageMinPaise: 5})
+	oe := NewOrderExecutor(Config{LotSizeOf: lotOf(1), FNOExchange: "NFO", LogPrefix: "[test]", PaperSlippageBps: 50, PaperSlippageMinPaise: 5})
 	oe.SetQuoteSource(fixedQuotes{bid: 20280, ask: 20320, ok: true})
 	if got := oe.paperFill("BUY", "40712", 20300); got != 20320 {
 		t.Fatalf("buy fill %d, want ask 20320", got)

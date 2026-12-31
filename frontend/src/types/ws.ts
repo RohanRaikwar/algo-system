@@ -88,7 +88,18 @@ export interface OrderSnapshot {
     can_arm?: boolean;
     /** The address real orders leave from; absent from older builds. */
     server_ip?: ServerIPSnapshot;
+    /** Lots per trade of every index; absent from older builds. */
+    lots?: LotSetting[];
     updated_at: string;
+}
+
+/** One index's lots per trade, with the lot size of its nearest expiry. */
+export interface LotSetting {
+    index: string;
+    lots: number;
+    lot_size?: number; // absent = unknown
+    expiry?: string;   // YYYY-MM-DD
+    max_lots?: number; // exchange limit of one order; absent = unknown
 }
 
 /** The server's outgoing public IP and the one registered with Angel. */

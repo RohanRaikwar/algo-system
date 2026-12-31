@@ -13,7 +13,7 @@ import (
 // contract "SRCE" bought at 184.05, as after a mid-day restart.
 func restoredExecutor(t *testing.T) *orderexec.OrderExecutor {
 	t.Helper()
-	oe := orderexec.NewOrderExecutor(orderexec.Config{Qty: 65, FNOExchange: "NFO", LogPrefix: "[test]"})
+	oe := orderexec.NewOrderExecutor(orderexec.Config{LotSizeOf: lotOf(65), FNOExchange: "NFO", LogPrefix: "[test]"})
 	snap, _ := json.Marshal(map[string]any{
 		"position_inst": map[string]any{"NIFTY50_SR|CALL": map[string]string{"token": "SRCE", "symbol": "NIFTY13OCT2622650CE"}},
 		"entry_orders": map[string]any{"NIFTY50_SR|CALL": map[string]any{

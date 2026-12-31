@@ -79,7 +79,6 @@ Important production config observations from `/opt/trading-backend/.env`:
 
 - `STRAT_LIVE_ORDERS=false`
 - `STRAT_DYNAMIC_STRIKES=true`
-- `STRAT_QTY=1`
 - `STRAT_JOURNAL_PATH=data/signals.db`
 - static fallback tokens still set:
   - `STRAT_CALL_FNO_TOKEN=57791`

@@ -125,7 +125,7 @@ func TestResting_PartialFillThenExitSellsPart(t *testing.T) {
 	e, _ := entryFor(oe, s)
 	f.setRow(map[string]any{"orderid": e.OrderID, "orderstatus": "open", "averageprice": 123.50, "filledshares": "25"})
 
-	f.mu.Lock() // the resting watch reads the fake concurrently
+	f.mu.Lock()                                  // the resting watch reads the fake concurrently
 	f.autoStatus, f.autoAvg = "complete", 125.00 // the SELL fills
 	f.mu.Unlock()
 	oe.ExecuteSignal(realSig(model.ActionExit))

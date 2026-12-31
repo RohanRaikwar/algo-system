@@ -63,6 +63,13 @@ func (oe *OrderExecutor) executeLegPaper(sig model.Signal) {
 		log.Printf("%s 🚫 leg %s: no option token — entry skipped", prefix, posKey)
 		return
 	}
+	lot, err := oe.contractLot(sig.FNOSymbol)
+	if err != nil {
+		log.Printf("%s 🚫 leg %s refused: %v", prefix, posKey, err)
+		oe.refuseEntry(sig, err.Error())
+		return
+	}
+	qty := oe.lotsFor(sig.FNOSymbol) * lot
 	oe.mu.Lock()
 	if _, open := oe.entryOrders[posKey]; open {
 		oe.mu.Unlock()
@@ -81,7 +88,8 @@ func (oe *OrderExecutor) executeLegPaper(sig model.Signal) {
 		Symbol:        sig.FNOSymbol,
 		Token:         sig.FNOToken,
 		Side:          openDir,
-		Quantity:      oe.cfg.Qty,
+		Quantity:      qty,
+		LotSize:       lot,
 		Price:         ltp,
 		Timestamp:     time.Now(),
 		StrategyName:  sig.StrategyName,
@@ -93,8 +101,8 @@ func (oe *OrderExecutor) executeLegPaper(sig model.Signal) {
 	}
 	oe.mu.Unlock()
 	log.Printf("%s 📋 PAPER leg %s %s %s (%s) qty=%d ltp=%d → %s reason=%s",
-		prefix, openDir, posKey, sig.FNOSymbol, sig.FNOToken, oe.cfg.Qty, ltp, orderID, sig.Reason)
-	oe.reportFill(sig, openDir, ltp, oe.cfg.Qty, false)
+		prefix, openDir, posKey, sig.FNOSymbol, sig.FNOToken, qty, ltp, orderID, sig.Reason)
+	oe.reportFill(sig, openDir, ltp, qty, false)
 }
 
 // legDirection is the order direction for opening or closing a leg.

@@ -77,7 +77,7 @@ type Signal struct {
 	// Lots sizes a paper BUY in lots of its contract (0 = the configured
 	// paper size). ExitLots on an EXIT sells only that many lots and keeps
 	// the rest open (0 = everything held). A real position ignores both:
-	// a real BUY is sized by STRAT_LIVE_LOTS and a partial exit of a real
+	// a real BUY is sized by the dashboard lots and a partial exit of a real
 	// position is not sent.
 	Lots     int64 `json:"lots,omitempty"`
 	ExitLots int64 `json:"exit_lots,omitempty"`

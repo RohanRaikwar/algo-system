@@ -42,15 +42,3 @@ func TestLoadConfig_MetricsAddrDefault(t *testing.T) {
 		t.Fatalf("MetricsAddr default %q, want :9096", got)
 	}
 }
-
-func TestParseLotsByIndex(t *testing.T) {
-	if got := parseLotsByIndex("NIFTY=1, sensex=2"); got["NIFTY"] != 1 || got["SENSEX"] != 2 || len(got) != 2 {
-		t.Errorf("got %v", got)
-	}
-	if got := parseLotsByIndex("off"); len(got) != 0 {
-		t.Errorf("off: %v", got)
-	}
-	if got := parseLotsByIndex("NIFTY=x"); got["NIFTY"] != 1 || len(got) != 1 {
-		t.Errorf("bad value: %v", got)
-	}
-}

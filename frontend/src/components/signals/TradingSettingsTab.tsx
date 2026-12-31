@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { AlertTriangle, CheckCircle, Octagon, RefreshCw } from 'lucide-react';
-import { fetchTradingConfig, saveTradingConfig, type StoredTradingConfig } from '../../services/api';
+import { changeTradingConfig, fetchTradingConfig, type StoredTradingConfig } from '../../services/api';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -9,6 +9,7 @@ import { Spinner } from '@/components/ui/spinner';
 import { Switch } from '@/components/ui/switch';
 import { useWSStore } from '../../store/useWSStore';
 import { errorText } from './classes';
+import { LotsCard } from './LotsCard';
 import { ServerIp } from './ServerIp';
 
 const cardTitle = 'text-[1rem] font-semibold';
@@ -23,9 +24,9 @@ function nowIST(): string {
 /**
  * Dashboard trading controls.
  *
- * stratengine (internal/stratengine/controls.go) applies only the kill switch
- * from POST /api/trading/config (plus the Real orders switch, realOrders). Sizing, targets and stops are
- * env-only, so they are listed read-only here rather than offered as inputs
+ * stratengine (internal/stratengine/controls.go) applies the kill switch
+ * from POST /api/trading/config, the Real orders switch (realOrders) and the
+ * lots per trade (lots). Targets and stops are env-only, so they are listed read-only here rather than offered as inputs
  * that would be saved and silently ignored.
  */
 export function TradingSettingsTab() {
@@ -59,10 +60,8 @@ export function TradingSettingsTab() {
         setSaving(true);
         setError('');
         setConfirmResume(false);
-        const next = { ...config, killSwitch: on };
         try {
-            await saveTradingConfig(next);
-            setConfig(next);
+            setConfig(await changeTradingConfig({ killSwitch: on }));
             setSavedAt(nowIST());
         } catch (err) {
             setError(`Kill switch not changed: ${(err as Error).message}`);
@@ -78,10 +77,8 @@ export function TradingSettingsTab() {
         setSaving(true);
         setError('');
         setConfirmReal(false);
-        const next = { ...config, realOrders: on };
         try {
-            await saveTradingConfig(next);
-            setConfig(next);
+            setConfig(await changeTradingConfig({ realOrders: on }));
             setSavedAt(nowIST());
         } catch (err) {
             setError(`Real orders switch not changed: ${(err as Error).message}`);
@@ -176,6 +173,14 @@ export function TradingSettingsTab() {
                 )}
             </Card>
 
+            <LotsCard
+                settings={orders?.lots}
+                saved={config.lots ?? {}}
+                realOn={realOn}
+                disabled={saving}
+                onSave={async lots => setConfig(await changeTradingConfig({ lots }))}
+            />
+
             <Card variant="settings" tone={blocked ? 'danger' : undefined} render={<section />} aria-labelledby="kill-switch-title">
                 <div className="flex items-start justify-between gap-[16px]">
                     <div>
@@ -236,7 +241,6 @@ export function TradingSettingsTab() {
                     restart the service.
                 </p>
                 <ul className="mt-[12px] list-none">
-                    <li className={listItem}><span>Quantity (lots)</span><code className={code}>STRAT_QTY</code></li>
                     <li className={listItem}><span>NIFTY50_SR on/off</span><code className={code}>STRAT_SR_ENABLED</code></li>
                     <li className={listItem}><span>End-of-day exit time</span><code className={code}>STRAT_EOD_EXIT_TIME</code></li>
                     <li className={listItem}><span>Targets and stop losses</span><span>Defined in strategy code</span></li>

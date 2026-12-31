@@ -90,9 +90,6 @@ func (sp *StrikePicker) lookupSymbol(symbol string) (string, int64, error) {
 		return sp.lookup(symbol)
 	}
 	if token, lot, ok := sp.lookupOffline(symbol); ok {
-		if lot <= 0 {
-			lot = sp.lotFallback()
-		}
 		return token, lot, nil
 	}
 	if sp.sc == nil {

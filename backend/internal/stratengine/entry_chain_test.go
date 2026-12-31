@@ -81,10 +81,11 @@ type offlineFake struct {
 	mu     sync.Mutex
 	known  map[int64]bool
 	broker int
+	lot    int64
 }
 
 func (f *offlineFake) info(strike int64, opt string) instruments.StrikeInfo {
-	return instruments.StrikeInfo{Token: opt + itoa(strike), Symbol: "NIFTY06OCT26" + itoa(strike) + opt, Strike: strike}
+	return instruments.StrikeInfo{Token: opt + itoa(strike), Symbol: "NIFTY06OCT26" + itoa(strike) + opt, Strike: strike, LotSize: f.lot}
 }
 
 func (f *offlineFake) lookup(strike int64, opt string) (instruments.StrikeInfo, bool) {

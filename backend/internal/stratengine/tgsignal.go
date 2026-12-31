@@ -327,7 +327,7 @@ func (svc *Service) armTGSignal(ctx context.Context, call model.TGSignal, now ti
 		FNOExchange:   prof.FNOExchange,
 		FNOToken:      info.Token,
 		FNOSymbol:     info.Symbol,
-		Qty:           svc.tgQtyOf(prof),
+		LotSize:       info.LotSize, // for the quantity shown on the signal; the executor sizes the order
 		ArmedAt:       now,
 	}
 	if sig := tg.ReplaceResting(arm); sig != nil {
@@ -501,7 +501,7 @@ func (svc *Service) buildTGStrategies(cfg Config) []*strategy.TelegramSignal {
 	}
 	svc.tgMu.Lock()
 	defer svc.tgMu.Unlock()
-	svc.tgStrategies = []*strategy.TelegramSignal{strategy.NewTelegramSignal(strategy.TelegramSignalName, cfg.Qty, main)}
+	svc.tgStrategies = []*strategy.TelegramSignal{strategy.NewTelegramSignal(strategy.TelegramSignalName, 0, main)}
 	svc.tgChats = make(map[int64]*strategy.TelegramSignal)
 	byName := make(map[string]*strategy.TelegramSignal)
 	for chat, name := range cfg.TGChannels {
@@ -509,7 +509,7 @@ func (svc *Service) buildTGStrategies(cfg Config) []*strategy.TelegramSignal {
 		if s == nil {
 			c := scfg
 			c.WaitActive = cfg.TGConfirmAll || slices.Contains(cfg.TGWaitActive, name)
-			s = strategy.NewTelegramSignal(name, cfg.Qty, c)
+			s = strategy.NewTelegramSignal(name, 0, c)
 			byName[name] = s
 			svc.tgStrategies = append(svc.tgStrategies, s)
 		}
@@ -521,24 +521,22 @@ func (svc *Service) buildTGStrategies(cfg Config) []*strategy.TelegramSignal {
 // tgStrategyConfig is the Telegram strategy settings shared by every channel.
 func (svc *Service) tgStrategyConfig(cfg Config) strategy.TelegramSignalConfig {
 	return strategy.TelegramSignalConfig{
-		TargetPct:         cfg.TGTargetPct,
-		MaxChasePct:       cfg.TGMaxChasePct,
-		EntryCapPaise:     cfg.TGEntryCapPaise,
-		EntryCapByIndex:   cfg.TGEntryCapByIndex,
-		MaxPriceGapPct:    cfg.TGMaxPriceGapPct,
-		LadderTrailPct:    cfg.TGLadderTrailPct,
-		Trail:             cfg.TGTrail,
-		TrailStepPaise:    cfg.TGTrailStepPaise,
-		BreakevenByIndex:  cfg.TGBreakevenByIndex,
-		TrailLockPct:      cfg.TGTrailLockPct,
-		ArmFor:            time.Duration(cfg.TGArmMin) * time.Minute,
-		CallTargets:       cfg.TGCallTargets,
-		Lots:              max(cfg.TGLots, 0),
-		T1ExitLots:        max(cfg.TGT1ExitLots, 0),
-		ExitAllAtT1:       cfg.TGExitAllAtT1,
-		TargetHold:        cfg.TGTargetHold,
-		DefaultTargetLots: max(cfg.TGDefaultTargetLots, 0),
-		LotsByIndex:       cfg.TGLotsByIndex,
+		TargetPct:        cfg.TGTargetPct,
+		MaxChasePct:      cfg.TGMaxChasePct,
+		EntryCapPaise:    cfg.TGEntryCapPaise,
+		EntryCapByIndex:  cfg.TGEntryCapByIndex,
+		MaxPriceGapPct:   cfg.TGMaxPriceGapPct,
+		LadderTrailPct:   cfg.TGLadderTrailPct,
+		Trail:            cfg.TGTrail,
+		TrailStepPaise:   cfg.TGTrailStepPaise,
+		BreakevenByIndex: cfg.TGBreakevenByIndex,
+		TrailLockPct:     cfg.TGTrailLockPct,
+		ArmFor:           time.Duration(cfg.TGArmMin) * time.Minute,
+		CallTargets:      cfg.TGCallTargets,
+		T1ExitLots:       max(cfg.TGT1ExitLots, 0),
+		ExitAllAtT1:      cfg.TGExitAllAtT1,
+		TargetHold:       cfg.TGTargetHold,
+		LotsByIndex:      svc.lotsPerTrade(),
 	}
 }
 
@@ -547,16 +545,6 @@ func (svc *Service) tgAll() []*strategy.TelegramSignal {
 	svc.tgMu.RLock()
 	defer svc.tgMu.RUnlock()
 	return slices.Clone(svc.tgStrategies)
-}
-
-// tgQtyOf is a Telegram call's signal quantity: STRAT_QTY for NIFTY, lots
-// × lot size for another underlying (SENSEX 20), as the executor sizes
-// the paper trade.
-func (svc *Service) tgQtyOf(p underlying.Profile) int64 {
-	if p.Key == underlying.Primary().Key {
-		return svc.cfg.Qty
-	}
-	return extraQty(svc.cfg.LiveLots, p)
 }
 
 // tgByName is the Telegram strategy called name, nil if none.

@@ -43,7 +43,7 @@ func TestSetStrikePickerConcurrentWithResolve(t *testing.T) {
 
 // Without Config.LotSizeOf a real entry's size is unknown: refuse.
 func TestNoLotSizerRefusesRealEntry(t *testing.T) {
-	oe := NewOrderExecutor(Config{Qty: 75, LiveLots: 1, LogPrefix: "[test]"})
+	oe := NewOrderExecutor(Config{LiveLots: 1, LogPrefix: "[test]"})
 	if _, err := oe.realEntryQty("NIFTY13OCT2624000CE"); err == nil {
 		t.Fatal("real entry sized without a lot sizer")
 	}

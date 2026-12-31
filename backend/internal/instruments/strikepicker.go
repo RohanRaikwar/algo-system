@@ -121,12 +121,6 @@ func (sp *StrikePicker) prof() underlying.Profile {
 	return sp.profile
 }
 
-// lotFallback is the lot size used when the master has no entry. It is
-// read at call time so NIFTY_LOT_SIZE changes apply as before.
-func (sp *StrikePicker) lotFallback() int64 {
-	return int64(underlying.Get(sp.prof().Key).LotFallback)
-}
-
 // optionSymbol returns the trading symbol of one contract. The instrument
 // master is asked first, since symbol formats differ by exchange (BFO
 // weeklies read "SENSEX26N0564600CE"). Without a master entry NIFTY's
@@ -433,9 +427,9 @@ func (sp *StrikePicker) searchToken(symbol string) (token string, lotSize int64,
 	im := GetInstrumentMaster()
 	lotSize, err = im.GetLotSize(symbol)
 	if err != nil {
-		// Fallback to environment variable if instrument master lookup fails
-		log.Printf("[strikepicker] ⚠️  failed to get lot size from instrument master for %s: %v (using fallback)", symbol, err)
-		lotSize = sp.lotFallback()
+		// 0 = unknown: the executor refuses to buy it.
+		log.Printf("[strikepicker] ⚠️  no lot size in the instrument master for %s: %v", symbol, err)
+		lotSize = 0
 	} else {
 		log.Printf("[strikepicker] 📊 fetched lot size for %s: %d", symbol, lotSize)
 	}

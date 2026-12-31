@@ -10,6 +10,8 @@ import (
 	goredis "github.com/go-redis/redis/v8"
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
+
+	"trading-systemv1/internal/model"
 )
 
 // Each process keeps its own Prometheus registry, so the gateway cannot read
@@ -66,6 +68,8 @@ type OrderSnapshot struct {
 	Arming    bool   `json:"arming,omitempty"`
 	ArmError  string `json:"arm_error,omitempty"`
 	CanArm    bool   `json:"can_arm"`
+	// Lots is the lots per trade of every index, with its lot size.
+	Lots []model.LotSetting `json:"lots,omitempty"`
 	// ServerIP is the address stratengine's orders leave from.
 	ServerIP  *ServerIPSnapshot `json:"server_ip,omitempty"`
 	UpdatedAt string            `json:"updated_at"`

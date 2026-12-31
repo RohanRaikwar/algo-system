@@ -17,7 +17,9 @@ import (
 	"github.com/gorilla/websocket"
 
 	"trading-systemv1/internal/markethours"
+	"trading-systemv1/internal/metrics"
 	"trading-systemv1/internal/model"
+	"trading-systemv1/internal/underlying"
 
 	_ "github.com/mattn/go-sqlite3"
 )
@@ -714,6 +716,30 @@ type TradingConfig struct {
 	MaxDailyLoss     int  `json:"maxDailyLoss"`
 	SkipFirstMinutes int  `json:"skipFirstMinutes"`
 	SkipLastMinutes  int  `json:"skipLastMinutes"`
+	// Lots per trade by index, paper and real; absent = 1 each.
+	Lots map[string]int64 `json:"lots,omitempty"`
+}
+
+// keepStoredLots takes the stored config's lots when c was sent without
+// them (a dashboard page from before the setting), so they are not lost.
+func (c *TradingConfig) keepStoredLots(stored []byte) {
+	if c.Lots != nil || len(stored) == 0 {
+		return
+	}
+	var old TradingConfig
+	if json.Unmarshal(stored, &old) == nil {
+		c.Lots = old.Lots
+	}
+}
+
+// checkTradingLots validates lots per trade against the exchange limits in
+// stratengine's last snapshot (none: the general bound only).
+func checkTradingLots(lots map[string]int64, stratSnapshot []byte) error {
+	var snap struct {
+		Lots []model.LotSetting `json:"lots"`
+	}
+	_ = json.Unmarshal(stratSnapshot, &snap)
+	return model.CheckLots(lots, underlying.Known, snap.Lots)
 }
 
 // makeTradingConfigHandler creates a handler for GET/POST /api/trading/config
@@ -730,6 +756,11 @@ func makeTradingConfigHandler(rdb *goredis.Client, ctx context.Context, backup t
 		if r.Method == "GET" {
 			// Get current configuration from Redis
 			val, err := rdb.Get(ctx, model.TradingConfigKey).Result()
+			if err != nil && err != goredis.Nil {
+				// Not the defaults: saved back, they would lift the kill switch.
+				http.Error(w, "Failed to read the stored configuration", http.StatusInternalServerError)
+				return
+			}
 			if err != nil {
 				// Return default configuration if not found
 				defaultConfig := TradingConfig{
@@ -779,6 +810,21 @@ func makeTradingConfigHandler(rdb *goredis.Client, ctx context.Context, backup t
 				return
 			}
 
+			if config.Lots == nil {
+				stored, err := rdb.Get(ctx, model.TradingConfigKey).Bytes()
+				if err != nil && err != goredis.Nil {
+					http.Error(w, "Failed to read the stored configuration", http.StatusInternalServerError)
+					return
+				}
+				config.keepStoredLots(stored)
+			} else {
+				snap, _ := rdb.Get(ctx, metrics.SnapshotKeyStratEngine).Bytes()
+				if err := checkTradingLots(config.Lots, snap); err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+			}
+
 			// Save configuration to Redis
 			configJSON, err := json.Marshal(config)
 			if err != nil {
@@ -799,8 +845,8 @@ func makeTradingConfigHandler(rdb *goredis.Client, ctx context.Context, backup t
 				log.Printf("[api_gateway] Failed to publish config update: %v", err)
 			}
 
-			log.Printf("[api_gateway] Trading configuration updated: LiveOrders=%v, Qty=%d, TargetProfit=%.1f%%, HardSL=%.1f%%",
-				config.LiveOrders, config.Quantity, config.TargetProfitPct, config.HardSLPct)
+			log.Printf("[api_gateway] Trading configuration updated: kill switch=%v, real orders=%v, lots=%v",
+				config.KillSwitch, config.RealOrders, config.Lots)
 
 			json.NewEncoder(w).Encode(map[string]interface{}{
 				"success": true,
