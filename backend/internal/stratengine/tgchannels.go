@@ -64,7 +64,7 @@ func (svc *Service) applyTGChannels(ctx context.Context, list []model.TGChannel,
 			sc.ChannelCapPaise = c.EntryCapPaise
 			sc.Trail = trail
 			sc.NeedSL, sc.NeedTarget = c.NeedSL, c.NeedTarget
-			s = strategy.NewTelegramSignal(c.Strategy, svc.cfg.Qty, sc)
+			s = strategy.NewTelegramSignal(c.Strategy, 0, sc)
 			svc.tgStrategies = append(svc.tgStrategies, s)
 			svc.wireTGStrategy(s)
 			created = append(created, s)

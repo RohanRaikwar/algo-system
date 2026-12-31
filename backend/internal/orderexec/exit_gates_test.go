@@ -11,7 +11,7 @@ import (
 func exitTestExecutor(rlMax int) *OrderExecutor {
 	return NewOrderExecutor(Config{
 		LiveOrders:    false,
-		Qty:           1,
+		LotSizeOf:     lotOf(1),
 		CallFNOToken:  "12345",
 		CallFNOSymbol: "NIFTY_CE",
 		PutFNOToken:   "12346",

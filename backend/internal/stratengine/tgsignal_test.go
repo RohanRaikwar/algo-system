@@ -11,14 +11,13 @@ import (
 	"trading-systemv1/internal/model"
 	"trading-systemv1/internal/orderexec"
 	"trading-systemv1/internal/strategy"
-	"trading-systemv1/internal/underlying"
 )
 
 func tgService(r *offlineFake) (*Service, *[]string) {
 	var subs []string
 	svc := &Service{
 		legResolver:   r,
-		orderExecutor: orderexec.NewOrderExecutor(orderexec.Config{Qty: 1, FNOExchange: "NFO", LogPrefix: "[test]"}),
+		orderExecutor: orderexec.NewOrderExecutor(orderexec.Config{LotSizeOf: lotOf(1), FNOExchange: "NFO", LogPrefix: "[test]"}),
 		cfg:           Config{TGArmMin: 30, TGMaxStrikeGapPct: 3, TGMaxPriceGapPct: 40},
 	}
 	svc.tgStrategies = []*strategy.TelegramSignal{strategy.NewTelegramSignal("", 65, strategy.TelegramSignalConfig{TargetPct: 40, MaxChasePct: 5})}
@@ -180,7 +179,7 @@ func TestTGPositionCommands(t *testing.T) {
 		t.Fatalf("exit sig=%+v err=%v", sig, err)
 	}
 
-	svc.orderExecutor = orderexec.NewOrderExecutor(orderexec.Config{Qty: 1, FNOExchange: "NFO", LogPrefix: "[test]",
+	svc.orderExecutor = orderexec.NewOrderExecutor(orderexec.Config{LotSizeOf: lotOf(1), FNOExchange: "NFO", LogPrefix: "[test]",
 		LiveStrategies: []string{strategy.TelegramSignalName}})
 	if _, err := svc.positionCommand(cmdPayload(exit), now); err == nil || !strings.Contains(err.Error(), "real orders") {
 		t.Fatalf("real strategy edited: %v", err)
@@ -262,7 +261,7 @@ func TestTGOneTradePerChannel(t *testing.T) {
 	now := time.Date(2026, 10, 27, 10, 0, 0, 0, markethours.IST)
 	svc, _ := tgService(&offlineFake{known: map[int64]bool{24500: true}})
 	cfg := svc.cfg
-	cfg.Qty, cfg.TGMaxChasePct, cfg.TGChannels = 65, 5, map[int64]string{7: "TG_VIKASH", 8: "TG_TCI"}
+	cfg.TGMaxChasePct, cfg.TGChannels = 5, map[int64]string{7: "TG_VIKASH", 8: "TG_TCI"}
 	if got := len(svc.buildTGStrategies(cfg)); got != 3 {
 		t.Fatalf("%d strategies, want 3", got)
 	}
@@ -304,17 +303,9 @@ func TestParseTGChannels(t *testing.T) {
 	}
 }
 
-// A SENSEX call carries SENSEX's paper size (lots × 20), not STRAT_QTY.
-func TestTGQtyPerUnderlying(t *testing.T) {
-	svc, _ := tgService(&offlineFake{})
-	svc.cfg.Qty, svc.cfg.LiveLots = 65, 1
-	if got := svc.tgQtyOf(underlying.Primary()); got != 65 {
-		t.Fatalf("NIFTY qty %d, want 65", got)
-	}
-	if got := svc.tgQtyOf(underlying.Get("SENSEX")); got != 20 {
-		t.Fatalf("SENSEX qty %d, want 20", got)
-	}
-
+// An arm's own quantity is what its signal carries (TestApplyLots: from the
+// contract's lot size).
+func TestTGQtyOfTheArm(t *testing.T) {
 	tg := strategy.NewTelegramSignal("", 65, strategy.TelegramSignalConfig{MaxChasePct: 5})
 	a := strategy.TGArm{Call: tgCall(time.Now()), FNOExchange: "BFO", FNOToken: "S1", Qty: 20, ArmedAt: time.Now()}
 	if _, err := tg.Arm(a); err != nil {
@@ -336,7 +327,7 @@ func TestTGMainStrategyWaitsForConfirmation(t *testing.T) {
 	now := time.Date(2026, 10, 27, 10, 0, 0, 0, markethours.IST)
 	svc, _ := tgService(&offlineFake{known: map[int64]bool{24500: true}})
 	cfg := svc.cfg
-	cfg.Qty, cfg.TGMaxChasePct, cfg.TGWaitActive = 65, 5, []string{strategy.TelegramSignalName}
+	cfg.TGMaxChasePct, cfg.TGWaitActive = 5, []string{strategy.TelegramSignalName}
 	svc.buildTGStrategies(cfg)
 	call := tgCall(now)
 	if _, err := svc.armTGSignal(context.Background(), call, now); err != nil {

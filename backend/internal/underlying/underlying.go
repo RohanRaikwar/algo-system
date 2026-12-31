@@ -14,7 +14,9 @@ package underlying
 
 import (
 	"fmt"
+	"maps"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -34,7 +36,6 @@ type Profile struct {
 	FNOExchType int    // Angel WS exchange_type of the options: 2 NFO, 4 BFO
 
 	StrikeStep    int64        // points between listed strikes (fallback)
-	LotFallback   int          // lot size when the master has no entry
 	FreezeQty     int          // max qty per order
 	ExpiryWeekday time.Weekday // weekly expiry guess when the master has none
 
@@ -77,13 +78,13 @@ var builtin = map[string]Profile{
 	"NIFTY": {
 		Key: "NIFTY", IndexExchange: "NSE", IndexToken: "99926000", IndexExchType: 1,
 		OptionName: "NIFTY", FNOExchange: "NFO", FNOExchType: 2,
-		StrikeStep: 50, LotFallback: 65, FreezeQty: 1800, ExpiryWeekday: time.Tuesday,
+		StrikeStep: 50, FreezeQty: 1800, ExpiryWeekday: time.Tuesday,
 		StrategyName: "NIFTY50_SR", ScaleNum: 1, ScaleDen: 1, BrokerGreeks: true,
 	},
 	"SENSEX": {
 		Key: "SENSEX", IndexExchange: "BSE", IndexToken: "99919000", IndexExchType: 3,
 		OptionName: "SENSEX", FNOExchange: "BFO", FNOExchType: 4,
-		StrikeStep: 100, LotFallback: 20, FreezeQty: 1000, ExpiryWeekday: time.Thursday,
+		StrikeStep: 100, FreezeQty: 1000, ExpiryWeekday: time.Thursday,
 		StrategyName: "SENSEX_SR", ScaleNum: 33, ScaleDen: 10,
 	},
 	// BANKNIFTY options are on NFO like NIFTY's, so the segment never
@@ -91,7 +92,7 @@ var builtin = map[string]Profile{
 	"BANKNIFTY": {
 		Key: "BANKNIFTY", IndexExchange: "NSE", IndexToken: "99926009", IndexExchType: 1,
 		OptionName: "BANKNIFTY", FNOExchange: "NFO", FNOExchType: 2,
-		StrikeStep: 100, LotFallback: 30, FreezeQty: 600, ExpiryWeekday: time.Tuesday,
+		StrikeStep: 100, FreezeQty: 600, ExpiryWeekday: time.Tuesday,
 		MonthlyExpiry: true,
 		StrategyName:  "BANKNIFTY_SR", ScaleNum: 22, ScaleDen: 10, BrokerGreeks: true,
 	},
@@ -145,6 +146,12 @@ func keyOfIndex(entry string) (string, bool) {
 	return "", false
 }
 
+// Keys are the indexes with a profile, sorted.
+func Keys() []string { return slices.Sorted(maps.Keys(builtin)) }
+
+// Known reports whether key (upper case) has a profile.
+func Known(key string) bool { _, ok := builtin[key]; return ok }
+
 // Primary is the NIFTY profile.
 func Primary() Profile { return Get("NIFTY") }
 
@@ -158,14 +165,12 @@ func Get(key string) Profile {
 	k := p.Key
 	if k == "NIFTY" {
 		// Names that predate profiles keep working.
-		p.LotFallback = envInt("NIFTY_LOT_SIZE", p.LotFallback)
 		p.FreezeQty = envInt("STRAT_FREEZE_QTY", p.FreezeQty)
 		if v := strings.TrimSpace(os.Getenv("STRAT_FNO_EXCHANGE")); v != "" {
 			p.FNOExchange = v
 		}
 	}
 	p.StrikeStep = int64(envInt(k+"_STRIKE_STEP", int(p.StrikeStep)))
-	p.LotFallback = envInt(k+"_LOT_SIZE", p.LotFallback)
 	p.FreezeQty = envInt(k+"_FREEZE_QTY", p.FreezeQty)
 	if v := strings.TrimSpace(os.Getenv(k + "_EXPIRY_WEEKDAY")); v != "" {
 		if wd, ok := parseWeekday(v); ok {
@@ -261,7 +266,7 @@ func (p Profile) String() string {
 	if p.MonthlyExpiry {
 		exp = "last " + exp + " monthly"
 	}
-	return fmt.Sprintf("%s(index %s, options %s on %s, step %d, lot %d, freeze %d, expiry %s, scale %d/%d)",
-		p.Key, p.IndexKey(), p.OptionName, p.FNOExchange, p.StrikeStep, p.LotFallback, p.FreezeQty,
+	return fmt.Sprintf("%s(index %s, options %s on %s, step %d, freeze %d, expiry %s, scale %d/%d)",
+		p.Key, p.IndexKey(), p.OptionName, p.FNOExchange, p.StrikeStep, p.FreezeQty,
 		exp, p.ScaleNum, p.ScaleDen)
 }

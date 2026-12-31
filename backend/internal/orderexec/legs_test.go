@@ -34,7 +34,7 @@ func basketLegs() []model.Signal {
 }
 
 func TestLegs_FourLegsOpenUnderDistinctKeys(t *testing.T) {
-	oe := NewOrderExecutor(Config{Qty: 75, FNOExchange: "NFO", LogPrefix: "[test]"})
+	oe := NewOrderExecutor(Config{LotSizeOf: lotOf(75), FNOExchange: "NFO", LogPrefix: "[test]"})
 	fills := captureFills(oe)
 	for i, s := range basketLegs() {
 		setLTP(oe, s.FNOToken, int64(1000*(i+1)))
@@ -65,7 +65,7 @@ func TestLegs_FourLegsOpenUnderDistinctKeys(t *testing.T) {
 }
 
 func TestLegs_ShortLegClosesWithBuy(t *testing.T) {
-	oe := NewOrderExecutor(Config{Qty: 75, FNOExchange: "NFO", LogPrefix: "[test]"})
+	oe := NewOrderExecutor(Config{LotSizeOf: lotOf(75), FNOExchange: "NFO", LogPrefix: "[test]"})
 	fills := captureFills(oe)
 	open := legSig(model.ActionBuy, "SHORT_CE", "302", model.SideCall, true)
 	setLTP(oe, "302", 9000)
@@ -90,7 +90,7 @@ func TestLegs_ShortLegClosesWithBuy(t *testing.T) {
 }
 
 func TestLegs_DuplicateOpenBlocked(t *testing.T) {
-	oe := NewOrderExecutor(Config{Qty: 75, FNOExchange: "NFO", LogPrefix: "[test]"})
+	oe := NewOrderExecutor(Config{LotSizeOf: lotOf(75), FNOExchange: "NFO", LogPrefix: "[test]"})
 	fills := captureFills(oe)
 	s := legSig(model.ActionBuy, "LONG_CE", "301", model.SideCall, false)
 	setLTP(oe, "301", 1000)
@@ -102,7 +102,7 @@ func TestLegs_DuplicateOpenBlocked(t *testing.T) {
 }
 
 func TestLegs_ExitWithNothingOpenIsNoop(t *testing.T) {
-	oe := NewOrderExecutor(Config{Qty: 75, FNOExchange: "NFO", LogPrefix: "[test]"})
+	oe := NewOrderExecutor(Config{LotSizeOf: lotOf(75), FNOExchange: "NFO", LogPrefix: "[test]"})
 	fills := captureFills(oe)
 	oe.ExecuteSignal(legSig(model.ActionExit, "LONG_CE", "301", model.SideCall, false))
 	if len(fills.get()) != 0 {
@@ -111,7 +111,7 @@ func TestLegs_ExitWithNothingOpenIsNoop(t *testing.T) {
 }
 
 func TestLegs_DontBlockSingleLegPositions(t *testing.T) {
-	oe := NewOrderExecutor(Config{Qty: 75, FNOExchange: "NFO", LogPrefix: "[test]",
+	oe := NewOrderExecutor(Config{LotSizeOf: lotOf(75), FNOExchange: "NFO", LogPrefix: "[test]",
 		CallFNOToken: "111", CallFNOSymbol: "CE", PutFNOToken: "222", PutFNOSymbol: "PE"})
 	for _, s := range basketLegs() {
 		setLTP(oe, s.FNOToken, 1000)
@@ -144,7 +144,7 @@ func TestLegs_NeverReachBrokerEvenWhenLive(t *testing.T) {
 }
 
 func TestLegs_SnapshotKeepsLegFields(t *testing.T) {
-	oe := NewOrderExecutor(Config{Qty: 75, FNOExchange: "NFO", LogPrefix: "[test]"})
+	oe := NewOrderExecutor(Config{LotSizeOf: lotOf(75), FNOExchange: "NFO", LogPrefix: "[test]"})
 	s := legSig(model.ActionBuy, "SHORT_PE", "304", model.SidePut, true)
 	setLTP(oe, "304", 1000)
 	oe.ExecuteSignal(s)
@@ -152,7 +152,7 @@ func TestLegs_SnapshotKeepsLegFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := NewOrderExecutor(Config{Qty: 75, FNOExchange: "NFO", LogPrefix: "[test]"})
+	r := NewOrderExecutor(Config{LotSizeOf: lotOf(75), FNOExchange: "NFO", LogPrefix: "[test]"})
 	if err := r.Restore(data); err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +163,7 @@ func TestLegs_SnapshotKeepsLegFields(t *testing.T) {
 }
 
 func TestSingleLegEntryUsesSignalContract(t *testing.T) {
-	oe := NewOrderExecutor(Config{Qty: 75, FNOExchange: "NFO", LogPrefix: "[test]",
+	oe := NewOrderExecutor(Config{LotSizeOf: lotOf(75), FNOExchange: "NFO", LogPrefix: "[test]",
 		CallFNOToken: "ATM", CallFNOSymbol: "NIFTY_ATM_CE"})
 	fills := captureFills(oe)
 	s := model.Signal{StrategyName: "PAPER_OTHER", Action: model.ActionBuy, Side: model.SideCall,

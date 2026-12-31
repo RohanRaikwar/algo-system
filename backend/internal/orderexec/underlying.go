@@ -1,6 +1,8 @@
 package orderexec
 
 import (
+	"fmt"
+	"maps"
 	"strings"
 
 	"trading-systemv1/internal/underlying"
@@ -36,32 +38,37 @@ func (oe *OrderExecutor) freezeQtyFor(symbol string) int64 {
 	return oe.cfg.FreezeQty
 }
 
-// paperQtyFor is the size of a paper trade in symbol. NIFTY uses STRAT_QTY
-// as before; another underlying trades LiveLots of its own lot size, so its
-// paper P&L is on a quantity the exchange would accept.
-func (oe *OrderExecutor) paperQtyFor(symbol string) int64 {
-	p, ok := extraProfileOf(symbol)
-	if !ok {
-		return oe.cfg.Qty
-	}
-	lot, err := oe.lotSizeOf(symbol)
-	if err != nil || lot <= 0 {
-		lot = int64(p.LotFallback)
-	}
-	return oe.cfg.LiveLots * lot
+// SetLots sets the lots per new trade by index (NIFTY, SENSEX, …), paper
+// and real. Open trades keep their quantity.
+func (oe *OrderExecutor) SetLots(lots map[string]int64) {
+	m := maps.Clone(lots)
+	oe.lots.Store(&m)
 }
 
-// paperLotOf is one lot of symbol for a paper trade sized in lots
-// (Signal.Lots / ExitLots): the instrument master's lot, else NIFTY's
-// STRAT_QTY or the underlying's fallback lot.
-func (oe *OrderExecutor) paperLotOf(symbol string) int64 {
-	if lot, err := oe.lotSizeOf(symbol); err == nil && lot > 0 {
-		return lot
+// lotsFor is the lots per trade of symbol's index.
+func (oe *OrderExecutor) lotsFor(symbol string) int64 {
+	p, ok := extraProfileOf(symbol)
+	if !ok {
+		p = underlying.Primary()
 	}
-	if p, ok := extraProfileOf(symbol); ok {
-		return int64(p.LotFallback)
+	if m := oe.lots.Load(); m != nil && (*m)[p.Key] > 0 {
+		return (*m)[p.Key]
 	}
-	return oe.cfg.Qty
+	return oe.cfg.LiveLots
+}
+
+// contractLot is symbol's lot size in the instrument master. There is no
+// fallback number: the exchange changes lot sizes (SENSEX 20 → 25 in January
+// 2027), and a guessed size would be refused or book a wrong P&L.
+func (oe *OrderExecutor) contractLot(symbol string) (int64, error) {
+	lot, err := oe.lotSizeOf(symbol)
+	if err != nil {
+		return 0, fmt.Errorf("lot size unknown for %s: %w", symbol, err)
+	}
+	if lot <= 0 {
+		return 0, fmt.Errorf("lot size unknown for %s: the instrument master says %d", symbol, lot)
+	}
+	return lot, nil
 }
 
 // underlyingOfStrategy is the underlying key a strategy trades: its

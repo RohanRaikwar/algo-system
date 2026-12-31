@@ -264,7 +264,7 @@ func liveExecutor(t *testing.T, fake *fakeAPI) *OrderExecutor {
 	})
 
 	oe := NewOrderExecutor(Config{
-		Qty:              75,
+		LotSizeOf:        lotOf(75),
 		CallFNOToken:     "111",
 		CallFNOSymbol:    "NIFTY_CE",
 		PutFNOToken:      "222",

@@ -36,19 +36,19 @@ import (
 // Config holds FNO order execution configuration.
 // Extracted from the per-service Config to avoid duplication.
 type Config struct {
-	LiveOrders bool  // true = place real orders, false = dry-run (log only)
-	Qty        int64 // quantity per paper trade
+	LiveOrders bool // true = place real orders, false = dry-run (log only)
 
 	// LotSizeOf returns a contract's exchange lot size (the instrument
-	// master). Nil refuses every real entry: its size is unknown.
+	// master). Nil refuses every entry, paper and real: its size is unknown.
 	LotSizeOf func(symbol string) (int64, error)
 
 	// LiveStrategies names the strategies allowed to send real orders.
 	// A real order still needs LiveOrders and a live session as well.
 	LiveStrategies []string
 
-	// Real entry size: LiveLots lots of the contract's exchange lot size
-	// (from the instrument master). An entry whose lot size is unknown, or
+	// Entry size, paper and real: LiveLots (default 1) lots of the
+	// contract's exchange lot size (from the instrument master), or the
+	// lots SetLots gave its index. A real entry whose lot size is unknown, or
 	// whose quantity exceeds FreezeQty, is refused — never guessed.
 	LiveLots  int64
 	FreezeQty int64 // exchange freeze quantity in units (default 1800)
@@ -210,6 +210,8 @@ type OrderExecutor struct {
 	// routing check never waits on oe.mu.
 	liveMu   sync.RWMutex
 	dashLive map[string]bool
+	// lots per trade by index, from the dashboard (SetLots).
+	lots atomic.Pointer[map[string]int64]
 
 	// liveSM is the Angel session manager attached by ArmLive (guarded by mu);
 	// RefreshSession delegates to it.
@@ -305,6 +307,7 @@ type OrderRecord struct {
 	Token         string    // Exchange token
 	Side          string    // BUY or SELL
 	Quantity      int64     // Order quantity
+	LotSize       int64     `json:",omitempty"` // paper: the contract's lot size at the BUY, for exits in lots
 	Price         int64     // Order price (paise)
 	Timestamp     time.Time // Order placement time
 	StrategyName  string    // Strategy that placed the order
@@ -673,21 +676,19 @@ func (oe *OrderExecutor) holdsRealEntry(name string) bool {
 	return false
 }
 
-// realEntryQty is the quantity of a real entry: LiveLots lots of the
+// realEntryQty is the quantity of a real entry: its index's lots of the
 // contract's lot size. It refuses rather than guesses: NFO rejects a
 // quantity that is not a whole number of lots, and one above the freeze
 // quantity would need slicing.
 func (oe *OrderExecutor) realEntryQty(symbol string) (int64, error) {
-	lot, err := oe.lotSizeOf(symbol)
+	lot, err := oe.contractLot(symbol)
 	if err != nil {
-		return 0, fmt.Errorf("lot size unknown for %s: %w", symbol, err)
+		return 0, err
 	}
-	if lot <= 0 {
-		return 0, fmt.Errorf("lot size %d for %s is not positive", lot, symbol)
-	}
-	qty := oe.cfg.LiveLots * lot
+	lots := oe.lotsFor(symbol)
+	qty := lots * lot
 	if freeze := oe.freezeQtyFor(symbol); qty > freeze {
-		return 0, fmt.Errorf("qty %d (%d lots × %d) exceeds freeze qty %d", qty, oe.cfg.LiveLots, lot, freeze)
+		return 0, fmt.Errorf("qty %d (%d lots × %d) exceeds freeze qty %d", qty, lots, lot, freeze)
 	}
 	return qty, nil
 }
@@ -1067,16 +1068,17 @@ func (oe *OrderExecutor) ExecuteSignal(sig model.Signal) {
 	}
 
 	ltp := oe.GetLTP(fnoToken)
-	log.Printf("%s 📊 [%s] %s %s | token=%s symbol=%s qty=%d ltp=%d reason=%s",
-		prefix, orderMode, direction, sig.StrategyName, fnoToken, fnoSymbol, oe.cfg.Qty, ltp, sig.Reason)
+	log.Printf("%s 📊 [%s] %s %s | token=%s symbol=%s ltp=%d reason=%s",
+		prefix, orderMode, direction, sig.StrategyName, fnoToken, fnoSymbol, ltp, sig.Reason)
 
 	if !sendReal {
 		oe.executePaper(sig, posKey, direction, fnoToken, fnoSymbol, ltp, idempotencyKey, isRealOrderStrategy)
 		return
 	}
-	qty := oe.cfg.Qty
-	if isExit && realEntry && entry.Quantity > 0 {
-		qty = entry.Quantity // sell what is held, not the configured size
+	qty := entry.Quantity // an exit sells what is held
+	if isExit && qty <= 0 {
+		oe.alertf("EXIT for %s %s: held quantity unknown — close manually", posKey, fnoSymbol)
+		return
 	}
 	if !isExit {
 		q, err := oe.realEntryQty(fnoSymbol)
@@ -1106,9 +1108,20 @@ func (oe *OrderExecutor) executePaper(sig model.Signal, posKey, direction, fnoTo
 	if !isRealOrderStrategy {
 		paperReason = "PAPER (strategy not enabled for real orders)"
 	}
-	qty := oe.paperQtyFor(fnoSymbol)
-	if direction == "BUY" && sig.Lots > 0 {
-		qty = sig.Lots * oe.paperLotOf(fnoSymbol)
+	held, _ := oe.entry(posKey)
+	lot, qty := held.LotSize, held.Quantity
+	if direction == "BUY" {
+		var err error
+		if lot, err = oe.contractLot(fnoSymbol); err != nil {
+			log.Printf("%s 🚫 paper BUY %s %s refused: %v", prefix, sig.StrategyName, fnoSymbol, err)
+			oe.refuseEntry(sig, err.Error())
+			return
+		}
+		lots := sig.Lots
+		if lots <= 0 {
+			lots = oe.lotsFor(fnoSymbol)
+		}
+		qty = lots * lot
 	}
 	fill := oe.paperFill(direction, fnoToken, ltp)
 	if direction == "SELL" {
@@ -1119,7 +1132,7 @@ func (oe *OrderExecutor) executePaper(sig model.Signal, posKey, direction, fnoTo
 		if !ok && time.Until(sig.EntryExpiresAt) > 0 {
 			// Like the real LIMIT: rest until the price comes back to the
 			// limit or the call's window ends.
-			oe.restPaper(sig, posKey, fnoToken, fnoSymbol, key, qty, f)
+			oe.restPaper(sig, posKey, fnoToken, fnoSymbol, key, qty, lot, f)
 			return
 		}
 		if !ok {
@@ -1130,7 +1143,7 @@ func (oe *OrderExecutor) executePaper(sig model.Signal, posKey, direction, fnoTo
 		}
 		fill = f
 	}
-	log.Printf("%s 📋 %s: would %s %d lots of %s (%s) at LTP=%d (paper fill %d)",
+	log.Printf("%s 📋 %s: would %s %d of %s (%s) at LTP=%d (paper fill %d)",
 		prefix, paperReason, direction, qty, fnoSymbol, fnoToken, ltp, fill)
 	ltp = fill
 
@@ -1144,6 +1157,7 @@ func (oe *OrderExecutor) executePaper(sig model.Signal, posKey, direction, fnoTo
 			Token:         fnoToken,
 			Side:          direction,
 			Quantity:      qty,
+			LotSize:       lot,
 			Price:         ltp,
 			Timestamp:     time.Now(),
 			StrategyName:  sig.StrategyName,
@@ -1158,7 +1172,11 @@ func (oe *OrderExecutor) executePaper(sig model.Signal, posKey, direction, fnoTo
 	}
 
 	entryOrder, hadEntry := oe.entry(posKey)
-	if part := sig.ExitLots * oe.paperLotOf(fnoSymbol); hadEntry && part > 0 && part < entryOrder.Quantity {
+	if sig.ExitLots > 0 && lot <= 0 {
+		// Saved before LotSize existed. Unknown in the master too: sell all.
+		lot, _ = oe.contractLot(fnoSymbol)
+	}
+	if part := sig.ExitLots * lot; hadEntry && part > 0 && part < entryOrder.Quantity {
 		left := entryOrder.Quantity - part
 		oe.updateEntry(posKey, func(r *OrderRecord) { r.Quantity = left })
 		log.Printf("%s 🔗 DRY-RUN: partial SELL %s of %d (%d lots), %d left | Entry: ₹%.2f → Exit: ₹%.2f | P&L: ₹%.2f",
@@ -1563,7 +1581,7 @@ func (oe *OrderExecutor) settleExit(sig model.Signal, posKey, fnoSymbol, fnoToke
 		log.Printf("%s 🔗 SELL %s closes BUY %s | Entry: ₹%.2f → Exit: ₹%.2f | P&L: ₹%.2f",
 			prefix, orderID, entryOrder.OrderID,
 			float64(entryOrder.Price)/100, float64(fillPrice)/100,
-			float64(fillPrice-entryOrder.Price)/100*float64(oe.cfg.Qty))
+			float64(fillPrice-entryOrder.Price)/100*float64(qty))
 		oe.finalizeExit(sig)
 		oe.reportFill(sig, "SELL", fillPrice, qty, true)
 		return

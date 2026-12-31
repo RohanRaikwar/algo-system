@@ -31,7 +31,7 @@ Where the logs live:
 - **Order book:** Angel One web or app → Orders. Or run `cd backend && go run ./cmd/tools/listorders` (it reads `.env.prod`). Or call `GET /api/account/orders` on the gateway.
   - Every real order carries `ordertag` = the 16-hex idempotency key logged as `🔑 idempotency_key=<K>`.
   - The single allowed resend carries `<K>R` (`orderexec/reconcile.go`, `retryTag`).
-- **Positions:** Angel One → Positions. Check `netqty` for the option symbol. Quantity is `STRAT_QTY` (65 in `.env.prod`).
+- **Positions:** Angel One → Positions. Check `netqty` for the option symbol. Quantity is lots per trade (dashboard Settings) × the contract's lot size in Angel's instrument file.
 - **GTT rules:** Angel One → GTT.
   - Each real entry gets a TARGET rule (entry × 1.015) and, when `FNOStopLossPaise > 0`, a STOPLOSS rule (trigger = entry − SL, limit = trigger − 50 paise). See `placeTargetGTT` / `placeStopLossGTT`.
 

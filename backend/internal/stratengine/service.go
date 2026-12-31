@@ -96,6 +96,8 @@ type Service struct {
 	tfCandleCh chan model.TFCandle
 	tickCh     chan model.Tick // raw ticks for live stoploss checking
 
+	// lots per trade by index from the dashboard (lots.go); nil = 1 each.
+	lots atomic.Pointer[map[string]int64]
 	// Dashboard kill switch (cmd:config_update); see killSwitchActive.
 	uiKillSwitch atomic.Bool
 	serverIP     serverIPWatch // outgoing public IP, for Angel's IP check
@@ -165,7 +167,7 @@ func New(cfg Config) (*Service, error) {
 	log.Println("[stratengine] 📥 Pre-loading instrument master for lot sizes...")
 	im := instruments.GetInstrumentMaster()
 	if err := im.EnsureLoaded(30 * time.Second); err != nil {
-		log.Printf("[stratengine] ⚠️  Instrument master load failed (will use fallback NIFTY_LOT_SIZE): %v", err)
+		log.Printf("[stratengine] ⚠️  Instrument master load failed — every BUY, paper and real, is refused until it loads: %v", err)
 	} else {
 		log.Println("[stratengine] ✅ Instrument master loaded successfully")
 	}
@@ -272,7 +274,6 @@ func (svc *Service) buildExecution(cfg Config) {
 		LotSizeOf: func(symbol string) (int64, error) {
 			return instruments.GetInstrumentMaster().GetLotSize(symbol)
 		},
-		Qty:                  cfg.Qty,
 		CallFNOToken:         cfg.CallFNOToken,
 		CallFNOSymbol:        cfg.CallFNOSymbol,
 		PutFNOToken:          cfg.PutFNOToken,
@@ -282,7 +283,6 @@ func (svc *Service) buildExecution(cfg Config) {
 		FNOProductType:       cfg.FNOProductType,
 		FNOStopLossPaise:     cfg.GTTStopLossPaise,
 		GTTTargetBps:         cfg.GTTTargetBps,
-		LiveLots:             cfg.LiveLots,
 		FreezeQty:            cfg.FreezeQty,
 		MaxDayLossPaise:      cfg.LiveMaxDayLossPaise,
 		MaxDayLossTotalPaise: cfg.LiveMaxDayLossTotalPaise,
@@ -321,6 +321,18 @@ func (svc *Service) Run(ctx context.Context) error {
 			log.Printf("[stratengine] ℹ️  %s is ignored: real orders are armed from the dashboard (Settings → Real orders, and each channel's Live switch)", name)
 		}
 	}
+	for _, name := range []string{"STRAT_QTY", "NIFTY_LOT_SIZE", "SENSEX_LOT_SIZE", "BANKNIFTY_LOT_SIZE"} {
+		if os.Getenv(name) != "" {
+			log.Printf("[stratengine] ℹ️  %s is ignored: lot sizes come only from Angel's instrument file", name)
+		}
+	}
+
+	for _, name := range []string{"STRAT_LIVE_LOTS", "STRAT_TG_LOTS", "STRAT_TG_LOTS_BY_INDEX", "STRAT_TG_DEFAULT_TARGET_LOTS"} {
+		if os.Getenv(name) != "" {
+			log.Printf("[stratengine] ℹ️  %s is ignored: lots per trade are set on the dashboard (Settings → Lots per trade)", name)
+		}
+	}
+	svc.loadLots(ctx)
 
 	svc.restoreAndWire(ctx)
 	svc.armForRestoredPositions()
@@ -462,7 +474,7 @@ func (svc *Service) Run(ctx context.Context) error {
 	log.Println("[stratengine] ║                                                       ║")
 	log.Println("[stratengine] ║  [Redis Streams] → [TFEngine] → [Journal + Notify]    ║")
 	log.Printf("[stratengine] ║  Strategies: NIFTY50, HYBRID                         ║")
-	log.Printf("[stratengine] ║  Qty: %d | Snapshot: %ds | Live: %v                ║", svc.cfg.Qty, svc.cfg.SnapshotIntervalS, svc.liveOn())
+	log.Printf("[stratengine] ║  Lots: %v | Snapshot: %ds | Live: %v                ║", svc.lotsPerTrade(), svc.cfg.SnapshotIntervalS, svc.liveOn())
 	if svc.cfg.KillSwitch {
 		log.Println("[stratengine] ║  ⚠️  KILL SWITCH ACTIVE — entries blocked             ║")
 	}

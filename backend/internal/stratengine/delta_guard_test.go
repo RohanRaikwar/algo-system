@@ -57,7 +57,7 @@ func contract(strike int64, opt string, delta float64) instruments.OptionContrac
 }
 
 func deltaSvc(g *fakeGreeks, spot int64, tokens ...string) *Service {
-	oe := orderexec.NewOrderExecutor(orderexec.Config{Qty: 1, FNOExchange: "NFO", LogPrefix: "[test]"})
+	oe := orderexec.NewOrderExecutor(orderexec.Config{LotSizeOf: lotOf(1), FNOExchange: "NFO", LogPrefix: "[test]"})
 	oe.UpdateLTP(model.Tick{Token: "99926000", Exchange: "NSE", Price: spot})
 	for _, tk := range tokens {
 		oe.UpdateLTP(model.Tick{Token: tk, Exchange: "NFO", Price: 5000})
@@ -149,7 +149,7 @@ func richContract(strike int64, opt string, delta, iv, liq float64) instruments.
 func guardSvc(t *testing.T, c instruments.OptionContract, ltp int64) *Service {
 	t.Helper()
 	g := &fakeGreeks{chain: []instruments.OptionContract{c}}
-	oe := orderexec.NewOrderExecutor(orderexec.Config{Qty: 1, FNOExchange: "NFO", LogPrefix: "[test]", PaperSlippageBps: 50, PaperSlippageMinPaise: 50})
+	oe := orderexec.NewOrderExecutor(orderexec.Config{LotSizeOf: lotOf(1), FNOExchange: "NFO", LogPrefix: "[test]", PaperSlippageBps: 50, PaperSlippageMinPaise: 50})
 	oe.UpdateLTP(model.Tick{Token: "99926000", Exchange: "NSE", Price: 2400000})
 	oe.UpdateLTP(model.Tick{Token: string(c.OptionType) + itoa(c.Strike), Exchange: "NFO", Price: ltp})
 	svc := &Service{cfg: Config{RangeDeltaGuard: true, RangeMinLiquidity: 5000, RangeMaxBuyIV: 25, RangeCostMultiple: 3},

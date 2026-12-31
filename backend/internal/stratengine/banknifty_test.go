@@ -2,8 +2,6 @@ package stratengine
 
 import (
 	"testing"
-
-	"trading-systemv1/internal/underlying"
 )
 
 // BANKNIFTY is a third underlying whose options share NFO with NIFTY's.
@@ -11,7 +9,7 @@ import (
 func TestTGExtras_BankNiftyBuiltFromProfile(t *testing.T) {
 	t.Setenv("UNDERLYINGS", "")
 	t.Setenv("INDEX_TOKEN", "NSE:99926000,BSE:99919000,NSE:99926009")
-	svc := &Service{cfg: Config{Qty: 65}}
+	svc := &Service{cfg: Config{}}
 	extras := svc.buildTGExtras()
 	if len(extras) != 2 || extras[0].prof.Key != "SENSEX" || extras[1].prof.Key != "BANKNIFTY" {
 		t.Fatalf("extras = %d", len(extras))
@@ -35,20 +33,16 @@ func TestTGExtras_BankNiftyBuiltFromProfile(t *testing.T) {
 	}
 }
 
-// A BANKNIFTY TG call routes to the BANKNIFTY index and its lot size.
-func TestTGBankNiftyIndexAndQty(t *testing.T) {
+// A BANKNIFTY TG call routes to the BANKNIFTY index.
+func TestTGBankNiftyIndex(t *testing.T) {
 	t.Setenv("UNDERLYINGS", "")
 	t.Setenv("INDEX_TOKEN", "NSE:99926000,NSE:99926009")
 	svc, _ := tgService(&offlineFake{})
-	svc.cfg.Qty, svc.cfg.LiveLots = 65, 2
 	svc.buildTGExtras()
 	if tok, ex := svc.tgIndexOf("BANKNIFTY"); tok != "99926009" || ex != "NSE" {
 		t.Fatalf("BANKNIFTY = %s:%s", ex, tok)
 	}
 	if tok, _ := svc.tgIndexOf("NIFTY"); tok != "99926000" {
 		t.Fatalf("NIFTY = %s", tok)
-	}
-	if got := svc.tgQtyOf(underlying.Get("BANKNIFTY")); got != 60 {
-		t.Fatalf("BANKNIFTY qty %d, want 2 lots × 30", got)
 	}
 }

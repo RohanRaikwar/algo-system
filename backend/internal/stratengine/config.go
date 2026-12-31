@@ -32,7 +32,6 @@ type Config struct {
 	JournalPath string // SQLite path for signal journal
 
 	// Strategy parameters
-	Qty int64 // default quantity per trade
 
 	// Operational
 	NotifyWebhook string // webhook URL for signal notifications
@@ -54,7 +53,6 @@ type Config struct {
 	FNOProductType string // "CARRYFORWARD" or "INTRADAY"
 
 	// Real-order gates (see orderexec.Config).
-	LiveLots            int64 // lots per real entry
 	FreezeQty           int64 // exchange freeze quantity, units
 	LiveMaxDayLossPaise int64 // block real entries at this daily loss; 0 = off
 	// LiveMaxDayLossTotalPaise blocks real entries once all live strategies
@@ -136,10 +134,9 @@ type Config struct {
 	TGMaxStrikeGapPct int64
 	TGMaxPriceGapPct  int64
 	// TGCallTargets trades the call's targets (STRAT_TG_CALL_TARGETS,
-	// default on): TGT1ExitLots of TGLots are sold at T1, the rest at the
+	// default on): TGT1ExitLots of the lots are sold at T1, the rest at the
 	// last target. Paper only: a real position exits whole.
 	TGCallTargets bool
-	TGLots        int64 // STRAT_TG_LOTS, default 3
 	TGT1ExitLots  int64 // STRAT_TG_T1_EXIT_LOTS, default 2
 	// TGExitAllAtT1 (STRAT_TG_EXIT_ALL_AT_T1, default on): paper and real
 	// trades sell everything at the first target.
@@ -148,12 +145,6 @@ type Config struct {
 	// armed on the regex with default targets does not exit at a target
 	// for this long after publish, so the LLM's targets can come first.
 	TGTargetHold time.Duration
-	// TGDefaultTargetLots (STRAT_TG_DEFAULT_TARGET_LOTS, default 1): paper
-	// lots of a trade whose call gave no target.
-	TGDefaultTargetLots int64
-	// TGLotsByIndex (STRAT_TG_LOTS_BY_INDEX, default NIFTY=1): paper lots
-	// per underlying, over TGLots and TGDefaultTargetLots.
-	TGLotsByIndex map[string]int64
 	// TGChannels gives a Telegram chat its own strategy (one trade per
 	// channel): chat id → name starting with TG_. Other chats trade as
 	// TELEGRAM_SIGNAL. STRAT_TG_CHANNELS=4340040418=TG_VIKASH,…
@@ -192,7 +183,6 @@ func LoadConfig() Config {
 		SnapshotKey:       config.GetEnv("STRAT_SNAPSHOT_KEY", "snapshot:stratengine"),
 		SnapshotIntervalS: config.GetEnvInt("STRAT_SNAPSHOT_INTERVAL_S", 30),
 		JournalPath:       config.GetEnv("STRAT_JOURNAL_PATH", "data/signals.db"),
-		Qty:               int64(config.GetEnvInt("STRAT_QTY", 1)),
 		NotifyWebhook:     config.GetEnv("STRAT_NOTIFY_WEBHOOK", ""),
 		KillSwitch:        config.GetEnvBool("STRAT_KILL_SWITCH", false),
 		MetricsAddr:       config.GetEnv("STRAT_METRICS_ADDR", ":9096"),
@@ -209,7 +199,6 @@ func LoadConfig() Config {
 		FNOOrderType:   config.GetEnv("STRAT_FNO_ORDER_TYPE", "MARKET"),
 		FNOProductType: config.GetEnv("STRAT_FNO_PRODUCT_TYPE", "CARRYFORWARD"),
 
-		LiveLots:                 config.GetEnvInt64("STRAT_LIVE_LOTS", 1),
 		FreezeQty:                config.GetEnvInt64("STRAT_FREEZE_QTY", 1800),
 		LiveMaxDayLossPaise:      config.GetEnvInt64("STRAT_LIVE_MAX_DAY_LOSS_PAISE", 200000),
 		LiveMaxDayLossTotalPaise: config.GetEnvInt64("STRAT_LIVE_MAX_DAY_LOSS_TOTAL_PAISE", 0),
@@ -257,12 +246,9 @@ func LoadConfig() Config {
 		TGMaxStrikeGapPct:     config.GetEnvInt64("STRAT_TG_MAX_STRIKE_GAP_PCT", 3),
 		TGMaxPriceGapPct:      config.GetEnvInt64("STRAT_TG_MAX_PRICE_GAP_PCT", 40),
 		TGCallTargets:         config.GetEnvBool("STRAT_TG_CALL_TARGETS", true),
-		TGLots:                config.GetEnvInt64("STRAT_TG_LOTS", 3),
 		TGT1ExitLots:          config.GetEnvInt64("STRAT_TG_T1_EXIT_LOTS", 2),
 		TGExitAllAtT1:         config.GetEnvBool("STRAT_TG_EXIT_ALL_AT_T1", true),
 		TGTargetHold:          getEnvDuration("STRAT_TG_TARGET_HOLD", 3*time.Second),
-		TGDefaultTargetLots:   config.GetEnvInt64("STRAT_TG_DEFAULT_TARGET_LOTS", 1),
-		TGLotsByIndex:         parseLotsByIndex(config.GetEnv("STRAT_TG_LOTS_BY_INDEX", defaultTGLotsByIndex)),
 		ExitWatchAuto:         splitList(config.GetEnv("STRAT_EXITWATCH_AUTO", "")),
 		ExitPolicyFile:        config.GetEnv("STRAT_EXITPOLICY_FILE", "config/exitpolicy.json"),
 		ExitPolicyDB:          config.GetEnv("STRAT_EXITPOLICY_DB", "data/exitpolicy.db"),
@@ -366,30 +352,6 @@ func trailStepPaise(v string) int64 {
 		return 100
 	}
 	return p
-}
-
-// defaultTGLotsByIndex: NIFTY Telegram trades buy one lot (sold at T1).
-const defaultTGLotsByIndex = "NIFTY=1"
-
-// parseLotsByIndex reads "NIFTY=1,SENSEX=3" (whole lots above 0). "off" or
-// empty = none. A bad value logs and falls back to defaultTGLotsByIndex.
-func parseLotsByIndex(v string) map[string]int64 {
-	out := map[string]int64{}
-	v = strings.TrimSpace(v)
-	if v == "" || strings.EqualFold(v, "off") {
-		return out
-	}
-	for _, item := range splitList(v) {
-		k, n, ok := strings.Cut(item, "=")
-		k = strings.ToUpper(strings.TrimSpace(k))
-		lots, err := strconv.ParseInt(strings.TrimSpace(n), 10, 64)
-		if !ok || k == "" || err != nil || lots <= 0 {
-			log.Printf("[stratengine] STRAT_TG_LOTS_BY_INDEX: bad entry %q (want INDEX=lots), using %s", item, defaultTGLotsByIndex)
-			return parseLotsByIndex(defaultTGLotsByIndex)
-		}
-		out[k] = lots
-	}
-	return out
 }
 
 // pointsToPaise turns "5" or "7.5" premium points into paise, without a

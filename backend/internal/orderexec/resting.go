@@ -141,7 +141,7 @@ var paperRestPoll = 500 * time.Millisecond
 // Pending (it blocks a second BUY) and waits for the price to come back,
 // like the real LIMIT resting at the exchange. Caller holds the position
 // lock.
-func (oe *OrderExecutor) restPaper(sig model.Signal, posKey, token, symbol, key string, qty, price int64) {
+func (oe *OrderExecutor) restPaper(sig model.Signal, posKey, token, symbol, key string, qty, lot, price int64) {
 	limit, _ := oe.restingOrderSpec(sig, 0)
 	oe.setPositionInstrument(sig, token, symbol)
 	rec := OrderRecord{
@@ -151,6 +151,7 @@ func (oe *OrderExecutor) restPaper(sig model.Signal, posKey, token, symbol, key 
 		Token:         token,
 		Side:          "BUY",
 		Quantity:      qty,
+		LotSize:       lot,
 		Price:         limit, // the limit while it waits; the fill once filled
 		Timestamp:     time.Now(),
 		StrategyName:  sig.StrategyName,

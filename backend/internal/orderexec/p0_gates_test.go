@@ -47,7 +47,6 @@ func TestLiveAllowlist_ListedStrategyGoesReal(t *testing.T) {
 func TestRealEntryQty_LotsTimesLotSize(t *testing.T) {
 	f := &fakeAPI{autoStatus: "complete", autoAvg: 100.0}
 	oe := liveExecutor(t, f)
-	oe.cfg.Qty = 1
 	oe.cfg.LiveLots = 2
 	oe.lotSizeOf = func(string) (int64, error) { return 65, nil }
 	oe.ExecuteSignal(realSig(model.ActionBuy))

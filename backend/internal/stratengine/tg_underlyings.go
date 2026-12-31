@@ -85,16 +85,6 @@ func (svc *Service) extraResolver(ex *extraUnderlying) offlineResolver {
 	return ex.picker
 }
 
-// extraQty is a Telegram trade's signal quantity on an extra underlying:
-// lots × its own lot size (SENSEX 20), not STRAT_QTY (NIFTY's). The
-// executor sizes the paper trade the same way.
-func extraQty(lots int64, p underlying.Profile) int64 {
-	if lots <= 0 {
-		lots = 1
-	}
-	return lots * int64(p.LotFallback)
-}
-
 // extraOffline resolves strike/opt on expiry (or the nearest listed expiry
 // when expiry is zero) from the instrument master, without a broker call.
 func (svc *Service) extraOffline(ex *extraUnderlying, now, expiry time.Time, strike int64, opt string) (instruments.StrikeInfo, bool) {

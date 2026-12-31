@@ -194,7 +194,6 @@ func main() {
 			return instruments.GetInstrumentMaster().GetLotSize(symbol)
 		},
 		LiveOrders:     true, // REAL ORDERS
-		Qty:            testQty, // 1 quantity only
 		CallFNOToken:   callInfo.Token,
 		CallFNOSymbol:  callInfo.Symbol,
 		PutFNOToken:    putInfo.Token,

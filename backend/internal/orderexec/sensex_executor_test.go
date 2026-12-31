@@ -50,6 +50,29 @@ func TestSensex_RealEntryAndStopOnBFO(t *testing.T) {
 	}
 }
 
+// SENSEX lots are 25 from the 7 Jan 2027 expiry: the contract's own lot size
+// decides, for the BUY and its stop.
+func TestSensex_RealEntryUsesTheContractsLot(t *testing.T) {
+	for lots, want := range map[int64]string{1: "25", 2: "50"} {
+		f := &fakeAPI{autoStatus: "complete", autoAvg: 300.0}
+		oe := sensexLive(t, f, "SENSEX_SR")
+		oe.lotSizeOf = func(string) (int64, error) { return 25, nil }
+		oe.cfg.LiveLots = lots
+		oe.cfg.ProtectionMode = ProtectionStop
+		oe.ExecuteSignal(sensexSig(model.ActionBuy, model.SideCall))
+		if f.placedCount() < 1 {
+			t.Fatalf("%d lots: no real BUY placed", lots)
+		}
+		if q := f.placedAt(0)["quantity"]; q != want {
+			t.Fatalf("%d lots: BUY quantity %v, want %s", lots, q, want)
+		}
+		waitFor(t, "protective stop", func() bool { return len(f.placedStops()) == 1 })
+		if q := f.placedStops()[0]["quantity"]; q != want {
+			t.Fatalf("%d lots: stop quantity %v, want %s", lots, q, want)
+		}
+	}
+}
+
 // NIFTY orders keep NFO when SENSEX is configured.
 func TestSensex_NiftyOrdersUnchanged(t *testing.T) {
 	f := &fakeAPI{autoStatus: "complete", autoAvg: 100.0}

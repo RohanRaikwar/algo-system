@@ -28,7 +28,7 @@ func TestOrderExecutor_DryRun_CircuitBreakerInitialized(t *testing.T) {
 func TestOrderExecutor_DryRun_ExecuteSignal(t *testing.T) {
 	oe := NewOrderExecutor(Config{
 		LiveOrders:    false,
-		Qty:           1,
+		LotSizeOf:     lotOf(1),
 		CallFNOToken:  "12345",
 		CallFNOSymbol: "NIFTY_CE",
 		PutFNOToken:   "12346",
@@ -84,7 +84,7 @@ func TestOrderExecutor_DryRun_ExecuteSignal(t *testing.T) {
 func TestOrderExecutor_RateLimiterBlocks(t *testing.T) {
 	oe := NewOrderExecutor(Config{
 		LiveOrders:    false,
-		Qty:           1,
+		LotSizeOf:     lotOf(1),
 		CallFNOToken:  "12345",
 		CallFNOSymbol: "NIFTY_CE",
 		PutFNOToken:   "12346",
@@ -242,7 +242,7 @@ func TestOrderExecutor_ResolveInstrument_UsesLockedEntryOnSell(t *testing.T) {
 func TestOrderExecutor_DryRun_TracksAndClearsPositionInstrument(t *testing.T) {
 	oe := NewOrderExecutor(Config{
 		LiveOrders:    false,
-		Qty:           1,
+		LotSizeOf:     lotOf(1),
 		CallFNOToken:  "12345",
 		CallFNOSymbol: "NIFTY_CE",
 		PutFNOToken:   "12346",
@@ -286,7 +286,7 @@ func TestOrderExecutor_NoStrikeResolved_EntrySkippedExitStillCloses(t *testing.T
 	// Dynamic strikes only: no static tokens and no resolved picker.
 	oe := NewOrderExecutor(Config{
 		LiveOrders:  false,
-		Qty:         1,
+		LotSizeOf:   lotOf(1),
 		FNOExchange: "NFO",
 		LogPrefix:   "[test]",
 	})

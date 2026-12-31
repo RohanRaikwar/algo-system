@@ -275,7 +275,7 @@ export async function fetchAllSessionsHealth(): Promise<AllSessionsHealth | null
  * stratengine honours only `killSwitch`; the other fields are kept so a
  * POST passes the gateway's range validation, but they change nothing.
  */
-export type StoredTradingConfig = Record<string, unknown> & { killSwitch: boolean };
+export type StoredTradingConfig = Record<string, unknown> & { killSwitch: boolean; lots?: Record<string, number> };
 
 async function errorText(res: Response): Promise<string> {
     const body = (await res.text()).trim();
@@ -300,6 +300,14 @@ export async function saveTradingConfig(cfg: StoredTradingConfig): Promise<void>
         body: JSON.stringify(cfg),
     });
     if (!res.ok) throw new Error(await errorText(res));
+}
+
+/** Changes some settings over the ones stored now, not over what this page
+ * loaded earlier: another tab may have changed the others since. */
+export async function changeTradingConfig(change: Partial<StoredTradingConfig>): Promise<StoredTradingConfig> {
+    const next = { ...(await fetchTradingConfig()), ...change } as StoredTradingConfig;
+    await saveTradingConfig(next);
+    return next;
 }
 
 /**

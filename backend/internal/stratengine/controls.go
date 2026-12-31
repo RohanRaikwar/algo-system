@@ -35,9 +35,9 @@ func (svc *Service) killSwitchActive() bool {
 }
 
 // applyTradingConfig applies a trading config published by the gateway
-// (POST /api/trading/config, dashboard login). Honoured: the kill switch and
-// the Real orders switch (realOrders), which arms or disarms real orders
-// (liveboot.go). Sizing and the rest stay env-only.
+// (POST /api/trading/config, dashboard login). Honoured: the kill switch,
+// the lots per trade (lots.go) and the Real orders switch (realOrders),
+// which arms or disarms real orders (liveboot.go). The rest stays env-only.
 func (svc *Service) applyTradingConfig(data []byte) {
 	var cfg struct {
 		KillSwitch *bool `json:"killSwitch"`
@@ -52,6 +52,7 @@ func (svc *Service) applyTradingConfig(data []byte) {
 			log.Printf("[stratengine] 🛑 dashboard kill switch → %v (effective=%v)", *cfg.KillSwitch, svc.killSwitchActive())
 		}
 	}
+	svc.applyLots(lotsOf(data)) // before real orders can be switched on
 	if cfg.RealOrders != nil && svc.orderExecutor != nil {
 		if *cfg.RealOrders {
 			go svc.enableRealOrders() // logs in to Angel: never on the message loop
@@ -122,6 +123,7 @@ func (svc *Service) startMetrics() func() {
 	go func() {
 		t := time.NewTicker(interval)
 		defer t.Stop()
+		var lots lotView
 		for {
 			select {
 			case <-done:
@@ -140,6 +142,7 @@ func (svc *Service) startMetrics() func() {
 			snap.Arming = svc.live.arming.Load()
 			snap.ArmError = svc.armError()
 			snap.CanArm = svc.hasAngelCreds()
+			snap.Lots = lots.get(svc, time.Now())
 			ip := svc.serverIP.snapshot(registeredIP())
 			snap.ServerIP = &ip
 			snap.UpdatedAt = metrics.Stamp()

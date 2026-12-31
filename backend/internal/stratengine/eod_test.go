@@ -40,7 +40,7 @@ func TestRunEODExit_SweepsExecutorEntries(t *testing.T) {
 	defer func() { eodSweepDelay = oldSweep }()
 
 	oe := orderexec.NewOrderExecutor(orderexec.Config{
-		Qty: 1, CallFNOToken: "111", CallFNOSymbol: "NIFTY_CE", FNOExchange: "NFO", LogPrefix: "[test]",
+		LotSizeOf: lotOf(1), CallFNOToken: "111", CallFNOSymbol: "NIFTY_CE", FNOExchange: "NFO", LogPrefix: "[test]",
 	})
 	oe.ExecuteSignal(strategy.Signal{StrategyName: "NIFTY50_FNO", Action: strategy.ActionBuy, Side: strategy.SideCall, Token: "99926000", Exchange: "NSE"})
 

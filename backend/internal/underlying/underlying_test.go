@@ -16,27 +16,26 @@ func TestAll_DefaultIsNIFTYOnly(t *testing.T) {
 
 // NIFTY's profile must equal the literals the code used before profiles.
 func TestNIFTYMatchesLegacyLiterals(t *testing.T) {
-	for _, k := range []string{"NIFTY_LOT_SIZE", "STRAT_FREEZE_QTY", "STRAT_FNO_EXCHANGE"} {
+	for _, k := range []string{"STRAT_FREEZE_QTY", "STRAT_FNO_EXCHANGE"} {
 		t.Setenv(k, "")
 	}
 	p := Primary()
 	if p.IndexKey() != "NSE:99926000" || p.IndexSubscribeToken() != "1:99926000" ||
 		p.OptionName != "NIFTY" || p.FNOExchange != "NFO" || p.FNOExchType != 2 ||
-		p.StrikeStep != 50 || p.LotFallback != 65 || p.FreezeQty != 1800 ||
+		p.StrikeStep != 50 || p.FreezeQty != 1800 ||
 		p.ExpiryWeekday != time.Tuesday || p.StrategyName != "NIFTY50_SR" || p.Scale(1234) != 1234 {
 		t.Fatalf("NIFTY profile changed: %v", p)
 	}
 }
 
 func TestLegacyEnvNamesApplyToNIFTY(t *testing.T) {
-	t.Setenv("NIFTY_LOT_SIZE", "75")
 	t.Setenv("STRAT_FREEZE_QTY", "1755")
 	t.Setenv("STRAT_FNO_EXCHANGE", "NFO")
 	p := Primary()
-	if p.LotFallback != 75 || p.FreezeQty != 1755 {
+	if p.FreezeQty != 1755 {
 		t.Fatalf("legacy env not applied: %v", p)
 	}
-	if s := Get("SENSEX"); s.LotFallback != 20 || s.FreezeQty != 1000 {
+	if s := Get("SENSEX"); s.FreezeQty != 1000 {
 		t.Fatalf("NIFTY env leaked into SENSEX: %v", s)
 	}
 }
@@ -106,7 +105,7 @@ func TestBANKNIFTYProfile(t *testing.T) {
 	b := all[2]
 	if b.IndexKey() != "NSE:99926009" || b.IndexSubscribeToken() != "1:99926009" ||
 		b.OptionName != "BANKNIFTY" || b.FNOExchange != "NFO" || b.FNOExchType != 2 ||
-		b.StrikeStep != 100 || b.LotFallback != 30 || b.FreezeQty != 600 ||
+		b.StrikeStep != 100 || b.FreezeQty != 600 ||
 		b.ExpiryWeekday != time.Tuesday || !b.MonthlyExpiry || b.StrategyName != "BANKNIFTY_SR" ||
 		!b.BrokerGreeks || b.Scale(1000) != 2200 {
 		t.Fatalf("BANKNIFTY profile: %v", b)
@@ -131,17 +130,16 @@ func TestBANKNIFTYProfile(t *testing.T) {
 func TestBANKNIFTYOverridesAndUnderlyingsForm(t *testing.T) {
 	t.Setenv("INDEX_TOKEN", "")
 	t.Setenv("UNDERLYINGS", "NIFTY,banknifty")
-	t.Setenv("BANKNIFTY_LOT_SIZE", "35")
 	t.Setenv("BANKNIFTY_FREEZE_QTY", "900")
 	t.Setenv("BANKNIFTY_SCALE", "23/10")
 	all := All()
 	if len(all) != 2 || all[1].Key != "BANKNIFTY" {
 		t.Fatalf("All() = %v", all)
 	}
-	if b := all[1]; b.LotFallback != 35 || b.FreezeQty != 900 || b.Scale(1000) != 2300 {
+	if b := all[1]; b.FreezeQty != 900 || b.Scale(1000) != 2300 {
 		t.Fatalf("overrides not applied: %v", b)
 	}
-	if p := Primary(); p.LotFallback == 35 || p.FreezeQty == 900 {
+	if p := Primary(); p.FreezeQty == 900 {
 		t.Fatalf("BANKNIFTY env leaked into NIFTY: %v", p)
 	}
 }

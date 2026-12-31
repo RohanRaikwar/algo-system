@@ -31,7 +31,7 @@ func (m *MockPnLTracker) SetStrategyPnL(strategyName string, pnl int64) {
 func TestOrderExecutor_NoProfitCap(t *testing.T) {
 	cfg := Config{
 		LiveOrders:     false, // Dry-run mode for test safety
-		Qty:            65,
+		LotSizeOf:      lotOf(65),
 		CallFNOToken:   "43456",
 		CallFNOSymbol:  "NIFTY24JAN24000CE",
 		PutFNOToken:    "43457",
@@ -109,7 +109,7 @@ func TestOrderExecutor_NoProfitCap(t *testing.T) {
 func TestOrderExecutor_NoPnLTracker(t *testing.T) {
 	cfg := Config{
 		LiveOrders:     false,
-		Qty:            65,
+		LotSizeOf:      lotOf(65),
 		CallFNOToken:   "43456",
 		CallFNOSymbol:  "NIFTY24JAN24000CE",
 		PutFNOToken:    "43457",
@@ -148,7 +148,7 @@ func TestOrderExecutor_NoPnLTracker(t *testing.T) {
 func TestOrderExecutor_StrategyFiltering(t *testing.T) {
 	cfg := Config{
 		LiveOrders:     false,
-		Qty:            65,
+		LotSizeOf:      lotOf(65),
 		CallFNOToken:   "43456",
 		CallFNOSymbol:  "NIFTY24JAN24000CE",
 		PutFNOToken:    "43457",

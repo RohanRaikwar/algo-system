@@ -47,7 +47,7 @@ func TestApplyTradingConfig_IgnoresGarbageAndMissingField(t *testing.T) {
 // can log in to Angel: without credentials the switch reports why and every
 // order stays paper. The old liveOrders field does nothing.
 func TestRealOrdersSwitch_NoCredentialsStaysPaper(t *testing.T) {
-	svc := &Service{orderExecutor: orderexec.NewOrderExecutor(orderexec.Config{Qty: 1, LogPrefix: "[test]"})}
+	svc := &Service{orderExecutor: orderexec.NewOrderExecutor(orderexec.Config{LotSizeOf: lotOf(1), LogPrefix: "[test]"})}
 	svc.applyTradingConfig([]byte(`{"liveOrders":true}`))
 	if svc.liveOn() {
 		t.Fatal("the liveOrders field must do nothing")
@@ -65,7 +65,7 @@ func TestRealOrdersSwitch_NoCredentialsStaysPaper(t *testing.T) {
 }
 
 func TestRealOrdersSwitch_OffKeepsNewEntriesPaper(t *testing.T) {
-	svc := &Service{orderExecutor: orderexec.NewOrderExecutor(orderexec.Config{Qty: 1, LogPrefix: "[test]"})}
+	svc := &Service{orderExecutor: orderexec.NewOrderExecutor(orderexec.Config{LotSizeOf: lotOf(1), LogPrefix: "[test]"})}
 	svc.disableRealOrders()
 	if !svc.orderExecutor.RealEntriesOff() {
 		t.Fatal("switch off did not stop new real entries")

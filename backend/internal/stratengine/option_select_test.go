@@ -91,7 +91,7 @@ func TestRefreshLadderRecentersOnlyAfterMove(t *testing.T) {
 }
 
 func TestResolveEntryStrikeUsesSignalStrike(t *testing.T) {
-	oe := orderexec.NewOrderExecutor(orderexec.Config{Qty: 1, FNOExchange: "NFO", LogPrefix: "[test]"})
+	oe := orderexec.NewOrderExecutor(orderexec.Config{LotSizeOf: lotOf(1), FNOExchange: "NFO", LogPrefix: "[test]"})
 	oe.UpdateLTP(model.Tick{Token: "CE24050", Exchange: "NFO", Price: 9000})
 	svc := &Service{orderExecutor: oe, legResolver: &ladderResolver{}}
 	sig := strategy.Signal{StrategyName: "TEST_STRAT", Action: strategy.ActionBuy, Side: strategy.SideCall, Strike: 24050}

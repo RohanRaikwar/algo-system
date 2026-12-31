@@ -17,8 +17,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strconv"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -229,8 +229,8 @@ func (im *InstrumentMaster) backgroundRefresh() {
 }
 
 // loadWithRetry calls Load until it succeeds or the scheduler is stopped.
-// Without it one slow download at startup leaves the master empty (lot sizes
-// and expiries on fallback) until the next daily refresh.
+// Without it one slow download at startup leaves the master empty (no lot
+// sizes, so every BUY is refused, and expiries guessed) until the next daily refresh.
 func (im *InstrumentMaster) loadWithRetry(base, max time.Duration) {
 	wait := base
 	for {
@@ -445,9 +445,8 @@ func (im *InstrumentMaster) GetLotSize(symbol string) (int64, error) {
 	inst, ok := im.instruments[symbol]
 	im.mu.RUnlock()
 
-	// If not loaded yet, return error (caller should use fallback)
 	if !loaded {
-		return 0, fmt.Errorf("instrument master not loaded yet (use fallback)")
+		return 0, fmt.Errorf("instrument master not loaded yet")
 	}
 
 	if !ok {
@@ -469,9 +468,8 @@ func (im *InstrumentMaster) GetInstrument(symbol string) (*Instrument, error) {
 	inst, ok := im.instruments[symbol]
 	im.mu.RUnlock()
 
-	// If not loaded yet, return error (caller should use fallback)
 	if !loaded {
-		return nil, fmt.Errorf("instrument master not loaded yet (use fallback)")
+		return nil, fmt.Errorf("instrument master not loaded yet")
 	}
 
 	if !ok {
@@ -578,6 +576,22 @@ func (im *InstrumentMaster) StrikeStep(name, exchSeg string, from time.Time) int
 		}
 	}
 	return step
+}
+
+// LotSizeOn is the lot size of name's options on exchSeg with that expiry
+// day, or 0 when none is listed. All strikes of an expiry share one.
+func (im *InstrumentMaster) LotSizeOn(name, exchSeg string, expiry time.Time) int64 {
+	want := strings.ToUpper(expiry.In(istZone).Format("02Jan2006"))
+	im.mu.RLock()
+	defer im.mu.RUnlock()
+	for _, inst := range im.instruments {
+		if inst.Name == name && inst.ExchSeg == exchSeg && inst.InstrumentType == "OPTIDX" && strings.ToUpper(inst.Expiry) == want {
+			if lot, err := strconv.ParseInt(strings.TrimSpace(inst.LotSize), 10, 64); err == nil && lot > 0 {
+				return lot
+			}
+		}
+	}
+	return 0
 }
 
 // SymbolForToken returns the trading symbol (e.g. "NIFTY06OCT2622500PE") of
