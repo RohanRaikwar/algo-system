@@ -64,6 +64,7 @@ func (s *TelegramSignal) followAside(i int, f model.TGFollowUp) (*Signal, string
 	// Its own last premium is from before it was set aside.
 	a.Last = s.supersede(a)
 	a.NeedActive, a.Active, a.Seen, a.AboveSL, a.StopNoted = true, false, a.Last > 0, false, false
+	a.ConfirmedEarly = false
 	s.arms = append(s.arms, a)
 	s.event(a.Call.Key(), TGArmed, "the caller replied to the replaced call")
 	return s.activate(false, len(s.arms)-1, f)

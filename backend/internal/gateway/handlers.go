@@ -560,8 +560,8 @@ func RegisterRoutes(mux *http.ServeMux, hub *Hub, rdb *goredis.Client, ctx conte
 	go restoreTradingConfig(ctx, rdb, tradingBackup)
 	mux.HandleFunc("/api/trading/config", makeTradingConfigHandler(rdb, ctx, tradingBackup))
 
-	// REST: paper position commands (move SL/target, exit) → stratengine
-	mux.HandleFunc("/api/positions/command", makePositionCommandHandler(func(c context.Context, payload string) error {
+	// REST: position commands (move SL/target of a paper trade, exit) → stratengine
+	mux.HandleFunc("/api/positions/command", makePositionCommandHandler(strings.TrimSpace(os.Getenv("TG_ADMIN_PIN")) != "", func(c context.Context, payload string) error {
 		return rdb.Publish(c, model.PositionCommandChannel, payload).Err()
 	}))
 

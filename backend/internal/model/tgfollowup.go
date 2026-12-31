@@ -29,6 +29,11 @@ const (
 	// call not bought waits for the caller's Active; a call bought on
 	// price and not confirmed is sold and then waits for the Active.
 	TGWaitPrice TGFollowUpAction = "wait_price"
+	// TGSafeBook is the caller's advice to take a small profit ("Safe
+	// trader can book", "book small profit"): a held trade in profit is
+	// sold whole, any other call is left as it is. Not in Closes: read
+	// late, it must not act.
+	TGSafeBook TGFollowUpAction = "safe_book"
 )
 
 // Closes reports an action that ends the call: it sells a held trade and
@@ -88,7 +93,7 @@ func (f TGFollowUp) Key() string { return fmt.Sprintf("%d:%d", f.ChatID, f.MsgID
 // Validate checks the action is known and a stop move names a stop.
 func (f TGFollowUp) Validate() error {
 	switch f.Action {
-	case TGExit, TGSLHit, TGTargetHit, TGCancel, TGActivate, TGWaitPrice:
+	case TGExit, TGSLHit, TGTargetHit, TGCancel, TGActivate, TGWaitPrice, TGSafeBook:
 	case TGMoveSL:
 		if f.NewSLPaise <= 0 {
 			return fmt.Errorf("move_sl without a stop")

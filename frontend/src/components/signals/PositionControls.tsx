@@ -1,9 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { postPositionCommand } from '../../services/api';
 import type { OpenOrder } from './signalAnalytics';
-import { canEdit, exitCommand, levelCommand, levelOnRightSide, type LevelKind } from './positionCommands';
+import { canEdit, exitCommand, levelCommand, levelOnRightSide, sellQuestion, type LevelKind } from './positionCommands';
 
 const posRow = 'flex flex-wrap items-center gap-[4px]';
 const posLabel = 'inline-flex items-center gap-[3px] text-[0.7rem] text-sg-muted';
@@ -11,10 +11,63 @@ const posLabel = 'inline-flex items-center gap-[3px] text-[0.7rem] text-sg-muted
 const fmt = (v: number | null | undefined) => (v && v > 0 ? v.toFixed(2) : '');
 const num = (s: string) => (s.trim() === '' ? null : Number(s));
 
+/** How long Sell now stays off after it was sent. */
+const SELL_WAIT_MS = 10_000;
+
+/**
+ * Sell now for a trade of a real-order channel: asks once more with the
+ * contract and quantity, then sells all of it. The row goes away when the
+ * trade is closed; still here after SELL_WAIT_MS, it says so.
+ */
+function SellNow({ order }: { order: OpenOrder }) {
+    const [step, setStep] = useState<'idle' | 'ask' | 'sent'>('idle');
+    const [note, setNote] = useState('');
+
+    useEffect(() => {
+        if (step !== 'sent') return;
+        const t = setTimeout(() => {
+            setStep('idle');
+            setNote('Not closed yet. Check the position in the Angel app.');
+        }, SELL_WAIT_MS);
+        return () => clearTimeout(t);
+    }, [step]);
+
+    // Without its contract the server refuses the sale.
+    if (!order.fnoToken || order.leg) return <span className="text-[0.68rem] text-sg-faint">real · read-only</span>;
+
+    const sell = async () => {
+        setStep('sent');
+        setNote('');
+        try {
+            await postPositionCommand(exitCommand(order));
+        } catch (e) {
+            setStep('idle');
+            setNote(`Not sent: ${e instanceof Error ? e.message : 'failed'}`);
+        }
+    };
+
+    return (
+        <div className={posRow}>
+            {step === 'ask' ? (
+                <>
+                    <span className="text-[0.7rem] text-sg-warn">{sellQuestion(order)}</span>
+                    <Button type="button" variant="destructive" size="xs" onClick={() => void sell()}>Yes, sell</Button>
+                    <Button type="button" variant="bordered" size="xs" tone="muted" onClick={() => setStep('idle')}>No</Button>
+                </>
+            ) : (
+                <Button type="button" variant="destructive" size="xs" disabled={step === 'sent'} onClick={() => { setNote(''); setStep('ask'); }}>
+                    {step === 'sent' ? 'Selling…' : 'Sell now'}
+                </Button>
+            )}
+            {note && <span className="text-[0.68rem] text-sg-muted">{note}</span>}
+        </div>
+    );
+}
+
 /**
  * SL / Target / Exit buttons for an open paper position. SL and Target open
  * an inline editor for the premium and index level; Exit asks once more
- * before sending. Real-order positions are read-only.
+ * before sending. A real-order channel has only Sell now.
  */
 export function PositionControls({ order, currentPrice }: { order: OpenOrder; currentPrice: number | null }) {
     const [editing, setEditing] = useState<LevelKind | null>(null);
@@ -23,7 +76,7 @@ export function PositionControls({ order, currentPrice }: { order: OpenOrder; cu
     const [confirmExit, setConfirmExit] = useState(false);
     const [note, setNote] = useState('');
 
-    if (order.real) return <span className="text-[0.68rem] text-sg-faint" title="Real orders are not edited from the dashboard">real · read-only</span>;
+    if (order.real) return <SellNow order={order} />;
     if (!canEdit(order)) return null;
 
     const open = (kind: LevelKind) => {

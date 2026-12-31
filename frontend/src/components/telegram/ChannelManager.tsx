@@ -13,6 +13,7 @@ import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, Dia
 import { Input } from '@/components/ui/input';
 import { Spinner } from '@/components/ui/spinner';
 import { Switch } from '@/components/ui/switch';
+import { NeedLevels } from './NeedLevels';
 import { GroupAvatar } from './GroupList';
 
 
@@ -202,6 +203,7 @@ export function ChannelManager({ onSaved }: { onSaved?: () => void }) {
                                                         />
                                                         Trail stop
                                                     </label>
+                                                    <NeedLevels channel={c} onChange={patch => update(c.chat_id, patch)} />
                                                     <label className="flex items-center gap-[8px] cursor-pointer" title="Trade this channel's next-day / BTST / 'for tomorrow' calls (parked and armed at the next session open). Off: such calls are refused.">
                                                         <Switch
                                                             checked={!!c.btst}

@@ -44,7 +44,7 @@ func TestTGChannelsHandler(t *testing.T) {
 		t.Fatalf("GET %d %s", w.Code, w.Body)
 	}
 
-	body := `[{"chat_id":2304028783,"title":"TRADER HIMANSHU","wait_active":true}]`
+	body := `[{"chat_id":2304028783,"title":"TRADER HIMANSHU","wait_active":true,"need_sl":true,"need_target":true}]`
 	// Edit auth is the dashboard session (AuthGate, tested separately), not a
 	// per-save PIN header. With a PIN configured, the handler trusts the gate
 	// and saves whatever Authorization value arrives.
@@ -52,7 +52,8 @@ func TestTGChannelsHandler(t *testing.T) {
 		t.Fatalf("bad name: %d", w.Code)
 	}
 	if w := do(http.MethodPost, "", body); w.Code != http.StatusOK || len(store.saved) != 1 ||
-		!strings.Contains(store.saved[0], `"strategy":"TG_TRADER_HIMANSHU"`) {
+		!strings.Contains(store.saved[0], `"strategy":"TG_TRADER_HIMANSHU"`) ||
+		!strings.Contains(store.saved[0], `"need_sl":true,"need_target":true`) {
 		t.Fatalf("save: %d %v", w.Code, store.saved)
 	}
 

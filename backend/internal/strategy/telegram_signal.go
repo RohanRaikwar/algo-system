@@ -106,6 +106,10 @@ type TelegramSignalConfig struct {
 	// ChannelCapPaise is the channel's entry cap from the dashboard
 	// (TGChannel.EntryCapPaise), over EntryCapByIndex; 0 = not set.
 	ChannelCapPaise int64
+	// NeedSL/NeedTarget: buy only calls whose stop / target the caller gave
+	// (TGChannel.NeedSL, NeedTarget; telegram_levels.go).
+	NeedSL     bool
+	NeedTarget bool
 }
 
 // TGArm is a call waiting for its trigger, with its contract resolved.
@@ -146,6 +150,9 @@ type TGArm struct {
 	// first price is checked against the call and buys; without one the
 	// call is bought unchecked at PriceBy (BuyUnpriced). Zero = no wait.
 	PriceBy time.Time `json:"price_by,omitzero"`
+	// ConfirmedEarly: the caller said Active while the call still lacked a
+	// level its channel needs; the last missing level buys.
+	ConfirmedEarly bool `json:"confirmed_early,omitempty"`
 }
 
 func (a TGArm) key() string { return a.FNOExchange + ":" + a.FNOToken }
@@ -247,6 +254,10 @@ const TGConfirmedHeld = "CONFIRMED_IN_TRADE"
 // TGActiveStale: the caller's confirmation price is far above our live
 // premium, so the call was not bought.
 const TGActiveStale = "ACTIVE_STALE"
+
+// TGBookSkipped: the caller advised to take a small profit and there was
+// none to take: nothing was sold, the call stays as it is.
+const TGBookSkipped = "BOOK_SKIPPED"
 
 // staleConfirm reports whether f, a confirmation that names the caller's
 // price, is contradicted by our own premium of the waiting call a: the
@@ -450,8 +461,12 @@ func (s *TelegramSignal) Arm(a TGArm) (string, error) {
 	s.supersede(a)
 	if i := s.waitingIdx(a.Call.Key()); i >= 0 {
 		// An edit changes the levels, not what the call waits for.
-		a.NeedActive, a.ReArmed = s.arms[i].NeedActive, s.arms[i].ReArmed
+		before := s.missingLevels(s.arms[i].Call)
+		a.NeedActive, a.ReArmed, a.ConfirmedEarly = s.arms[i].NeedActive, s.arms[i].ReArmed, s.arms[i].ConfirmedEarly
 		s.arms[i] = a
+		// No price is known for the edited call yet, so this buys nothing
+		// here: the next tick does, or BuyUnpriced.
+		s.levelsChanged(i, before, a.Call.ReceivedAt, a.Call.RecvLagMS)
 		return TGReplaced, nil
 	}
 	s.arms = append(s.arms, a)
@@ -623,6 +638,17 @@ func (s *TelegramSignal) FollowUp(f model.TGFollowUp) (*Signal, string, error) {
 	if f.Action == model.TGActivate {
 		return s.activate(held, armIdx, f)
 	}
+	if !held && (f.Action == model.TGSetTargets || f.Action == model.TGModifyEntry || f.Action == model.TGMoveSL) {
+		before := s.missingLevels(s.arms[armIdx].Call)
+		sig, res, err := s.changeWaiting(armIdx, f)
+		if err != nil {
+			return nil, res, err
+		}
+		if bought, r, ok := s.levelsChanged(armIdx, before, f.ReceivedAt, f.RecvLagMS); ok {
+			return bought, r, nil
+		}
+		return sig, res, nil
+	}
 	if f.Action == model.TGSetTargets {
 		return s.setTargets(held, armIdx, f.Targets)
 	}
@@ -632,6 +658,9 @@ func (s *TelegramSignal) FollowUp(f model.TGFollowUp) (*Signal, string, error) {
 	if f.Action == model.TGWaitPrice {
 		return s.waitPrice(held, armIdx, f, reason)
 	}
+	if f.Action == model.TGSafeBook {
+		return s.safeBook(held, armIdx, f)
+	}
 	switch {
 	case held && f.Action == model.TGMoveSL:
 		res, err := s.raiseSL(s.pos, f.NewSLPaise, "caller "+f.Key())
@@ -639,20 +668,37 @@ func (s *TelegramSignal) FollowUp(f model.TGFollowUp) (*Signal, string, error) {
 	case held:
 		s.exitEvent(s.pos, reason)
 		return s.exit(reason), "EXIT", nil
-	case f.Action == model.TGMoveSL:
-		a := &s.arms[armIdx]
-		if f.NewSLPaise <= a.Call.SLPaise || f.NewSLPaise >= a.Call.TriggerPaise {
-			return nil, "", fmt.Errorf("stop %d not between current %d and entry %d", f.NewSLPaise, a.Call.SLPaise, a.Call.TriggerPaise)
-		}
-		a.Call.SLPaise = f.NewSLPaise
-		s.event(a.Call.Key(), TGSLRaised, "waiting call, caller "+f.Key())
-		return nil, TGSLRaised, nil
 	default: // exit / sl_hit / target_hit / cancel before entry
 		a := s.arms[armIdx]
 		s.arms = append(s.arms[:armIdx], s.arms[armIdx+1:]...)
 		s.drop(a, reason)
 		return nil, "DROPPED", nil
 	}
+}
+
+// changeWaiting applies new levels to the waiting call at armIdx. The caller
+// holds s.mu.
+func (s *TelegramSignal) changeWaiting(armIdx int, f model.TGFollowUp) (*Signal, string, error) {
+	switch f.Action {
+	case model.TGSetTargets:
+		return s.setTargets(false, armIdx, f.Targets)
+	case model.TGModifyEntry:
+		return s.modifyEntry(false, armIdx, f)
+	}
+	a := &s.arms[armIdx]
+	low := a.Call.SLPaise
+	if s.cfg.NeedSL && a.Call.SLDefault {
+		low = 0 // our default was only a placeholder: any stop of the caller's
+	}
+	if f.NewSLPaise <= low || f.NewSLPaise >= a.Call.TriggerPaise {
+		return nil, "", fmt.Errorf("stop %d not between current %d and entry %d", f.NewSLPaise, low, a.Call.TriggerPaise)
+	}
+	if f.NewSLPaise < a.Call.SLPaise {
+		a.AboveSL, a.StopNoted = a.Last > f.NewSLPaise, false
+	}
+	a.Call.SLPaise, a.Call.SLDefault = f.NewSLPaise, false
+	s.event(a.Call.Key(), TGSLRaised, "waiting call, caller "+f.Key())
+	return nil, TGSLRaised, nil
 }
 
 // activate applies the caller's confirmation ("Active" or a price post). A
@@ -681,9 +727,21 @@ func (s *TelegramSignal) activate(held bool, armIdx int, f model.TGFollowUp) (*S
 		s.event(a.Call.Key(), TGActiveStale, why)
 		return nil, TGActiveStale, nil
 	}
-	a.Active = true
-	a.TriggerAt, a.TriggerLagMS = f.ReceivedAt, f.RecvLagMS
-	detail := "caller " + f.Key()
+	if m := s.missingLevels(a.Call); m != "" {
+		a.ConfirmedEarly = true
+		s.event(a.Call.Key(), TGLevelsMissing, "caller "+f.Key()+" says Active: "+WaitingForLevels(m))
+		return nil, TGLevelsMissing, nil
+	}
+	sig, res := s.confirm(armIdx, "caller "+f.Key(), f.ReceivedAt, f.RecvLagMS)
+	return sig, res, nil
+}
+
+// confirm marks the waiting call at armIdx confirmed by the caller's post
+// received at at, and buys it when it can. The caller holds s.mu.
+func (s *TelegramSignal) confirm(armIdx int, detail string, at time.Time, lagMS int64) (*Signal, string) {
+	a := &s.arms[armIdx]
+	a.Active, a.ConfirmedEarly = true, false
+	a.TriggerAt, a.TriggerLagMS = at, lagMS
 	if a.Last > 0 {
 		detail += fmt.Sprintf(" premium=%d", a.Last)
 	}
@@ -695,23 +753,22 @@ func (s *TelegramSignal) activate(held bool, armIdx int, f model.TGFollowUp) (*S
 	if capP > 0 {
 		if a.Last <= 0 {
 			a.PriceBy = time.Now().Add(TGPriceWait)
-			return nil, "ACTIVE", nil
+			return nil, "ACTIVE"
 		}
-		sig, res := s.buyActive(armIdx, time.Now())
-		return sig, res, nil
+		return s.buyActive(armIdx, time.Now())
 	}
 	if a.Last <= 0 {
-		return nil, "ACTIVE", nil
+		return nil, "ACTIVE"
 	}
 	n := len(s.arms)
 	sig := s.tryActiveEntry(armIdx, a.Last, time.Now())
 	switch {
 	case sig != nil:
-		return sig, "ENTERED", nil
+		return sig, "ENTERED"
 	case len(s.arms) < n:
-		return nil, "DROPPED", nil
+		return nil, "DROPPED"
 	}
-	return nil, "ACTIVE", nil
+	return nil, "ACTIVE"
 }
 
 // buyActive buys the confirmed call at i with its entry cap: at the last
@@ -764,6 +821,10 @@ func (s *TelegramSignal) BuyUnpriced(key string, now time.Time) *Signal {
 	defer s.mu.Unlock()
 	i := s.waitingIdx(key)
 	if s.pos != nil || i < 0 || s.arms[i].PriceBy.IsZero() {
+		return nil
+	}
+	if s.missingLevels(s.arms[i].Call) != "" { // switched on since the Active
+		s.arms[i].holdForLevels()
 		return nil
 	}
 	s.event(key, TGNoPriceCheck, fmt.Sprintf("no price of %s within %s of Active", s.arms[i].FNOSymbol, TGPriceWait))
@@ -1116,6 +1177,19 @@ func (s *TelegramSignal) OnTick(tick model.Tick) *Signal {
 			drop = fmt.Sprintf("premium %d is more than %d%% from entry %d — call misread or wrong contract", price, s.cfg.MaxPriceGapPct, c.TriggerPaise)
 		case !a.PriceBy.IsZero() && time.Since(a.PriceBy) > tgPriceStale:
 			drop = fmt.Sprintf("Active at %s not bought before a restart: too old", a.PriceBy.Add(-TGPriceWait).Format("15:04:05"))
+		case s.missingLevels(c) != "":
+			// The channel needs a level the caller has not given: no buy.
+			a.holdForLevels()
+			a.Seen, a.Last = true, price
+			if price > c.SLPaise {
+				a.AboveSL = true
+			}
+			return nil
+		case a.ConfirmedEarly:
+			// Its levels are no longer needed (switched off on the dashboard).
+			a.Seen, a.Last = true, price
+			sig, _ := s.confirm(i, "confirmed earlier, levels no longer needed", now, 0)
+			return sig
 		case !a.PriceBy.IsZero() && s.capFor(c) > 0:
 			a.Seen, a.Last = true, price
 			sig, _ := s.buyActive(i, now)
@@ -1191,10 +1265,10 @@ func (s *TelegramSignal) rearmForActive(a TGArm, now time.Time, why string) {
 func (s *TelegramSignal) waitPrice(held bool, armIdx int, f model.TGFollowUp, reason string) (*Signal, string, error) {
 	if !held {
 		a := &s.arms[armIdx]
-		if s.waitsActive(a) {
+		if s.waitsActive(a) && !a.ConfirmedEarly {
 			return nil, "", fmt.Errorf("call already waits for Active")
 		}
-		a.NeedActive = true
+		a.NeedActive, a.ConfirmedEarly = true, false
 		s.event(a.Call.Key(), TGWaitPriceEvent, "caller "+f.Key()+": waits for the caller's Active")
 		return nil, TGWaitPriceEvent, nil
 	}
@@ -1210,6 +1284,29 @@ func (s *TelegramSignal) waitPrice(held bool, armIdx int, f model.TGFollowUp, re
 	}
 	s.rearmForActive(p.Arm, at, "caller says wait for price")
 	return sig, "EXIT", nil
+}
+
+// safeBook applies the caller's advice to take a small profit: a filled
+// trade whose premium is above our buy price is sold whole; any other trade
+// keeps its stop and targets, and a waiting call keeps waiting. The caller
+// holds s.mu.
+func (s *TelegramSignal) safeBook(held bool, armIdx int, f model.TGFollowUp) (*Signal, string, error) {
+	if !held {
+		s.event(s.arms[armIdx].Call.Key(), TGBookSkipped, "not bought yet, caller "+f.Key())
+		return nil, TGBookSkipped, nil
+	}
+	p := s.pos
+	switch {
+	case p.Resting:
+		s.event(p.Arm.Call.Key(), TGBookSkipped, "entry order not filled yet, caller "+f.Key())
+		return nil, TGBookSkipped, nil
+	case p.Last <= p.Entry:
+		s.event(p.Arm.Call.Key(), TGBookSkipped, fmt.Sprintf("premium %d not above entry %d, stop %d kept, caller %s", p.Last, p.Entry, p.SL, f.Key()))
+		return nil, TGBookSkipped, nil
+	}
+	reason := fmt.Sprintf("TG CALLER book small profit premium=%d entry=%d msg=%s", p.Last, p.Entry, f.Key())
+	s.exitEvent(p, reason)
+	return s.exit(reason), "EXIT", nil
 }
 
 // ladderStop is the stop the caller's targets allow for p.Best: T1 → our
@@ -1309,7 +1406,9 @@ func (s *TelegramSignal) expire(now time.Time) {
 	kept := s.arms[:0]
 	for _, a := range s.arms {
 		if now.Sub(a.ArmedAt) > s.cfg.ArmFor {
-			if s.waitsActive(&a) && !a.Active {
+			if m := s.missingLevels(a.Call); m != "" {
+				s.drop(a, fmt.Sprintf("expired: no %s from the caller within %s (entry %d)", m, s.cfg.ArmFor, a.Call.TriggerPaise))
+			} else if s.waitsActive(&a) && !a.Active {
 				s.drop(a, fmt.Sprintf("expired: no Active from the caller within %s (entry %d)", s.cfg.ArmFor, a.Call.TriggerPaise))
 			} else {
 				s.drop(a, fmt.Sprintf("expired: no entry %d within %s", a.Call.TriggerPaise, s.cfg.ArmFor))

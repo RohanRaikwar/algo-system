@@ -63,6 +63,7 @@ func (svc *Service) applyTGChannels(ctx context.Context, list []model.TGChannel,
 			sc.WaitActive = c.WaitActive
 			sc.ChannelCapPaise = c.EntryCapPaise
 			sc.Trail = trail
+			sc.NeedSL, sc.NeedTarget = c.NeedSL, c.NeedTarget
 			s = strategy.NewTelegramSignal(c.Strategy, svc.cfg.Qty, sc)
 			svc.tgStrategies = append(svc.tgStrategies, s)
 			svc.wireTGStrategy(s)
@@ -79,6 +80,10 @@ func (svc *Service) applyTGChannels(ctx context.Context, list []model.TGChannel,
 			if s.Trails() != trail {
 				s.SetTrail(trail)
 				log.Printf("[stratengine] Telegram %s: trail → %v", s.Name(), trail)
+			}
+			if sl, target := s.NeedLevels(); sl != c.NeedSL || target != c.NeedTarget {
+				s.SetNeedLevels(c.NeedSL, c.NeedTarget)
+				log.Printf("[stratengine] Telegram %s: caller must give stop %v, target %v", s.Name(), c.NeedSL, c.NeedTarget)
 			}
 		}
 		chats[c.ChatID] = s

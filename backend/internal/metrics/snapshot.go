@@ -66,8 +66,24 @@ type OrderSnapshot struct {
 	Arming    bool   `json:"arming,omitempty"`
 	ArmError  string `json:"arm_error,omitempty"`
 	CanArm    bool   `json:"can_arm"`
-	UpdatedAt string `json:"updated_at"`
+	// ServerIP is the address stratengine's orders leave from.
+	ServerIP  *ServerIPSnapshot `json:"server_ip,omitempty"`
+	UpdatedAt string            `json:"updated_at"`
 }
+
+// ServerIPSnapshot is the server's outgoing public IP, which must be the
+// one registered with Angel for API orders.
+type ServerIPSnapshot struct {
+	IP         string `json:"ip"`                   // "" until the first lookup worked
+	Registered string `json:"registered,omitempty"` // ANGEL_CLIENT_PUBLIC_IP
+	Previous   string `json:"previous,omitempty"`   // the address before the last change
+	ChangedAt  string `json:"changed_at,omitempty"` // RFC3339
+	CheckedAt  string `json:"checked_at,omitempty"` // RFC3339, last good lookup
+	Error      string `json:"error,omitempty"`      // why the last lookup failed
+}
+
+// Matches reports whether the address is the registered one.
+func (s ServerIPSnapshot) Matches() bool { return s.IP != "" && s.IP == s.Registered }
 
 // PlaceAckSample is one real order's send→ack time.
 type PlaceAckSample struct {

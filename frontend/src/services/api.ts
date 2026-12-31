@@ -303,11 +303,11 @@ export async function saveTradingConfig(cfg: StoredTradingConfig): Promise<void>
 }
 
 /**
- * Dashboard edit of an open paper position (POST /api/positions/command).
+ * Dashboard edit of an open position (POST /api/positions/command).
  * Levels are paise; omitted levels stay as they are, -1 removes the index
  * stop, index target, index trail or premium target. index_trail is the
- * distance the index stop follows the 1m close at. stratengine refuses
- * real-order strategies.
+ * distance the index stop follows the 1m close at. For a real-order
+ * strategy stratengine takes only an exit (Sell now), with the login on.
  */
 export interface PositionCommand {
     strategy: string;
@@ -464,6 +464,10 @@ export interface TelegramChannel {
     paused?: boolean;
     /** Trade next-day / BTST / "for tomorrow" calls; absent = off (refused). */
     btst?: boolean;
+    /** Buy only calls whose stop loss the caller gave; absent = our default is used. */
+    need_sl?: boolean;
+    /** Buy only calls whose target the caller gave; absent = our default is used. */
+    need_target?: boolean;
     /** Place real Angel orders for this channel; absent = paper. Needs Settings → Real orders on. */
     live?: boolean;
 }

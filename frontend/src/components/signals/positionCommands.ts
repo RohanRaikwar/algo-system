@@ -1,5 +1,6 @@
 import type { PositionCommand } from '../../services/api';
 import type { OpenOrder } from './signalAnalytics';
+import { contract } from '../telegram/humanize';
 
 /** Rupees → integer paise. */
 export function rupeesToPaise(rupees: number): number {
@@ -50,7 +51,13 @@ export function exitCommand(order: OpenOrder): PositionCommand {
     return { strategy: order.strategy, side: order.side, fno_token: order.fnoToken, action: 'exit' };
 }
 
-/** Dashboard edits are for paper single-leg positions only. */
+/** What Sell now asks before it sends: quantity, contract, real or paper. */
+export function sellQuestion(order: OpenOrder): string {
+    const what = `Sell ${order.qty ? `${order.qty} ×` : 'all of'} ${contract(order.fnoSymbol || order.instrument)}`;
+    return order.realEntry ? `${what} at Angel now? Real money.` : `${what} now? This trade is paper.`;
+}
+
+/** Level edits are for paper single-leg positions only. */
 export function canEdit(order: OpenOrder): boolean {
     return !order.real && !order.leg;
 }

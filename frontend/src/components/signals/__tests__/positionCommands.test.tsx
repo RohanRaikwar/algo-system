@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { canEdit, exitCommand, levelCommand, levelOnRightSide, pointsFrom, ptsLabel, removeCommand, rupeesToPaise, snapToTick, trailCommand } from '../positionCommands';
+import { canEdit, exitCommand, levelCommand, levelOnRightSide, pointsFrom, ptsLabel, removeCommand, rupeesToPaise, sellQuestion, snapToTick, trailCommand } from '../positionCommands';
 import { PositionControls } from '../PositionControls';
 import { buildOpenOrders, type OpenOrder } from '../signalAnalytics';
 import type { SignalRecord } from '../../../types/signal';
@@ -37,14 +37,25 @@ describe('position commands', () => {
         expect(exitCommand(order)).toEqual({ strategy: 'SENSEX_SR', side: 'CALL', fno_token: '845123', action: 'exit' });
     });
 
-    it('keeps real and multi-leg positions read-only', () => {
+    it('edits levels of paper single-leg positions only', () => {
         expect(canEdit(order)).toBe(true);
         expect(canEdit({ ...order, real: true })).toBe(false);
         expect(canEdit({ ...order, leg: 'LONG_CE' })).toBe(false);
-        expect(renderToStaticMarkup(<PositionControls order={{ ...order, real: true }} currentPrice={110} />)).toContain('read-only');
+        const real = renderToStaticMarkup(<PositionControls order={{ ...order, real: true }} currentPrice={110} />);
+        expect(real).toContain('>Sell now<');
+        expect(real).not.toContain('>SL<');
+        expect(real).not.toContain('>TGT<');
+        expect(renderToStaticMarkup(<PositionControls order={{ ...order, real: true, fnoToken: undefined }} currentPrice={110} />)).not.toContain('Sell now');
         const html = renderToStaticMarkup(<PositionControls order={order} currentPrice={110} />);
         expect(html).toContain('>SL<');
         expect(html).toContain('>Exit<');
+    });
+
+    it('asks before selling, naming contract, quantity and real money', () => {
+        const held = { ...order, real: true, fnoSymbol: 'SENSEX26DEC81800PE', qty: 20 };
+        expect(sellQuestion({ ...held, realEntry: true })).toBe('Sell 20 × SENSEX 81800 PE (Dec 2026) at Angel now? Real money.');
+        expect(sellQuestion(held)).toBe('Sell 20 × SENSEX 81800 PE (Dec 2026) now? This trade is paper.');
+        expect(sellQuestion({ ...held, qty: undefined, realEntry: true })).toBe('Sell all of SENSEX 81800 PE (Dec 2026) at Angel now? Real money.');
     });
 
     it('maps live levels onto open orders', () => {
@@ -55,10 +66,10 @@ describe('position commands', () => {
         const [o] = buildOpenOrders([buy], {
             'NIFTY50_SR|CALL': {
                 strategy_name: 'NIFTY50_SR', side: 'CALL', fno_token: '45001', entry_fno_price: 10000,
-                target_price: 14000, index_stop: 2480000, index_target: 2500000, manual: true,
+                real: true, real_entry: true, qty: 65, target_price: 14000, index_stop: 2480000, index_target: 2500000, manual: true,
             },
         });
-        expect(o).toMatchObject({ fnoToken: '45001', targetPrice: 140, indexStop: 24800, indexTarget: 25000, manual: true, real: false });
+        expect(o).toMatchObject({ fnoToken: '45001', targetPrice: 140, indexStop: 24800, indexTarget: 25000, manual: true, real: true, realEntry: true, qty: 65 });
     });
 });
 

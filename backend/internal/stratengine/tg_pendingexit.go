@@ -49,6 +49,17 @@ func (x tgExit) closes(rec orderexec.OrderRecord) bool {
 	return rec.ClientOrderID == x.EntryID
 }
 
+// manual reports an exit asked for on the dashboard, not by the caller.
+func (x tgExit) manual() bool { return x.FollowUp.Text == manualExit && x.FollowUp.MsgID == 0 }
+
+// by names who asked for the exit.
+func (x tgExit) by() string {
+	if x.manual() {
+		return "on the dashboard"
+	}
+	return "by the caller"
+}
+
 func (svc *Service) now() time.Time {
 	if svc.clock != nil {
 		return svc.clock()
@@ -107,6 +118,11 @@ func (svc *Service) tgExitOpenOf(name string) bool {
 // signal goes first: Redis never delays or blocks an exit. A crash between
 // the two leaves the follow-up unread in its stream, so it is applied again.
 func (svc *Service) sendTGExit(ctx context.Context, f model.TGFollowUp, sig strategy.Signal) {
+	if f.Action == model.TGSafeBook {
+		// Decided: the trade was in profit. Sent again after a restart it
+		// is a plain exit, not a new look at the price.
+		f.Action = model.TGExit
+	}
 	x := svc.noteTGExit(sig.StrategyName, sig.Side, f, false)
 	svc.tfEngine.SendSignal(sig)
 	svc.watchTGExit(x)
@@ -136,8 +152,8 @@ func (svc *Service) sendTGExit(ctx context.Context, f model.TGFollowUp, sig stra
 func (svc *Service) watchTGExit(x tgExit) {
 	time.AfterFunc(pendingExitAlertAfter, func() {
 		if svc.tgExitOpen(x) {
-			svc.operatorAlert(fmt.Sprintf("PENDING EXIT: %s %s asked for by the caller %s ago is not done — check the position",
-				x.Strategy, x.Side, pendingExitAlertAfter))
+			svc.operatorAlert(fmt.Sprintf("PENDING EXIT: %s %s asked for %s %s ago is not done — check the position",
+				x.Strategy, x.Side, x.by(), pendingExitAlertAfter))
 		}
 	})
 }
@@ -228,12 +244,17 @@ func (svc *Service) resumePendingExits(ctx context.Context, tg *strategy.Telegra
 			log.Printf("[stratengine] pending exit %s: SELL %s is at the broker, following it", field, rec.ExitOrderID)
 			continue
 		}
-		sig, _, err := tg.FollowUp(x.FollowUp)
+		var sig *strategy.Signal
+		if x.manual() {
+			sig = tg.ExitRequested(x.Side, "", manualExit)
+		} else {
+			sig, _, err = tg.FollowUp(x.FollowUp)
+		}
 		if err != nil || sig == nil {
 			svc.operatorAlert(fmt.Sprintf("PENDING EXIT not sent: %s %s %s is still held (%v) — close it by hand", x.Strategy, x.Side, rec.Symbol, err))
 			continue
 		}
-		log.Printf("[stratengine] ▶️ sending the caller's exit of %s again (message %s, interrupted by a restart): %s", x.FollowUp.CallKey(), x.FollowUp.Key(), rec.Symbol)
+		log.Printf("[stratengine] ▶️ sending the exit asked for %s of %s again (message %s, interrupted by a restart): %s", x.by(), x.Strategy, x.FollowUp.Key(), rec.Symbol)
 		if n := x.field(); n != field { // cannot differ; keep one record
 			svc.dropPendingExit(field)
 		}

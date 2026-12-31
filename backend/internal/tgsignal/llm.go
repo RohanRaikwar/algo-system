@@ -173,6 +173,7 @@ First write "english": the message in plain English, at most 15 words. Then deci
 	promptFollowUp = `kind follow_up: about an earlier call (reply text or trade context given).
 - activate: the caller says the call is live now: "Active", "Active 🔥", "entry active", "entry done", "abhi le lo", "entry le lo". Not: "active hone ka wait karna", "abi active nhi hua", "wait for entry" (those are noise). Not: only an index name and "entry", "trade" or "call" ("Nifty entry", "Sensex trade"): that announces the next call (noise).
 - exit: "exit", "ctc exit", "close", "book full profit", "niklo", "jaldi niklo", "nikal jao", "bahar aa jao", "exit kar do". An exit needs no price: English "get out"/"exit"/"close" about the call = exit. "Exit 28-29", "Exit at 29", "exit near 30" = exit (the price is where the caller gets out; get out now).
+- safe_book: the caller advises safe traders to get out or to take a small profit now: "Safe trader can book", "Safe trade book small profit, and safe day", "Safe trader exit kar sakte h". Not exit. Not: part of the lots ("half book", "Kuchh profit book kar lena") or a result ("profit booked 120"): noise.
 - sl_hit: "Sl hit", "Trailing sl hit"
 - target_hit: "All target done". One numbered target ("First TG done ✅", "2nd target hit", "T1 done") is NOT target_hit: it is noise (the trade rides on to the later targets).
 - move_sl: "Sl ctc kar lena"/"SL cost" -> new_sl = the call's entry; "sl 112 par le aao" -> new_sl "112"; no price -> new_sl ""
@@ -185,7 +186,7 @@ Emojis are hints, not orders; a hint line explains them. Read them with the call
 	// is itself a call.
 	promptFollowUpShort = `kind follow_up: a message about an earlier call (exit, stop moved, target hit, cancel).`
 
-	promptNoise = `kind noise: messages with no call or follow-up: price ticks "193🔥"/"55 ✅", result recaps "280 To 400"/"70 ➜ 150 Target HIT", a lone "wait for entry", "not active yet", "First target done", "Abi ctc h", partial booking "Kuchh profit book kar lena", optional advice "Safe trader exit kar sakte h"/"Only risky traders", sizing "Buy 1/2 lots only", commentary "Trade reverse from support", promotions, gold/forex.`
+	promptNoise = `kind noise: messages with no call or follow-up: price ticks "193🔥"/"55 ✅", result recaps "280 To 400"/"70 ➜ 150 Target HIT", a lone "wait for entry", "not active yet", "First target done", "Abi ctc h", partial booking "Kuchh profit book kar lena", "Only risky traders", sizing "Buy 1/2 lots only", commentary "Trade reverse from support", promotions, gold/forex.`
 
 	promptContext = `Trade context: it shows the call, our state and the earlier messages about it. Read the new message in that context. about_call: true if the new message is about that call, false if about something else (another contract, promotion, chat). Many callers post follow-ups as new messages, not replies: when the new message replies to nothing and names no other contract, it is about this call (the chat's latest open call).`
 
@@ -232,7 +233,7 @@ var llmSchema = map[string]any{
 		"trigger":     map[string]any{"type": "string"},
 		"sl":          map[string]any{"type": "string"},
 		"targets":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-		"action":      map[string]any{"type": "string", "enum": []string{"activate", "exit", "sl_hit", "target_hit", "move_sl", "set_targets", "modify_entry", "cancel", "none"}},
+		"action":      map[string]any{"type": "string", "enum": []string{"activate", "exit", "sl_hit", "target_hit", "move_sl", "set_targets", "modify_entry", "safe_book", "cancel", "none"}},
 		"new_sl":      map[string]any{"type": "string"},
 		"about_call":  map[string]any{"type": "boolean"},
 		"confidence":  map[string]any{"type": "string", "enum": []string{"high", "medium", "low"}},
@@ -448,7 +449,7 @@ func jsonKeysHint(schema map[string]any) string {
 
 var (
 	validKinds       = map[string]bool{"new_call": true, "follow_up": true, "noise": true}
-	validActions     = map[string]bool{"": true, "activate": true, "exit": true, "sl_hit": true, "target_hit": true, "move_sl": true, "set_targets": true, "modify_entry": true, "cancel": true, "none": true}
+	validActions     = map[string]bool{"": true, "activate": true, "exit": true, "sl_hit": true, "target_hit": true, "move_sl": true, "set_targets": true, "modify_entry": true, "safe_book": true, "cancel": true, "none": true}
 	validConfidence  = map[string]bool{"": true, "high": true, "medium": true, "low": true}
 	validOptionTypes = map[string]bool{"": true, "CE": true, "PE": true}
 )

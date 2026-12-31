@@ -260,7 +260,7 @@ func (r *router) callEdited(tc *tradeCtx, it *item) {
 		r.finish(it, decision{verdict: VerdictContext, reason: fmt.Sprintf("call %d edited (already closed)", tc.call.MsgID)}, "")
 	case h.ctxs.isHeld(tc):
 		r.editInTrade(tc, it)
-	case it.call && it.rxErr == nil && sameCall(tc.call, it.rx):
+	case it.call && it.rxErr == nil && sameCall(tc.call, it.rx) && !r.givesLevels(tc.call, it.rx):
 		r.editSame(tc, it, "")
 	case it.call && it.rxErr == nil && !h.llmOn():
 		r.finish(it, r.publish(it, decideRegex(it.rx, it.rxErr)), "") // regex only, as any call
@@ -297,7 +297,7 @@ func (r *router) editRead(tc *tradeCtx, it *item, res LLMResult, err error) {
 		case lc.Underlying != "" && (normalizeUnderlying(lc.Underlying) != tc.call.Underlying || lc.Strike != tc.call.Strike || lc.OptionType != tc.call.OptionType):
 			_ = english
 			r.callGone(tc, it, fmt.Sprintf("edited to another contract (%s %d%s)", lc.Underlying, lc.Strike, lc.OptionType))
-		case sameCall(tc.call, lc):
+		case sameCall(tc.call, lc) && !r.givesLevels(tc.call, lc):
 			r.editSame(tc, it, english)
 		default:
 			d := decide(it.rx, it.rxErr, llmWithDefaultSL(res, h.defs), nil)
@@ -726,10 +726,10 @@ func (r *router) verifyFirst(it *item) {
 			lr := llmWithDefaultSL(res, h.defs)
 			d := decide(it.rx, it.rxErr, lr, err)
 			if err == nil && d.call != nil && d.call.Source == "AGREE" {
-				if lc := lr.Call(); d.call.SLDefault && !lc.SLDefault && lc.SLPaise > d.call.SLPaise && lc.SLPaise < d.call.TriggerPaise {
+				if lc := lr.Call(); d.call.SLDefault && !lc.SLDefault && r.takesStop(it.m.ChatID, *d.call, lc.SLPaise) {
 					d.call.SLPaise, d.call.SLDefault = lc.SLPaise, false
 				}
-				if t := betterTargets(*d.call, res.Call().Targets, h.targetMaxR); t != nil {
+				if t := r.callerTargets(it.m.ChatID, *d.call, res.Call().Targets); t != nil {
 					d.call.Targets, d.call.TargetsDefault = t, false
 				}
 			}
@@ -751,7 +751,7 @@ func (r *router) verified(tc *tradeCtx, ver int, it *item, res LLMResult, err er
 		if lc := llmWithDefaultSL(res, h.defs).Call(); d.call.SLDefault && !lc.SLDefault {
 			r.betterStop(it, *d.call, lc.SLPaise)
 		}
-		if t := betterTargets(*d.call, res.Call().Targets, h.targetMaxR); t != nil {
+		if t := r.callerTargets(it.m.ChatID, *d.call, res.Call().Targets); t != nil {
 			// The pattern read missed the caller's targets: give the
 			// armed (or already bought) call the LLM's.
 			f := model.TGFollowUp{ChatID: it.m.ChatID, MsgID: it.m.MsgID, ReplyToMsgID: it.m.MsgID,
@@ -991,6 +991,9 @@ func (r *router) inContext(tc *tradeCtx, link ctxLink, it *item) {
 			})
 		})
 		return
+	case link == linkGuess && saysSafeBook(m.Text):
+		r.ambiguousExit(it, "advice to book a small profit, which call is not clear", "")
+		return
 	case link == linkGuess && !h.llmOn() && exitLike(m.Text, LLMResult{}):
 		r.ambiguousExit(it, "no LLM to say which call", "")
 		return
@@ -1002,6 +1005,8 @@ func (r *router) inContext(tc *tradeCtx, link ctxLink, it *item) {
 		return
 	case link == linkGuess:
 		// Read by the LLM below, shown the other open calls.
+	case r.lateLevels(tc, link, it):
+		return
 	case price > 0 && (link == linkReply || callPrice(tc, price)):
 		// A bare price post: in the call's thread, or, posted without a
 		// reply, while it is the chat's latest open call and the price is
@@ -1024,6 +1029,11 @@ func (r *router) inContext(tc *tradeCtx, link ctxLink, it *item) {
 		}
 		h.ctxs.add(tc, m, "activate")
 		r.activate(tc, it, "caller says Active")
+		return
+	case saysSafeBook(m.Text):
+		// "Safe trader can book": stratengine sells only when the trade is
+		// in profit (Dec 31 TRADEVIX: ignored, then stopped out).
+		r.localAct(tc, it, model.TGFollowUp{Action: model.TGSafeBook}, "caller advises to book a small profit")
 		return
 	case saysWait(m.Text):
 		// "Wait for price", in the thread or on the chat's latest open call:
@@ -1113,10 +1123,14 @@ func (r *router) contextRead(tc *tradeCtx, link ctxLink, it *item, res LLMResult
 	if err == nil {
 		h.learn.observe(it.m.Text, res, link, it.m.ChatID, it.now, h.ctxs.stateOf(tc))
 	}
-	if link == linkGuess && (err != nil || !res.AboutCall) && exitLike(it.m.Text, res) {
+	safeBook := err == nil && model.TGFollowUpAction(res.Action) == model.TGSafeBook
+	if link == linkGuess && (err != nil || !res.AboutCall || safeBook) && exitLike(it.m.Text, res) {
 		why := "the LLM says it is not clearly about the latest call: " + res.Reason
-		if err != nil {
+		switch {
+		case err != nil:
 			why = "the LLM read failed: " + err.Error()
+		case safeBook:
+			why = "advice to book a small profit, which call is not clear: " + res.Reason
 		}
 		r.ambiguousExit(it, why, english)
 		return
@@ -1126,8 +1140,12 @@ func (r *router) contextRead(tc *tradeCtx, link ctxLink, it *item, res LLMResult
 		d = decision{verdict: VerdictStale, reason: err.Error()}
 	}
 	activate := false
+	needSL, needTarget := h.chats.needs(it.m.ChatID)
 	if f := d.followUp; f != nil {
 		switch {
+		case link == linkGuess && (needSL || needTarget) && !h.ctxs.isHeld(tc) && (f.Action == model.TGMoveSL || f.Action == model.TGSetTargets):
+			// Levels can buy a waiting call here: never on a guess.
+			d = decision{verdict: VerdictContext, reason: "levels, but several calls are open and the post names none: " + res.Reason}
 		case link.unreplied() && !res.AboutCall:
 			d = decision{verdict: VerdictNoise, reason: fmt.Sprintf("not about call %d: %s", callID, res.Reason)}
 		case f.Action == model.TGActivate && h.ctxs.isRebuy(tc):
@@ -1379,10 +1397,9 @@ func (r *router) finish(it *item, d decision, english string) {
 }
 
 // betterStop gives a regex call armed on a default stop the stop the LLM
-// read from the message, when it is higher (a stop never moves down
-// here) and below the entry.
+// read from the message, when takesStop allows it.
 func (r *router) betterStop(it *item, rx model.TGSignal, sl int64) {
-	if sl <= rx.SLPaise || sl >= rx.TriggerPaise {
+	if !r.takesStop(it.m.ChatID, rx, sl) {
 		log.Printf("[tgsignal] 🛑 call %d:%d keeps default stop %d (LLM read %d, entry %d)", it.m.ChatID, it.m.MsgID, rx.SLPaise, sl, rx.TriggerPaise)
 		return
 	}

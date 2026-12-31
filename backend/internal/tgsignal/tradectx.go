@@ -527,7 +527,7 @@ func (cs *contexts) isFilled(tc *tradeCtx) bool {
 // readAction is the follow-up action a context read names, "" for none
 // ("activate (local)" → activate, "price 280 → activate" → activate).
 func readAction(read string) string {
-	for _, a := range []string{"activate", "exit", "sl_hit", "target_hit", "move", "cancel"} {
+	for _, a := range []string{"activate", "exit", "sl_hit", "target_hit", "move", "safe_book", "cancel"} {
 		if strings.Contains(read, a) {
 			if a == "move" {
 				return string(model.TGMoveSL)
@@ -736,8 +736,10 @@ func (tc *tradeCtx) apply(event string, now time.Time) {
 		// stratengine did not take the follow-up (e.g. an activate before
 		// the call was armed): a later price post may confirm again.
 		tc.confirmSent = false
-	case TGEventFirstTick, TGEventPastCheck, TGEventPastFalling, "TARGETS_SET":
+	case TGEventFirstTick, TGEventPastCheck, TGEventPastFalling, TGEventBookSkipped, TGEventLevelsMissing, TGEventLevelsReady, "TARGETS_SET":
 		return // not a state
+	case TGEventWaitPrice:
+		tc.confirmSent = false // the caller took it back: a later Active counts
 	}
 	tc.state = event
 }
@@ -760,6 +762,10 @@ const (
 	TGEventConfirmedHeld   = "CONFIRMED_IN_TRADE"
 	TGEventPastCheck       = "PAST_CHECK"
 	TGEventPastFalling     = "PAST_FALLING"
+	TGEventBookSkipped     = "BOOK_SKIPPED"
+	TGEventWaitPrice       = "WAIT_PRICE"
+	TGEventLevelsMissing   = "LEVELS_MISSING"
+	TGEventLevelsReady     = "LEVELS_READY"
 )
 
 // ctxHeader starts a trade-context block; Read puts the new message after

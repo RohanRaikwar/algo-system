@@ -79,8 +79,12 @@ export interface LiveOrderStatePayload {
     index_target?: number;
     /** Index levels moved by hand */
     manual?: boolean;
-    /** Real-order strategy: read-only on the dashboard */
+    /** Real-order strategy: only Sell now on the dashboard */
     real?: boolean;
+    /** This trade was bought at the broker (absent: paper) */
+    real_entry?: boolean;
+    /** Units held */
+    qty?: number;
     leg?: string;
     strike?: number;
     short?: boolean;

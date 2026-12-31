@@ -14,7 +14,7 @@ import (
 
 func TestPositionCommandHandler(t *testing.T) {
 	var sent []string
-	h := makePositionCommandHandler(func(_ context.Context, p string) error {
+	h := makePositionCommandHandler(false, func(_ context.Context, p string) error {
 		sent = append(sent, p)
 		return nil
 	})
@@ -48,10 +48,23 @@ func TestPositionCommandHandler(t *testing.T) {
 		t.Errorf("bad requests published: %v", sent)
 	}
 
-	h = makePositionCommandHandler(func(context.Context, string) error { return errors.New("down") })
+	h = makePositionCommandHandler(false, func(context.Context, string) error { return errors.New("down") })
 	rec := httptest.NewRecorder()
 	h(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"strategy":"NIFTY50_SR","side":"PUT","action":"exit"}`)))
 	if rec.Code != http.StatusBadGateway {
 		t.Errorf("publish failure: %d", rec.Code)
+	}
+}
+
+// Only the gateway says a request passed the login; the browser cannot.
+func TestPositionCommandLoggedIn(t *testing.T) {
+	for _, login := range []bool{true, false} {
+		var got model.PositionCommand
+		h := makePositionCommandHandler(login, func(_ context.Context, p string) error { return json.Unmarshal([]byte(p), &got) })
+		rec := httptest.NewRecorder()
+		h(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"strategy":"TG_A","side":"PUT","action":"exit","logged_in":true}`)))
+		if rec.Code != http.StatusAccepted || got.LoggedIn != login {
+			t.Errorf("login %v: code %d, sent %+v", login, rec.Code, got)
+		}
 	}
 }

@@ -98,6 +98,7 @@ type Service struct {
 
 	// Dashboard kill switch (cmd:config_update); see killSwitchActive.
 	uiKillSwitch atomic.Bool
+	serverIP     serverIPWatch // outgoing public IP, for Angel's IP check
 	// reconcileHalt blocks new entries while broker positions disagree
 	// with the executor in a way it must not fix itself.
 	reconcileHalt atomic.Bool
@@ -340,6 +341,7 @@ func (svc *Service) Run(ctx context.Context) error {
 	// ── Dashboard kill switch + broker position reconciliation ──
 	go svc.configUpdateLoop(ctx)
 	go svc.publishSessionHealth(ctx)
+	go svc.serverIPLoop(ctx)
 	go svc.positionReconcileLoop(ctx)
 	svc.startOrderStream(ctx)
 	svc.startKeepWarm(ctx)

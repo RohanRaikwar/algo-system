@@ -2,7 +2,9 @@ package stratengine
 
 import (
 	"context"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -136,5 +138,49 @@ func TestApplyTGChannelsTrail(t *testing.T) {
 	svc.applyTGChannels(ctx, []model.TGChannel{{ChatID: 2, Strategy: "TG_B"}}, false)
 	if b.Trails() {
 		t.Fatal("STRAT_TG_TRAIL off: TG_B still trails")
+	}
+}
+
+// The channel's level switches reach its strategy live, and a call that
+// lacks one is reported after it is armed.
+func TestApplyTGChannelsNeedLevels(t *testing.T) {
+	now := time.Date(2026, 10, 27, 10, 0, 0, 0, markethours.IST)
+	svc, _ := tgService(&offlineFake{known: map[int64]bool{24500: true}})
+	svc.tfEngine = strategy.NewTFEngine(8)
+	var mu sync.Mutex
+	var ev []string
+	svc.tgOutcomeHook = func(_, event, detail string) {
+		mu.Lock()
+		ev = append(ev, event+" "+detail)
+		mu.Unlock()
+	}
+	ctx := context.Background()
+	svc.applyTGChannels(ctx, []model.TGChannel{{ChatID: 1, Strategy: "TG_A", BuyOnPrice: true, NeedSL: true}}, false)
+	call := tgCall(now)
+	call.SLDefault = true
+	if _, err := svc.armTGSignal(ctx, call, now); err != nil {
+		t.Fatal(err)
+	}
+	a := svc.tgForChat(1)
+	if got := a.MissingLevels(call.Key()); got != "stop loss" {
+		t.Fatalf("missing %q", got)
+	}
+	svc.applyTGChannels(ctx, []model.TGChannel{{ChatID: 1, Strategy: "TG_A", BuyOnPrice: true}}, false)
+	if got := a.MissingLevels(call.Key()); got != "" {
+		t.Fatalf("switched off: missing %q", got)
+	}
+	svc.applyTGChannels(ctx, []model.TGChannel{{ChatID: 1, Strategy: "TG_A", BuyOnPrice: true, NeedSL: true}}, false)
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		mu.Lock()
+		ok := slices.Contains(ev, "LEVELS_MISSING waiting for the caller's stop loss")
+		mu.Unlock()
+		if ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("not reported: %v", ev)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }

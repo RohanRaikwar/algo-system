@@ -240,6 +240,32 @@ func TestExit_ModifiesStopToLimit(t *testing.T) {
 	}
 }
 
+// "Sell now" pressed twice: the resting stop becomes the sale once, no
+// second order goes out.
+func TestExit_ManualTwiceSellsOnce(t *testing.T) {
+	f := &fakeAPI{autoStatus: "complete", autoAvg: 100.0, fillAfterModifies: 1}
+	oe := stopExecutor(t, f)
+	oe.cfg.ExitModifiesStop = true
+	oe.ExecuteSignal(realSig(model.ActionBuy))
+	oe.UpdateLTP(model.Tick{Token: "111", Price: 10500})
+	s := realSig(model.ActionExit)
+	s.Reason = "MANUAL EXIT"
+	oe.ExecuteSignal(s)
+	oe.ExecuteSignal(s)
+	sells := 0
+	for _, c := range f.calls() {
+		if c == "place:NORMAL:SELL" {
+			sells++
+		}
+	}
+	if len(f.modifies()) != 1 || sells != 0 {
+		t.Fatalf("broker calls %v, want the stop modified once and no SELL", f.calls())
+	}
+	if _, ok := entryFor(oe, realSig(model.ActionBuy)); ok {
+		t.Fatal("position still open")
+	}
+}
+
 // The stop already filled: the modify is refused, the old path reads the
 // book and sells nothing.
 func TestExit_ModifyRefusedFallsBack(t *testing.T) {

@@ -86,7 +86,19 @@ export interface OrderSnapshot {
     arm_error?: string;
     /** The server holds Angel credentials, so real orders can be armed. */
     can_arm?: boolean;
+    /** The address real orders leave from; absent from older builds. */
+    server_ip?: ServerIPSnapshot;
     updated_at: string;
+}
+
+/** The server's outgoing public IP and the one registered with Angel. */
+export interface ServerIPSnapshot {
+    ip: string;           // '' until the first lookup worked
+    registered?: string;  // ANGEL_CLIENT_PUBLIC_IP
+    previous?: string;    // before the last change
+    changed_at?: string;  // RFC3339
+    checked_at?: string;  // RFC3339
+    error?: string;       // why the last lookup failed
 }
 
 /** One real order's send→ack time. */

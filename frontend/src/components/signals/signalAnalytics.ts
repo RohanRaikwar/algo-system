@@ -26,8 +26,12 @@ export interface OpenOrder {
     indexTarget?: number | null;
     /** Index levels moved by hand */
     manual?: boolean;
-    /** Real-order strategy: no dashboard edits */
+    /** Real-order strategy: no level edits, only Sell now */
     real?: boolean;
+    /** This trade was bought at the broker (false: a paper trade) */
+    realEntry?: boolean;
+    /** Units held */
+    qty?: number;
 }
 
 export interface CompletedEvent {
@@ -129,6 +133,8 @@ function applyLiveLevels(order: OpenOrder, live: LiveOrderStatePayload) {
     order.indexTarget = paiseToRupees(live.index_target);
     order.manual = live.manual === true;
     order.real = live.real === true;
+    order.realEntry = live.real_entry === true;
+    order.qty = live.qty;
 }
 
 /** TELEGRAM_SIGNAL or a channel's own Telegram strategy (TG_VIKASH, …). */
