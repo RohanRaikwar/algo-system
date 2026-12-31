@@ -342,6 +342,7 @@ func (svc *Service) Run(ctx context.Context) error {
 	go svc.configUpdateLoop(ctx)
 	go svc.publishSessionHealth(ctx)
 	go svc.serverIPLoop(ctx)
+	go svc.ipCheckLoop(ctx)
 	go svc.positionReconcileLoop(ctx)
 	svc.startOrderStream(ctx)
 	svc.startKeepWarm(ctx)

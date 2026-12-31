@@ -80,6 +80,24 @@ type ServerIPSnapshot struct {
 	ChangedAt  string `json:"changed_at,omitempty"` // RFC3339
 	CheckedAt  string `json:"checked_at,omitempty"` // RFC3339, last good lookup
 	Error      string `json:"error,omitempty"`      // why the last lookup failed
+	// Test is the last dashboard test of the address with Angel.
+	Test *ServerIPTest `json:"test,omitempty"`
+}
+
+// Results of a ServerIPTest.
+const (
+	IPAccepted = "accepted" // Angel took an order request from the address
+	IPRefused  = "refused"  // Angel named the address as the reason
+	IPUnclear  = "unclear"  // anything else
+)
+
+// ServerIPTest is Angel's answer to a cancel of an order that does not
+// exist, sent to learn whether it takes order requests from this address.
+type ServerIPTest struct {
+	Result  string `json:"result"`
+	Message string `json:"message"` // Angel's words, or why there are none
+	IP      string `json:"ip"`      // the address tested
+	At      string `json:"at"`      // RFC3339
 }
 
 // Matches reports whether the address is the registered one.

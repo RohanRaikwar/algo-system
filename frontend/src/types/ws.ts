@@ -99,6 +99,15 @@ export interface ServerIPSnapshot {
     changed_at?: string;  // RFC3339
     checked_at?: string;  // RFC3339
     error?: string;       // why the last lookup failed
+    test?: ServerIPTest;  // last test with Angel
+}
+
+/** Angel's answer to a cancel of an order that does not exist. */
+export interface ServerIPTest {
+    result: 'accepted' | 'refused' | 'unclear';
+    message: string;
+    ip: string;  // the address tested
+    at: string;  // RFC3339
 }
 
 /** One real order's send→ack time. */

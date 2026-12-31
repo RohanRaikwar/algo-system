@@ -26,4 +26,23 @@ describe('server IP for Angel', () => {
         expect(html(undefined)).toContain('not known yet');
         expect(html({ ip: '', error: 'timeout' })).toContain('timeout');
     });
+    it('offers a test that sends no order', () => {
+        const h = html({ ip: '198.51.100.9' });
+        expect(h).toContain('Test with Angel');
+        expect(h).toContain('Sends no order');
+    });
+    const tested = (result: 'accepted' | 'refused' | 'unclear', message: string, ip = '198.51.100.9') =>
+        html({ ip: '198.51.100.9', test: { result, message, ip, at: '2026-12-31T09:00:00Z' } });
+    it('shows the three results', () => {
+        expect(tested('accepted', 'Order not found')).toContain('Accepted');
+        expect(tested('refused', 'Invalid IP')).toContain('Refused');
+        const h = tested('unclear', 'Something went wrong');
+        expect(h).toContain('Not clear');
+        expect(h).toContain('Something went wrong');
+    });
+    it('marks a result for an earlier IP as out of date', () => {
+        const h = tested('accepted', 'Order not found', '203.0.113.7');
+        expect(h).toContain('Out of date');
+        expect(h).not.toContain('Accepted');
+    });
 });

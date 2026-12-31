@@ -330,6 +330,13 @@ export async function postPositionCommand(cmd: PositionCommand): Promise<void> {
     if (!res.ok) throw new Error(await errorText(res));
 }
 
+/** Asks Angel whether it takes order requests from the server's IP. Sends no
+ * order; the result arrives with the order state (server_ip.test). */
+export async function postIPCheck(): Promise<void> {
+    const res = await authFetch(`${BASE}/api/broker/ipcheck`, { method: 'POST' });
+    if (!res.ok) throw new Error(await errorText(res));
+}
+
 /* ── Telegram calls (GET /api/telegram) ─────────────────────────── */
 
 export interface TelegramStatus {

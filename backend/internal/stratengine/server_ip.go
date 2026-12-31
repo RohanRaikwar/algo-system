@@ -30,7 +30,8 @@ type serverIPWatch struct {
 	mu        sync.Mutex
 	cur       metrics.ServerIPSnapshot
 	alertedAt time.Time
-	pending   string // alert kept until real orders are on
+	pending   string    // alert kept until real orders are on
+	testedAt  time.Time // last test with Angel (ip_check.go)
 }
 
 // registeredIP is the address the user registered with Angel, as set on
@@ -135,10 +136,17 @@ func (svc *Service) checkServerIP(ctx context.Context, lookup func() (string, er
 	if send != "" {
 		svc.operatorAlert(send)
 	}
-	if err != nil || svc.redisWriter == nil {
+	if err == nil {
+		svc.saveServerIP(ctx)
+	}
+}
+
+// saveServerIP keeps the address and its last test over a restart.
+func (svc *Service) saveServerIP(ctx context.Context) {
+	if svc.redisWriter == nil {
 		return
 	}
-	b, err := json.Marshal(w.snapshot(registered))
+	b, err := json.Marshal(svc.serverIP.snapshot(registeredIP()))
 	if err != nil {
 		return
 	}

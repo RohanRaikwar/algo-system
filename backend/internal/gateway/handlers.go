@@ -565,6 +565,11 @@ func RegisterRoutes(mux *http.ServeMux, hub *Hub, rdb *goredis.Client, ctx conte
 		return rdb.Publish(c, model.PositionCommandChannel, payload).Err()
 	}))
 
+	// REST: test whether Angel accepts the server's IP (no order) → stratengine
+	mux.HandleFunc("/api/broker/ipcheck", makeIPCheckHandler(strings.TrimSpace(os.Getenv("TG_ADMIN_PIN")) != "", func(c context.Context) error {
+		return rdb.Publish(c, model.IPCheckChannel, "1").Err()
+	}))
+
 	// REST: market status (holiday detection)
 	mux.HandleFunc("/api/market-status", func(w http.ResponseWriter, r *http.Request) {
 		SetCORS(w, r)

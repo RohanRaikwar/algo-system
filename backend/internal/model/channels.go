@@ -79,6 +79,11 @@ const (
 	// stratengine).
 	PositionCommandChannel = "cmd:position"
 
+	// IPCheckChannel asks stratengine to test whether Angel takes order
+	// requests from this server's IP (gateway → stratengine, no payload).
+	// It sends no order.
+	IPCheckChannel = "cmd:ipcheck"
+
 	// TGSignalChannel carries option calls parsed from Telegram group
 	// messages (tgsignal → stratengine), payload TGSignal.
 	TGSignalChannel = "cmd:tgsignal"
