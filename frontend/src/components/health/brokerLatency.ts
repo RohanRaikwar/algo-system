@@ -17,7 +17,7 @@ export interface LatencyVerdict {
 /** What a check means for order placement. */
 export function latencyVerdict(r: BrokerLatencyResult): LatencyVerdict {
     const okReqs = r.requests - r.errors;
-    if (okReqs <= 0) return { tone: 'bad', text: 'Angel did not answer. Orders would fail or wait.' };
+    if (okReqs <= 0) return { tone: 'bad', text: `Angel did not answer${r.cold.error ? ` (${r.cold.error})` : ''}. Orders would fail or wait.` };
     if (r.errors > 0 && r.reused_avg_ms === 0) return { tone: 'bad', text: 'Angel answered only the first request. Check the session and the network.' };
     const extra = Math.round(r.cold.total_ms - r.reused_avg_ms);
     let tone: LatencyTone = 'ok';

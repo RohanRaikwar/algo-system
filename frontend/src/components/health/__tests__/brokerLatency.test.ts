@@ -22,6 +22,10 @@ describe('latencyVerdict', () => {
     it('is bad when nothing answered', () => {
         expect(latencyVerdict(res({ errors: 6, reused_avg_ms: 0 })).tone).toBe('bad');
     });
+    it('names the stage that failed when nothing answered', () => {
+        const v = latencyVerdict(res({ errors: 6, reused_avg_ms: 0, cold: { ...step(7000), error: 'TCP connect timed out' } }));
+        expect(v.text).toContain('TCP connect timed out');
+    });
     it('warns when some requests failed', () => {
         expect(latencyVerdict(res({ errors: 1, cold: step(90) })).tone).toBe('warn');
     });

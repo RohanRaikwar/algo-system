@@ -889,6 +889,9 @@ func makeAllSessionsHealthHandler(rdb *goredis.Client, ctx context.Context, acco
 				"successful_refreshes": sessionInfo["successful_refreshes"],
 				"failed_refreshes":     sessionInfo["failed_refreshes"],
 				"last_refresh":         sessionInfo["last_refresh"],
+				"last_error":           sessionInfo["last_error"],
+				"last_error_kind":      sessionInfo["last_error_kind"],
+				"failing_since":        sessionInfo["failing_since"],
 			}
 		} else {
 			response["sessions"].(map[string]interface{})["api_gateway"] = map[string]interface{}{

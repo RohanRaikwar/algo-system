@@ -3,10 +3,13 @@ package smartconnect
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptrace"
 	"sort"
+	"sync"
 	"time"
 )
 
@@ -99,21 +102,45 @@ func (sc *SmartConnect) probeOnce(ctx context.Context, client *http.Client) Prob
 		s.Error = "bad url"
 		return s
 	}
-	var dnsAt, connAt, tlsAt, sentAt time.Time
+	// A dial outlives a request that timed out, so its hooks can run after
+	// this returns: they share t under mu and the caller gets a copy.
+	var mu sync.Mutex
+	var t probeTrace
+	locked := func(f func()) { mu.Lock(); defer mu.Unlock(); f() }
 	start := time.Now()
 	trace := &httptrace.ClientTrace{
-		DNSStart:          func(httptrace.DNSStartInfo) { dnsAt = time.Now() },
-		DNSDone:           func(httptrace.DNSDoneInfo) { s.DNSMS = ms(time.Since(dnsAt)) },
-		ConnectStart:      func(_, _ string) { connAt = time.Now() },
-		ConnectDone:       func(_, _ string, _ error) { s.ConnectMS = ms(time.Since(connAt)) },
-		TLSHandshakeStart: func() { tlsAt = time.Now() },
-		TLSHandshakeDone:  func(tls.ConnectionState, error) { s.TLSMS = ms(time.Since(tlsAt)) },
-		GotConn:           func(i httptrace.GotConnInfo) { s.Reused = i.Reused },
-		WroteRequest:      func(httptrace.WroteRequestInfo) { sentAt = time.Now() },
+		DNSStart: func(httptrace.DNSStartInfo) { locked(func() { t.dnsAt = time.Now() }) },
+		DNSDone: func(i httptrace.DNSDoneInfo) {
+			locked(func() {
+				if i.Err == nil {
+					t.step.DNSMS = ms(time.Since(t.dnsAt))
+				}
+			})
+		},
+		ConnectStart: func(_, _ string) { locked(func() { t.connAt = time.Now() }) },
+		ConnectDone: func(_, _ string, err error) {
+			locked(func() {
+				if err == nil {
+					t.step.ConnectMS = ms(time.Since(t.connAt))
+				}
+			})
+		},
+		TLSHandshakeStart: func() { locked(func() { t.tlsAt = time.Now() }) },
+		TLSHandshakeDone: func(_ tls.ConnectionState, err error) {
+			locked(func() {
+				if err == nil {
+					t.step.TLSMS = ms(time.Since(t.tlsAt))
+				}
+			})
+		},
+		GotConn:      func(i httptrace.GotConnInfo) { locked(func() { t.gotConn, t.step.Reused = true, i.Reused }) },
+		WroteRequest: func(httptrace.WroteRequestInfo) { locked(func() { t.sentAt = time.Now() }) },
 		GotFirstResponseByte: func() {
-			if !sentAt.IsZero() {
-				s.TTFBMS = ms(time.Since(sentAt))
-			}
+			locked(func() {
+				if !t.sentAt.IsZero() {
+					t.step.TTFBMS = ms(time.Since(t.sentAt))
+				}
+			})
 		},
 	}
 	req, err := http.NewRequestWithContext(httptrace.WithClientTrace(ctx, trace), http.MethodGet, u, nil)
@@ -123,14 +150,51 @@ func (sc *SmartConnect) probeOnce(ctx context.Context, client *http.Client) Prob
 	}
 	req.Header = sc.requestHeaders()
 	resp, err := client.Do(req)
+	if err == nil {
+		io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	s = t.step
+	s.TotalMS = ms(time.Since(start))
 	if err != nil {
-		s.Error = "request failed"
-		s.TotalMS = ms(time.Since(start))
+		s.Error = t.failure(err)
 		return s
 	}
-	io.Copy(io.Discard, resp.Body)
-	resp.Body.Close()
-	s.TotalMS = ms(time.Since(start))
 	s.Status = resp.StatusCode
 	return s
+}
+
+// probeTrace is what one probe request saw of its connection.
+type probeTrace struct {
+	step                         ProbeStep
+	dnsAt, connAt, tlsAt, sentAt time.Time
+	gotConn                      bool
+}
+
+// failure names the stage a request died in. Never the error's own text: it
+// holds the URL.
+func (t *probeTrace) failure(err error) string {
+	var ne net.Error
+	timedOut := errors.As(err, &ne) && ne.Timeout()
+	stage := ""
+	switch {
+	case t.gotConn && timedOut:
+		return "no reply in time"
+	case t.gotConn:
+		return "connection closed before a reply"
+	case !t.tlsAt.IsZero():
+		stage = "TLS handshake"
+	case !t.connAt.IsZero():
+		stage = "TCP connect"
+	case !t.dnsAt.IsZero():
+		stage = "DNS lookup"
+	default:
+		stage = "request"
+	}
+	if timedOut {
+		return stage + " timed out"
+	}
+	return stage + " failed"
 }

@@ -5,7 +5,7 @@ import { cn } from '@/lib/utils';
 import { Card } from '@/components/ui/card';
 import { Empty } from '@/components/ui/empty';
 import { Spinner } from '@/components/ui/spinner';
-import { formatGoDuration } from './sessionHealthFormat';
+import { formatGoDuration, sessionIssue } from './sessionHealthFormat';
 import { errorText, footerNote, summaryGrid, summaryLabel, summaryValue } from './classes';
 
 const STATUS_TONE: Record<string, string> = {
@@ -62,6 +62,7 @@ export function SessionHealthPanel() {
         const isHealthy = session.healthy === true;
         const isPaper = session.status === 'paper';
         const isConfigured = session.status !== 'not_configured' && session.status !== 'unknown' && !isPaper;
+        const issue = sessionIssue(session);
         const statusClass = isHealthy ? 'healthy' : isPaper ? 'paper' : isConfigured ? 'unhealthy' : 'unknown';
 
         return (
@@ -93,6 +94,14 @@ export function SessionHealthPanel() {
                     <div className={cn('flex items-start gap-[8px] mt-[10px] py-[9px] px-[12px] rounded-ctrl text-[0.84rem] [&_svg]:shrink-0 [&_svg]:mt-[2px]', isPaper ? 'bg-sg-raised text-sg-muted' : 'bg-sg-warn-soft text-sg-warn')}>
                         {isPaper ? <Shield size={14} /> : <AlertTriangle size={14} />}
                         {session.message}
+                    </div>
+                )}
+
+                {/* Why logins fail (if they do) */}
+                {issue && (
+                    <div className="flex items-start gap-[8px] mt-[10px] py-[9px] px-[12px] rounded-ctrl text-[0.84rem] bg-sg-warn-soft text-sg-warn [&_svg]:shrink-0 [&_svg]:mt-[2px]">
+                        <AlertTriangle size={14} />
+                        {issue}
                     </div>
                 )}
 
