@@ -292,7 +292,7 @@
     <h2>Follow-up actions</h2>
     <div class="table-wrap"><table>
       <thead><tr><th>Action</th><th>Call waiting</th><th>Trade held</th></tr></thead><tbody>
-      <tr><td><code>activate</code></td><td>Buys. If the premium is above the cap, drops the call (buy on price: waits at the limit)</td><td>Marks a buy-on-price trade as confirmed</td></tr>
+      <tr><td><code>activate</code></td><td>Buys. If the caller names a price ("Active on 21") and the premium is more than the cap below it, buys when the premium reaches it. If the premium is above the cap, drops the call (buy on price: waits at the limit)</td><td>Marks a buy-on-price trade as confirmed</td></tr>
       <tr><td><code>exit</code>, <code>sl_hit</code>, <code>target_hit</code>, <code>cancel</code></td><td>Drops the call, also a parked one</td><td>Sells</td></tr>
       <tr><td><code>move_sl</code></td><td>Raises the stop, below the entry</td><td>Raises the stop, below the premium; never lowers it</td></tr>
       <tr><td><code>set_targets</code></td><td>Replaces the targets</td><td>Replaces the targets</td></tr>

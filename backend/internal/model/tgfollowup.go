@@ -54,7 +54,8 @@ type TGFollowUp struct {
 	NewEntryPaise int64 `json:"new_entry_paise,omitempty"`
 	// ConfirmPricePaise is the premium the caller posted with an activate
 	// ("Buy at 121", "Active 215"); 0 when the confirmation names none. A
-	// waiting call whose live premium is far below it is not bought.
+	// waiting call whose live premium is far below it is bought when the
+	// premium reaches it (ACTIVE_WAITS_PRICE).
 	ConfirmPricePaise int64     `json:"confirm_price_paise,omitempty"`
 	Strike            int64     `json:"strike,omitempty"`
 	OptionType        string    `json:"option_type,omitempty"`

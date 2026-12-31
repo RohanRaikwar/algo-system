@@ -736,6 +736,9 @@ func (tc *tradeCtx) apply(event string, now time.Time) {
 		// stratengine did not take the follow-up (e.g. an activate before
 		// the call was armed): a later price post may confirm again.
 		tc.confirmSent = false
+	case TGEventActiveWaitsPrice, "ACTIVE_STALE": // the older name, in journals
+		// Not bought yet: the caller's next Active or price counts.
+		tc.confirmSent = false
 	case TGEventFirstTick, TGEventPastCheck, TGEventPastFalling, "TARGETS_SET":
 		return // not a state
 	}
@@ -758,8 +761,11 @@ const (
 	TGEventFollowUpIgnored = "FOLLOW_UP_IGNORED"
 	TGEventFirstTick       = "FIRST_TICK"
 	TGEventConfirmedHeld   = "CONFIRMED_IN_TRADE"
-	TGEventPastCheck       = "PAST_CHECK"
-	TGEventPastFalling     = "PAST_FALLING"
+	// TGEventActiveWaitsPrice: confirmed at a price our premium has not
+	// reached; stratengine buys when it does.
+	TGEventActiveWaitsPrice = "ACTIVE_WAITS_PRICE"
+	TGEventPastCheck        = "PAST_CHECK"
+	TGEventPastFalling      = "PAST_FALLING"
 )
 
 // ctxHeader starts a trade-context block; Read puts the new message after

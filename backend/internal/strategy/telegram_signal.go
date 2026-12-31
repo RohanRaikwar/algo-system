@@ -146,6 +146,9 @@ type TGArm struct {
 	// first price is checked against the call and buys; without one the
 	// call is bought unchecked at PriceBy (BuyUnpriced). Zero = no wait.
 	PriceBy time.Time `json:"price_by,omitzero"`
+	// BuyAt: the caller's confirmation named this premium (paise) and ours
+	// is below it: the call is bought when ours reaches it. 0 = none.
+	BuyAt int64 `json:"buy_at,omitempty"`
 }
 
 func (a TGArm) key() string { return a.FNOExchange + ":" + a.FNOToken }
@@ -244,27 +247,42 @@ const TGWaitPriceEvent = "WAIT_PRICE"
 // Nothing is bought; a stop loss now ends the call (rearmForActive).
 const TGConfirmedHeld = "CONFIRMED_IN_TRADE"
 
-// TGActiveStale: the caller's confirmation price is far above our live
-// premium, so the call was not bought.
-const TGActiveStale = "ACTIVE_STALE"
+// TGActiveWaitsPrice: the caller's confirmation names a price our premium
+// has not reached: the call is bought when it does (TGArm.BuyAt).
+const TGActiveWaitsPrice = "ACTIVE_WAITS_PRICE"
 
-// staleConfirm reports whether f, a confirmation that names the caller's
-// price, is contradicted by our own premium of the waiting call a: the
-// premium is more than the entry cap (2 % of the price without a cap)
-// below it. The caller holds s.mu.
-func (s *TelegramSignal) staleConfirm(a *TGArm, f model.TGFollowUp) (bool, string) {
-	cp := f.ConfirmPricePaise
-	if cp <= 0 || a.Last <= 0 {
-		return false, ""
-	}
+// reaches reports whether premium last is good enough to buy at once on a
+// confirmation naming price cp: at or above it, or below it by no more than
+// the entry cap (2 % of the price without a cap). The caller holds s.mu.
+func (s *TelegramSignal) reaches(a *TGArm, last, cp int64) bool {
 	tol := s.capFor(a.Call)
 	if tol <= 0 {
 		tol = cp / 50
 	}
-	if a.Last >= cp-tol {
-		return false, ""
+	return last >= cp-tol
+}
+
+// waitForCallerPrice reports that a waits for its BuyAt. The caller holds
+// s.mu.
+func (s *TelegramSignal) waitForCallerPrice(a *TGArm, who string) {
+	seen := "no premium yet"
+	if a.Last > 0 {
+		seen = fmt.Sprintf("premium=%d", a.Last)
 	}
-	return true, fmt.Sprintf("caller %s says %d but our premium is %d (more than %d below): not bought, call keeps waiting", f.Key(), cp, a.Last, tol)
+	s.event(a.Call.Key(), TGActiveWaitsPrice, fmt.Sprintf("%s %s: buys at %d", who, seen, a.BuyAt))
+}
+
+// confirm marks a confirmed by the caller and reports ACTIVE. The caller
+// holds s.mu.
+func (s *TelegramSignal) confirm(a *TGArm, detail string) {
+	a.Active, a.BuyAt = true, 0
+	if a.Last > 0 {
+		detail += fmt.Sprintf(" premium=%d", a.Last)
+	}
+	if capP := s.capFor(a.Call); capP > 0 {
+		detail += fmt.Sprintf(" limit=%d", a.Call.TriggerPaise+capP)
+	}
+	s.event(a.Call.Key(), "ACTIVE", detail)
 }
 
 // TGFirstTick is the first premium tick of an armed call's contract: the
@@ -660,7 +678,8 @@ func (s *TelegramSignal) FollowUp(f model.TGFollowUp) (*Signal, string, error) {
 // caller, whichever comes first. A trade already bought on price only
 // remembers it, so its stop loss ends the call. With an entry cap
 // it buys at once, in this same step, whatever premium our feed shows: the
-// caller's message is the signal. Only a contract with no price yet waits,
+// caller's message is the signal. A confirmation naming a price our premium
+// has not reached waits for it (BuyAt). Else only a contract with no price yet waits,
 // at most TGPriceWait, for its first one, which shows a misread contract.
 // Without a cap it buys now with a premium already seen, else on the next
 // tick. The caller holds s.mu.
@@ -674,24 +693,27 @@ func (s *TelegramSignal) activate(held bool, armIdx int, f model.TGFollowUp) (*S
 		return nil, TGConfirmedHeld, nil
 	}
 	a := &s.arms[armIdx]
-	if stale, why := s.staleConfirm(a, f); stale {
-		// The caller's price is not ours: it never reached the call's
-		// entry on our feed (Dec 23 #5938: "Buy at 121" while our premium
-		// was 99.75). Nothing is bought; the call keeps waiting.
-		s.event(a.Call.Key(), TGActiveStale, why)
-		return nil, TGActiveStale, nil
-	}
-	a.Active = true
-	a.TriggerAt, a.TriggerLagMS = f.ReceivedAt, f.RecvLagMS
-	detail := "caller " + f.Key()
-	if a.Last > 0 {
-		detail += fmt.Sprintf(" premium=%d", a.Last)
-	}
 	capP := s.capFor(a.Call)
-	if capP > 0 {
-		detail += fmt.Sprintf(" limit=%d", a.Call.TriggerPaise+capP)
+	if cp := f.ConfirmPricePaise; cp > 0 && !s.reaches(a, a.Last, cp) {
+		// The caller's price is not ours yet (Dec 23 #5938: "Buy at 121"
+		// while our premium was 99.75): buy when it gets there. Of several
+		// prices the lowest counts. The contract's first premium is
+		// checked like one already seen (OnTick), so its buy is still
+		// timed from this post.
+		if a.BuyAt == 0 || cp < a.BuyAt {
+			a.BuyAt = cp
+		}
+		if a.Last <= 0 {
+			a.TriggerAt, a.TriggerLagMS = f.ReceivedAt, f.RecvLagMS
+			if capP > 0 {
+				a.PriceBy = time.Now().Add(TGPriceWait)
+			}
+		}
+		s.waitForCallerPrice(a, "caller "+f.Key())
+		return nil, TGActiveWaitsPrice, nil
 	}
-	s.event(a.Call.Key(), "ACTIVE", detail)
+	a.TriggerAt, a.TriggerLagMS = f.ReceivedAt, f.RecvLagMS
+	s.confirm(a, "caller "+f.Key())
 	if capP > 0 {
 		if a.Last <= 0 {
 			a.PriceBy = time.Now().Add(TGPriceWait)
@@ -765,6 +787,9 @@ func (s *TelegramSignal) BuyUnpriced(key string, now time.Time) *Signal {
 	i := s.waitingIdx(key)
 	if s.pos != nil || i < 0 || s.arms[i].PriceBy.IsZero() {
 		return nil
+	}
+	if s.arms[i].BuyAt > 0 {
+		s.confirm(&s.arms[i], fmt.Sprintf("caller's price %d", s.arms[i].BuyAt))
 	}
 	s.event(key, TGNoPriceCheck, fmt.Sprintf("no price of %s within %s of Active", s.arms[i].FNOSymbol, TGPriceWait))
 	sig, _ := s.buyActive(i, now)
@@ -1116,6 +1141,22 @@ func (s *TelegramSignal) OnTick(tick model.Tick) *Signal {
 			drop = fmt.Sprintf("premium %d is more than %d%% from entry %d — call misread or wrong contract", price, s.cfg.MaxPriceGapPct, c.TriggerPaise)
 		case !a.PriceBy.IsZero() && time.Since(a.PriceBy) > tgPriceStale:
 			drop = fmt.Sprintf("Active at %s not bought before a restart: too old", a.PriceBy.Add(-TGPriceWait).Format("15:04:05"))
+		case a.BuyAt > 0 && (price >= a.BuyAt || (a.Last <= 0 && s.reaches(a, price, a.BuyAt))):
+			// The premium the caller confirmed at.
+			a.Seen, a.Last = true, price
+			s.confirm(a, fmt.Sprintf("caller's price %d", a.BuyAt))
+			if s.capFor(c) > 0 {
+				sig, _ := s.buyActive(i, now)
+				return sig
+			}
+			return s.tryActiveEntry(i, price, now)
+		case a.BuyAt > 0 && a.Last <= 0:
+			// The first premium is well below the caller's price: wait for
+			// it. A later buy is made by the price, not timed from the post.
+			a.Seen, a.Last, a.AboveSL = true, price, price > c.SLPaise
+			a.PriceBy, a.TriggerAt, a.TriggerLagMS = time.Time{}, time.Time{}, 0
+			s.waitForCallerPrice(a, "first price")
+			return nil // buy on price: the next tick checks the call's own entry
 		case !a.PriceBy.IsZero() && s.capFor(c) > 0:
 			a.Seen, a.Last = true, price
 			sig, _ := s.buyActive(i, now)
@@ -1161,6 +1202,10 @@ func (s *TelegramSignal) OnTick(tick model.Tick) *Signal {
 			s.arms = append(s.arms[:i], s.arms[i+1:]...)
 			return nil
 		}
+		if a.BuyAt > 0 { // the caller did confirm; the call's own entry came first
+			a.Last = price
+			s.confirm(a, fmt.Sprintf("caller's price %d", a.BuyAt))
+		}
 		return s.enter(*a, price, now)
 	}
 	return nil
@@ -1180,7 +1225,7 @@ func (s *TelegramSignal) rearmForActive(a TGArm, now time.Time, why string) {
 		return
 	}
 	a.NeedActive, a.ReArmed = true, true
-	a.Active, a.Seen, a.Last, a.AboveSL, a.StopNoted = false, false, 0, false, false
+	a.Active, a.Seen, a.Last, a.AboveSL, a.StopNoted, a.BuyAt = false, false, 0, false, false, 0
 	s.arms = append(s.arms, a)
 	s.event(a.Call.Key(), TGArmed, fmt.Sprintf("%s: waits for the caller's Active until %s", why, a.ArmedAt.Add(s.cfg.ArmFor).Format("15:04")))
 }
@@ -1191,10 +1236,10 @@ func (s *TelegramSignal) rearmForActive(a TGArm, now time.Time, why string) {
 func (s *TelegramSignal) waitPrice(held bool, armIdx int, f model.TGFollowUp, reason string) (*Signal, string, error) {
 	if !held {
 		a := &s.arms[armIdx]
-		if s.waitsActive(a) {
+		if s.waitsActive(a) && a.BuyAt == 0 {
 			return nil, "", fmt.Errorf("call already waits for Active")
 		}
-		a.NeedActive = true
+		a.NeedActive, a.BuyAt, a.PriceBy = true, 0, time.Time{}
 		s.event(a.Call.Key(), TGWaitPriceEvent, "caller "+f.Key()+": waits for the caller's Active")
 		return nil, TGWaitPriceEvent, nil
 	}
@@ -1518,6 +1563,9 @@ func (s *TelegramSignal) modifyEntry(held bool, armIdx int, f model.TGFollowUp) 
 		a.AboveSL = a.Last > c.SLPaise
 	}
 	a.StopNoted = false
+	if a.BuyAt > 0 { // a price for the old entry
+		a.BuyAt, a.PriceBy = 0, time.Time{}
+	}
 	detail := fmt.Sprintf("caller %s: entry %d→%d, stop %d→%d", f.Key(), oldEntry, c.TriggerPaise, oldSL, c.SLPaise)
 	if c.TargetsDefault && len(c.Targets) > 0 {
 		old := append([]int64(nil), c.Targets...)

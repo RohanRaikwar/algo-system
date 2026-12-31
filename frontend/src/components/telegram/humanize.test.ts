@@ -81,6 +81,11 @@ group('wait for Active', () => {
             'Price ₹279.35 touched the stop loss ₹280.00. Still waiting for the entry ₹310.00; not cancelled.');
         expect(describe('ACTIVE', 'caller 1:50 premium=11800 limit=11000')).toContain('already above the buy limit ₹110.00');
         expect(describe('ACTIVE', 'caller 1:50 premium=10600 limit=11000')).toBe('Caller confirmed. Live price ₹106.00. Buy order up to ₹110.00 (entry + cap).');
+        expect(describe('ACTIVE_WAITS_PRICE', 'caller 1:50 premium=1500: buys at 2100')).toBe(
+            'The caller confirmed at ₹21.00, our price is ₹15.00: buys when it reaches ₹21.00.');
+        expect(describe('ACTIVE_WAITS_PRICE', 'caller 1:50 no premium yet: buys at 2100')).toContain('No live price yet');
+        expect(describe('ACTIVE', "caller's price 2100 premium=2110 limit=2500")).toBe(
+            'Live price ₹21.10, the caller confirmed at ₹21.00: buying, up to ₹25.00 (entry + cap).');
         expect(describe('DROPPED', 'expired: no Active from the caller within 1h30m0s (entry 10500)')).toBe(
             'Dropped: the caller did not confirm (Active) within 1 h 30 min. Entry was ₹105.00.');
         expect(stepName('AT_STOP_WAITING')).toBe('Price at stop');

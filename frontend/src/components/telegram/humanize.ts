@@ -49,6 +49,8 @@ export const STEP: Record<string, string> = {
     ARMED: 'Watching',
     REPLACED: 'Re-armed',
     ACTIVE: 'Caller confirmed',
+    ACTIVE_WAITS_PRICE: 'Waiting for price',
+    ACTIVE_STALE: 'Not bought',
     CONFIRMED_IN_TRADE: 'Caller confirmed',
     AT_STOP_WAITING: 'Price at stop',
     FIRST_TICK: 'First price',
@@ -180,6 +182,15 @@ const RULES: Record<string, Rule[]> = {
         [/^caller (\S+) limit=(\d+)$/, m => `Caller confirmed. No live price yet. Buy order up to ${rupees(m[2])} (entry + cap).`],
         [/^caller (\S+) premium=(\d+)$/, m => `Caller confirmed at live price ${rupees(m[2])}.`],
         [/^caller (\S+)$/, () => `Caller confirmed. Buying on the next price.`],
+        [/^caller's price (\d+)(?: premium=(\d+))?(?: limit=(\d+))?$/, m =>
+            (m[2] ? `Live price ${rupees(m[2])}, the caller confirmed at ${rupees(m[1])}: buying` : `The caller confirmed at ${rupees(m[1])}: buying without a live price`) +
+            (m[3] ? `, up to ${rupees(m[3])} (entry + cap).` : '.')],
+    ],
+    ACTIVE_WAITS_PRICE: [
+        [/^(?:caller \S+|first price) premium=(\d+): buys at (\d+)$/, m =>
+            `The caller confirmed at ${rupees(m[2])}, our price is ${rupees(m[1])}: buys when it reaches ${rupees(m[2])}.`],
+        [/^caller \S+ no premium yet: buys at (\d+)$/, m =>
+            `The caller confirmed at ${rupees(m[1])}. No live price yet; the first one is checked against it.`],
     ],
     CONFIRMED_IN_TRADE: [
         [/^caller (\S+)$/, () => 'Caller confirmed, already in the trade. Nothing more is bought.'],

@@ -3,6 +3,7 @@ package stratengine
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -171,5 +172,29 @@ func TestReplacedCallSurvivesRestart(t *testing.T) {
 	tg2.OnTick(pastTick(12000, c.ReceivedAt))
 	if p := tg2.Position(); p == nil || p.Arm.Call.MsgID != 2 {
 		t.Fatalf("position %+v, outcomes %q", p, log.ev)
+	}
+}
+
+// A call that waits for the caller's price is saved with it, and its tick
+// at that price buys.
+func TestPricedActiveSaved(t *testing.T) {
+	svc, tg, _, c := editService(t)
+	parkRedis(t, svc)
+	name := tg.Name()
+	tg.SetOnEvent(func(key, event, detail string) { svc.publishTGOutcomeAsync(name, key, event, detail) })
+	tg.OnTick(pastTick(9000, c.ReceivedAt))
+	f := activeMsg(c.ReceivedAt, 12)
+	f.ConfirmPricePaise = c.TriggerPaise
+	svc.applyTGFollowUp(context.Background(), f, c.ReceivedAt)
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		raw, _ := svc.redisWriter.Client().Get(context.Background(), model.TGArmsKeyFor(name)).Result()
+		if strings.Contains(raw, `"buy_at":13000`) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("saved calls %q", raw)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

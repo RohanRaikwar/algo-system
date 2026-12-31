@@ -151,7 +151,7 @@ export type EventTone = 'profit' | 'loss' | 'warn' | 'accent' | 'muted';
 
 /** Colour of an event row's dot. */
 export function eventTone(event: string): EventTone {
-    if (event === 'AT_STOP_WAITING' || event === 'NO_PRICE_CHECK') return 'warn';
+    if (event === 'AT_STOP_WAITING' || event === 'NO_PRICE_CHECK' || event === 'ACTIVE_STALE') return 'warn';
     if (event === 'PARKED' || event === 'PAST_CHECK' || event === 'CONFIRMED_IN_TRADE') return 'accent';
     if (event === 'PAST_FALLING') return 'warn';
     if (/^(ENTERED|FILLED|TARGET|T\d|BOOKED)/.test(event)) return 'profit';
