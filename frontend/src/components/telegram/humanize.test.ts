@@ -95,6 +95,7 @@ group('wait for Active', () => {
 
     it('replaced and re-armed calls', () => {
         expect(describe('SUPERSEDED', 'replaced by call 42:9 on the same contract NIFTY06OCT2624500CE')).toContain('only if the caller replies');
+        expect(describe('ARMED', "entry not filled, price at the stop: waits for the caller's Active until 11:30")).toContain('Not bought:');
         expect(describe('ARMED', "stopped out before the caller's Active: waits for the caller's Active until 11:30")).toBe(
             'Sold. Bought again only if the caller posts "Active" or a price before 11:30.');
     });

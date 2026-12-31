@@ -15,38 +15,51 @@ func tgWaitFollow(msg int, action model.TGFollowUpAction, at time.Duration) mode
 	return model.TGFollowUp{ChatID: 1, MsgID: msg, ReplyToMsgID: 9, Action: action, ReceivedAt: tgT0.Add(at)}
 }
 
-// A stop before any Active arms the call again; the caller's Active buys
-// it; a second stop does not arm it again.
-func TestTGStopBeforeActiveRearms(t *testing.T) {
+// A stop loss in a trade ends the call, confirmed by the caller or not: a
+// later Active buys nothing.
+func TestTGStopEndsCall(t *testing.T) {
 	s := newTG(t)
+	exits := 0
+	s.SetOnEvent(func(_, e, _ string) {
+		if e == "EXIT" {
+			exits++
+		}
+	})
 	if sig := s.OnTick(tgTick("45001", 12100, time.Minute)); sig == nil || sig.Action != ActionBuy {
 		t.Fatalf("no entry on price: %+v", sig)
 	}
 	if sig := s.OnTick(tgTick("45001", 9900, 2*time.Minute)); sig == nil || sig.Action != ActionExit {
 		t.Fatalf("no stop exit: %+v", sig)
 	}
-	arms := s.Arms()
-	if len(arms) != 1 || !arms[0].NeedActive || !arms[0].ReArmed {
-		t.Fatalf("not re-armed: %+v", arms)
+	if exits != 1 || len(s.Arms()) != 0 {
+		t.Fatalf("%d exits, still waiting: %+v", exits, s.Arms())
 	}
-	if sig := s.OnTick(tgTick("45001", 12100, 3*time.Minute)); sig != nil {
-		t.Fatalf("re-armed call bought on price: %+v", sig)
+	if sig, _, err := s.FollowUp(tgWaitFollow(11, model.TGActivate, 3*time.Minute)); sig != nil || err == nil {
+		t.Fatalf("Active after the stop loss: %+v %v", sig, err)
 	}
-	sig, res, err := s.FollowUp(tgWaitFollow(11, model.TGActivate, 4*time.Minute))
-	if err != nil || res != "ACTIVE" && res != "ENTERED" {
-		t.Fatalf("Active: %s %v", res, err)
+	if sig := s.OnTick(tgTick("45001", 12100, 4*time.Minute)); sig != nil {
+		t.Fatalf("bought again: %+v", sig)
 	}
-	if sig == nil {
-		sig = s.OnTick(tgTick("45001", 12100, 5*time.Minute))
-	}
-	if sig == nil || sig.Action != ActionBuy {
-		t.Fatalf("no entry on Active: %+v", sig)
-	}
-	if sig := s.OnTick(tgTick("45001", 9900, 6*time.Minute)); sig == nil || sig.Action != ActionExit {
-		t.Fatalf("no second stop: %+v", sig)
-	}
-	if len(s.Arms()) != 0 {
-		t.Fatalf("armed a second time: %+v", s.Arms())
+}
+
+// With an exchange entry order: filled, a stop loss ends the call; not
+// filled, there was no trade and the call waits for the caller's Active.
+func TestTGStopBeforeFillWaitsForActive(t *testing.T) {
+	for _, filled := range []bool{true, false} {
+		s, _ := newPriceTG(t, false)
+		if sig := s.OnTick(tgTick("45001", 12000, time.Minute)); sig == nil {
+			t.Fatal("no entry on price")
+		}
+		if filled {
+			s.FillEntry(SideCall, 12000)
+		}
+		if sig := s.OnTick(tgTick("45001", 9900, 2*time.Minute)); sig == nil || sig.Action != ActionExit {
+			t.Fatalf("filled=%v: no exit %+v", filled, sig)
+		}
+		a := s.Arms()
+		if filled && len(a) != 0 || !filled && (len(a) != 1 || !a[0].NeedActive) {
+			t.Fatalf("filled=%v: arms %+v", filled, a)
+		}
 	}
 }
 
@@ -123,7 +136,7 @@ func TestTGWaitPriceConfirmedKept(t *testing.T) {
 	}
 }
 
-// No re-arm after the call's window, nor on a target exit.
+// No re-arm on a late stop, nor on a target exit.
 func TestTGNoRearmLateOrTarget(t *testing.T) {
 	s := newTG(t)
 	s.OnTick(tgTick("45001", 12100, time.Minute))

@@ -137,7 +137,7 @@ type TGArm struct {
 	StopNoted bool
 	// NeedActive: this call waits for the caller's Active even on a
 	// buy-on-price strategy (the caller said "Wait for price", or the
-	// trade bought on price stopped out before any Active).
+	// price fell to the stop before our entry order filled).
 	NeedActive bool `json:"need_active,omitempty"`
 	// ReArmed: the call was armed again after its first trade (one
 	// re-entry per call).
@@ -244,7 +244,7 @@ const (
 const TGWaitPriceEvent = "WAIT_PRICE"
 
 // TGConfirmedHeld: the caller confirmed a trade already bought on price.
-// Nothing is bought; a stop loss now ends the call (rearmForActive).
+// Nothing is bought; "Wait for price" no longer sells it (waitPrice).
 const TGConfirmedHeld = "CONFIRMED_IN_TRADE"
 
 // TGActiveWaitsPrice: the caller's confirmation names a price our premium
@@ -676,7 +676,7 @@ func (s *TelegramSignal) FollowUp(f model.TGFollowUp) (*Signal, string, error) {
 // activate applies the caller's confirmation ("Active" or a price post). A
 // waiting call buys on it, on a buy-on-price strategy too: the price or the
 // caller, whichever comes first. A trade already bought on price only
-// remembers it, so its stop loss ends the call. With an entry cap
+// remembers it, so "Wait for price" does not sell it. With an entry cap
 // it buys at once, in this same step, whatever premium our feed shows: the
 // caller's message is the signal. A confirmation naming a price our premium
 // has not reached waits for it (BuyAt). Else only a contract with no price yet waits,
@@ -1116,10 +1116,11 @@ func (s *TelegramSignal) OnTick(tick model.Tick) *Signal {
 		s.exitEvent(p, reason)
 		sig := s.exit(reason)
 		sig.ExitAtPaise, sig.ExitKind = at, kind
-		if kind == ExitAtStop {
-			// Bought on price and stopped before the caller confirmed:
-			// the caller's own entry may still come.
-			s.rearmForActive(p.Arm, now, "stopped out before the caller's Active")
+		if kind == ExitAtStop && p.Resting {
+			// The entry order never filled, so there was no trade: the
+			// caller's own entry may still come. A stop loss in a trade
+			// ends the call.
+			s.rearmForActive(p.Arm, now, "entry not filled, price at the stop")
 		}
 		return sig
 	}
@@ -1216,8 +1217,10 @@ func (s *TelegramSignal) waitsActive(a *TGArm) bool {
 	return s.cfg.WaitActive || a.NeedActive
 }
 
-// rearmForActive arms the call of a trade bought on price again, to wait
-// for the caller's Active for the rest of its arm window. Only on a
+// rearmForActive arms a call bought on price again, to wait for the
+// caller's Active for the rest of its arm window: after the caller's "Wait
+// for price", or when the price fell to the stop before the entry order
+// filled. A stop loss in a trade never comes here. Only on a
 // buy-on-price strategy, only when the trade was not confirmed, and once
 // per call. The caller holds s.mu and has cleared s.pos.
 func (s *TelegramSignal) rearmForActive(a TGArm, now time.Time, why string) {

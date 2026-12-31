@@ -114,3 +114,21 @@ func TestReArmedActiveUnreplied(t *testing.T) {
 		t.Fatalf("follow-ups %v", got)
 	}
 }
+
+// After a stop loss the call is over: the caller's Active is not sent, as a
+// reply or not.
+func TestActiveAfterStopLossNotSent(t *testing.T) {
+	for _, m := range []inMsg{reply(3, 1, "Active"), msg(3, "Active"), reply(3, 1, "Active 191")} {
+		r := &scriptReader{res: agreeing}
+		h, s, _ := newPipeline(t, r, true)
+		h.r.dispatch(msg(1, realCall), tNow)
+		h.r.waitIdle()
+		h.ctxs.outcome("42:1", TGEventEntered, tNow)
+		h.ctxs.outcome("42:1", TGEventExit, tNow.Add(time.Millisecond))
+		h.r.dispatch(m, tNow.Add(time.Second))
+		h.r.waitIdle()
+		if got := s.actions(); len(got) != 0 {
+			t.Fatalf("%q sent %v", m.Text, got)
+		}
+	}
+}

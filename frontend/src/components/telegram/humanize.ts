@@ -98,6 +98,7 @@ const RULES: Record<string, Rule[]> = {
             `Waiting for the caller to confirm (Active) on ${contract(m[1])}: entry ${entryText(m[2], m[3])}, stop loss ${rupees(m[4])}. Waits up to ${duration(m[6])}, then drops. Read by: ${SOURCE[m[5]] ?? m[5]}.`],
         [/^(\S+) above (\d+)(?: to (\d+))? SL (\d+) \((\w+)\), waits (\S+)$/, m =>
             `Watching ${contract(m[1])}. Buy when the price goes above ${rupees(m[2])}${m[3] ? ` (at most ${rupees(m[3])})` : ''}; stop loss ${rupees(m[4])}. Waits up to ${duration(m[6])}. Read by: ${SOURCE[m[5]] ?? m[5]}.`],
+        [/^entry not filled, price at the stop: waits for the caller's Active until (\S+)$/, m => `Not bought: the price fell to the stop loss before the order filled. Bought only if the caller posts "Active" or a price before ${m[1]}.`],
         [/waits for the caller's Active until (\S+)$/, m => `Sold. Bought again only if the caller posts "Active" or a price before ${m[1]}.`],
         [/^the caller replied to the replaced call$/, () => 'The caller replied to this call, so it is active again.'],
     ],

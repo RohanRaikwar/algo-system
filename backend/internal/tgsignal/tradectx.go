@@ -558,7 +558,7 @@ func (cs *contexts) addPrice(tc *tradeCtx, m inMsg, price int64) bool {
 
 // canActivate: an activate would still mean something: it buys a waiting
 // call, or confirms a trade bought on price (held, never confirmed), so
-// its stop loss ends the call. The caller holds
+// "Wait for price" does not sell it. The caller holds
 // cs.mu.
 func (tc *tradeCtx) canActivate() bool {
 	return !tc.confirmSent && !tc.active && !tc.closed
