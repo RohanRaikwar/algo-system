@@ -41,7 +41,7 @@ func (oe *OrderExecutor) checkRestoredExit(sig model.Signal, posKey string, qty 
 	start := time.Now()
 	book, err := oe.readOrderBook()
 	if err != nil {
-		oe.alertf("EXIT %s after a restart waits: order book unreadable (%v), and a SELL may have gone out before it — retrying", posKey, err)
+		oe.exitAlertf(posKey, "EXIT %s after a restart waits: order book unreadable (%v), and a SELL may have gone out before it — retrying", posKey, err)
 		oe.scheduleExitRetry(sig)
 		return 0
 	}
@@ -61,7 +61,7 @@ func (oe *OrderExecutor) checkRestoredExit(sig model.Signal, posKey string, qty 
 	}
 	held, err := oe.brokerNetQty(rec.Symbol, rec.Token)
 	if err != nil {
-		oe.alertf("EXIT %s after a restart waits: positions unreadable (%v) — retrying", posKey, err)
+		oe.exitAlertf(posKey, "EXIT %s after a restart waits: positions unreadable (%v) — retrying", posKey, err)
 		oe.scheduleExitRetry(sig)
 		return 0
 	}
@@ -111,7 +111,7 @@ func (oe *OrderExecutor) untrackedSell(book map[string]any, rec OrderRecord) str
 			continue
 		}
 		id := toStr(row["orderid"])
-		if id == "" || known[id] || known["tag:"+toStr(row["ordertag"])] {
+		if id == "" || known[id] || known["tag:"+toStr(row["ordertag"])] || known["tag:"+strings.TrimSuffix(toStr(row["ordertag"]), "R")] {
 			continue
 		}
 		if !parseFillRow(row).terminal() {

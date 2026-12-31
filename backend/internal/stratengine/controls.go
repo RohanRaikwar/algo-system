@@ -339,6 +339,7 @@ func (svc *Service) startOrderStream(ctx context.Context) {
 // wireAlerts routes executor and engine alerts to operatorAlert.
 func (svc *Service) wireAlerts() {
 	svc.orderExecutor.SetAlerter(svc.operatorAlert)
+	svc.orderExecutor.SetMarketOpen(func() bool { return markethours.IsMarketOpen(time.Now()) })
 	svc.tfEngine.OnExitDropped = func(sig strategy.Signal) {
 		svc.operatorAlert("DROPPED EXIT " + sig.StrategyName + " " + string(sig.Side) + " — signal channel full; position may still be open")
 	}

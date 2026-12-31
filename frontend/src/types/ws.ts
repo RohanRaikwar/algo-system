@@ -108,6 +108,7 @@ export interface ServerIPTest {
     message: string;
     ip: string;  // the address tested
     at: string;  // RFC3339
+    ms?: number; // send to answer; absent when Angel gave none
 }
 
 /** One real order's send→ack time. */

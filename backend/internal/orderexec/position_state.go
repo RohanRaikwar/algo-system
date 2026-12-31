@@ -269,7 +269,8 @@ func (oe *OrderExecutor) sendDeferredExit(sig model.Signal) {
 	}
 	oe.updateEntry(posKey, func(r *OrderRecord) { r.ExitRequested = false })
 	if !oe.liveSession() {
-		oe.alertf("deferred EXIT for %s %s cannot be sent: no live broker session — close manually", posKey, rec.Symbol)
+		oe.alertf("deferred EXIT for %s %s cannot be sent: no live broker session — retrying", posKey, rec.Symbol)
+		oe.scheduleExitRetry(sig)
 		return
 	}
 	exit := sig
@@ -517,12 +518,16 @@ func (oe *OrderExecutor) ResumeSettlement() {
 		if tag, ok := strings.CutPrefix(rec.ExitOrderID, "tag:"); ok {
 			exitID, match = "", matchByTags(tag, retryTag(tag))
 		}
+		match = oe.adoptOpenSell(posKey, rec.ExitOrderID, rec.Symbol, rec.Token, rec.Quantity, match)
 		oe.pollOrderAsync(posKey, "restored SELL "+rec.ExitOrderID, exitID, match,
 			func(orderID string, f fillResult) {
 				oe.applyExitResult(sig, orderID, f)
 			}, func() {
 				oe.updateEntry(posKey, func(r *OrderRecord) { r.ExitOrderID = "" })
 				oe.rearmStop(posKey)
+				if tag, ok := strings.CutPrefix(rec.ExitOrderID, "tag:"); ok {
+					oe.noteLostSell(posKey, tag)
+				}
 				oe.alertf("restored EXIT for %s never reached broker — position still OPEN, retrying the exit", posKey)
 				oe.scheduleExitRetry(sig)
 			})
@@ -539,13 +544,13 @@ func (oe *OrderExecutor) applyExitResult(sig model.Signal, orderID string, f fil
 	case f.Rejected():
 		oe.updateEntry(posKey, func(r *OrderRecord) { r.ExitOrderID = "" })
 		oe.rearmStop(posKey)
-		oe.alertf("EXIT %s %s by broker (%s) — %s position still OPEN, retrying the exit", orderID, f.Status, f.Text, rec.Symbol)
+		oe.exitAlertf(posKey, "EXIT %s %s by broker (%s) — %s position still OPEN, retrying the exit", orderID, f.Status, f.Text, rec.Symbol)
 		oe.scheduleExitRetry(sig)
 	case f.Partial() && f.FilledQty < rec.Quantity:
 		left := rec.Quantity - f.FilledQty
 		oe.updateEntry(posKey, func(r *OrderRecord) { r.ExitOrderID = ""; r.Quantity = left })
 		oe.rearmStop(posKey)
-		oe.alertf("EXIT %s only partly filled (%d of %d) — %d of %s still OPEN; paired GTTs still sized %d, retrying the rest",
+		oe.exitAlertf(posKey, "EXIT %s only partly filled (%d of %d) — %d of %s still OPEN; paired GTTs still sized %d, retrying the rest",
 			orderID, f.FilledQty, rec.Quantity, left, rec.Symbol, rec.Quantity)
 		oe.reportFill(sig, "SELL", oe.fillPriceOr(f, rec.Token), f.FilledQty, true)
 		oe.scheduleExitRetry(sig)
@@ -562,91 +567,6 @@ func (oe *OrderExecutor) fillPriceOr(f fillResult, token string) int64 {
 		return f.AvgPricePaise
 	}
 	return oe.GetLTP(token)
-}
-
-// exitRetryDelays spaces automatic resends of a real exit that failed, was
-// rejected, or only partly filled. The strategy has already gone flat on
-// its exit signal, so without a resend nothing would close the position
-// but its GTT stop loss.
-var exitRetryDelays = []time.Duration{5 * time.Second, 15 * time.Second, 30 * time.Second, 60 * time.Second}
-
-// scheduleExitRetry resends the exit for sig's position after the next
-// delay in exitRetryDelays, and alerts once they are used up.
-func (oe *OrderExecutor) scheduleExitRetry(sig model.Signal) {
-	posKey := oe.positionKey(sig)
-	oe.mu.Lock()
-	n := oe.exitRetries[posKey]
-	if n >= len(exitRetryDelays) {
-		oe.mu.Unlock()
-		oe.alertf("EXIT for %s still not done after %d automatic retries — position OPEN, close manually", posKey, n)
-		return
-	}
-	oe.exitRetries[posKey] = n + 1
-	oe.mu.Unlock()
-
-	delay := exitRetryDelays[n]
-	log.Printf("%s 🔁 exit retry %d/%d for %s in %s", oe.logPrefix(), n+1, len(exitRetryDelays), posKey, delay)
-	go func() {
-		select {
-		case <-time.After(delay):
-		case <-oe.stopCh:
-			log.Printf("%s 🔁 exit retry %d for %s not sent: shutting down (the next start reconciles it)", oe.logPrefix(), n+1, posKey)
-			return
-		}
-		kl := oe.keyLock(posKey)
-		kl.Lock()
-		if oe.stopping() {
-			kl.Unlock()
-			return
-		}
-		oe.retryExitLocked(sig, n+1)
-		kl.Unlock()
-		oe.notifyState()
-	}()
-}
-
-// retryExitLocked resends a real exit if the position is still open and
-// nothing else is closing it. The broker's net position decides the size,
-// so a position closed another way (GTT, by hand) is finalised instead of
-// sold short. Caller holds the position lock.
-func (oe *OrderExecutor) retryExitLocked(sig model.Signal, attempt int) {
-	prefix := oe.logPrefix()
-	posKey := oe.positionKey(sig)
-	rec, ok := oe.entry(posKey)
-	if !ok || !rec.Real || rec.Pending || rec.ExitOrderID != "" {
-		return // closed, still settling (its deferred exit covers it), or another exit in flight
-	}
-	if !oe.liveSession() {
-		oe.alertf("exit retry for %s: no live broker session", posKey)
-		oe.scheduleExitRetry(sig)
-		return
-	}
-	held, err := oe.brokerNetQty(rec.Symbol, rec.Token)
-	switch {
-	case err != nil:
-		log.Printf("%s ⚠️  exit retry for %s: broker positions unreadable: %v", prefix, posKey, err)
-		oe.scheduleExitRetry(sig)
-		return
-	case held < 0:
-		oe.alertf("exit retry for %s: broker shows %s SHORT %d — not selling; check manually", posKey, rec.Symbol, held)
-		return
-	case held == 0:
-		log.Printf("%s ✅ exit retry for %s: broker already flat — closing", prefix, posKey)
-		oe.finalizeExit(sig)
-		oe.reportFill(sig, "SELL", oe.GetLTP(rec.Token), rec.Quantity, true)
-		return
-	}
-	qty := rec.Quantity
-	if held < qty {
-		qty = held
-	}
-	exit := sig
-	exit.Action = model.ActionExit
-	exit.SignalTS = time.Time{}
-	exit.Reason = fmt.Sprintf("automatic exit retry %d", attempt)
-	key := generateIdempotencyKey(exit)
-	log.Printf("%s ▶️  exit retry %d for %s: SELL %d %s", prefix, attempt, posKey, qty, rec.Symbol)
-	oe.executeReal(exit, posKey, "SELL", rec.Token, rec.Symbol, oe.GetLTP(rec.Token), qty, key)
 }
 
 // SetIntentPersister registers fn to save executor state synchronously
