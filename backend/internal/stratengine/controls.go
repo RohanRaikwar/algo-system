@@ -140,6 +140,8 @@ func (svc *Service) startMetrics() func() {
 			snap.Arming = svc.live.arming.Load()
 			snap.ArmError = svc.armError()
 			snap.CanArm = svc.hasAngelCreds()
+			ip := svc.serverIP.snapshot(registeredIP())
+			snap.ServerIP = &ip
 			snap.UpdatedAt = metrics.Stamp()
 			data, err := json.Marshal(snap)
 			if err != nil {

@@ -12,8 +12,14 @@ export function rupees(paise: number | string): string {
     return `₹${(n / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
-/** "NIFTY01DEC2625800PE" → "NIFTY 25800 PE (1 Dec)". Other symbols as they are. */
+/**
+ * "NIFTY01DEC2625800PE" → "NIFTY 25800 PE (1 Dec)"; a monthly BSE symbol has
+ * year and month but no day: "SENSEX26DEC81800PE" → "SENSEX 81800 PE (Dec 2026)".
+ * Other symbols as they are.
+ */
 export function contract(sym: string): string {
+    const bse = /^(SENSEX|BANKEX)(\d{2})([A-Z]{3})(\d+)(CE|PE)$/.exec(sym);
+    if (bse) return `${bse[1]} ${bse[4]} ${bse[5]} (${bse[3][0]}${bse[3].slice(1).toLowerCase()} 20${bse[2]})`;
     const m = /^([A-Z]+?)(\d{2})([A-Z]{3})(\d{2})(\d+)(CE|PE)$/.exec(sym);
     if (!m) return sym;
     const month = m[3][0] + m[3].slice(1).toLowerCase();
@@ -62,8 +68,11 @@ export const STEP: Record<string, string> = {
     TARGETS_SET: 'Targets set',
     ENTRY_MODIFIED: 'Entry modified',
     EXIT: 'Sold',
+    BOOK_SKIPPED: 'No profit to book',
     SL_RAISED: 'Stop raised',
     LEVELS_SET: 'Levels set',
+    LEVELS_MISSING: 'Waiting for levels',
+    LEVELS_READY: 'Levels given',
     DROPPED: 'Cancelled',
     SUPERSEDED: 'Replaced',
     REFUSED: 'Refused',
@@ -114,6 +123,8 @@ const RULES: Record<string, Rule[]> = {
             `Not bought: the price fell to ${rupees(m[1])}, below the stop loss ${rupees(m[2])}, before it reached the entry ${rupees(m[3])}.`],
         [/^expired: no Active from the caller within (\S+) \(entry (\d+)\)$/, m =>
             `Dropped: the caller did not confirm (Active) within ${duration(m[1])}. Entry was ${rupees(m[2])}.`],
+        [/^expired: no (stop loss and target|stop loss|target) from the caller within (\S+) \(entry (\d+)\)$/, m =>
+            `Not bought: the caller did not give a ${m[1]} within ${duration(m[2])} (entry ${rupees(m[3])}).`],
         [/^expired: no entry (\d+) within (\S+)$/, m =>
             `Not bought: the price did not reach the entry ${rupees(m[1])} within ${duration(m[2])}.`],
         [/^missed: premium (\d+) more than (\d+)% above entry (\d+)( when Active)?$/, m =>
@@ -121,6 +132,16 @@ const RULES: Record<string, Rule[]> = {
         [/^premium (\d+) at stop (\d+) when Active$/, m =>
             `Not bought: the price ${rupees(m[1])} was at the stop loss ${rupees(m[2])} when the caller said Active.`],
         [/^TG CALLER (\w+) msg=(\S+)$/, m => `Not bought: the caller's message said ${m[1].toLowerCase().replace(/_/g, ' ')}.`],
+    ],
+    LEVELS_MISSING: [
+        [/^waiting for the caller's (.+)$/, m =>
+            `This call does not give a ${m[1]}. This channel needs ${m[1].includes(' and ') ? 'them' : 'it'}, so we wait for the caller to post ${m[1].includes(' and ') ? 'them' : 'it'}.`],
+        [/^caller (\S+) says Active: waiting for the caller's (.+)$/, m =>
+            `The caller confirmed the call, but it still has no ${m[2]}. We buy as soon as the caller posts ${m[2].includes(' and ') ? 'them' : 'it'}.`],
+    ],
+    LEVELS_READY: [
+        [/^stop (\d+) targets \[([\d ]*)\]$/, m =>
+            `The caller gave the missing levels: stop loss ${rupees(m[1])}${m[2].trim() ? `, targets ${m[2].trim().split(/\s+/).map(rupees).join(', ')}` : ''}.`],
     ],
     ENTERED: [
         [/^(\S+) premium=(\d+) sl=(\d+) target=(\d+) targets=\[([\d ]*)\] lots=(\d+)$/, m => {
@@ -147,7 +168,15 @@ const RULES: Record<string, Rule[]> = {
             `Stop loss hit: the price fell to ${rupees(m[1])}, at or below the stop ${rupees(m[2])} (bought at ${rupees(m[3])}).`],
         [/^TG (RAISED|MANUAL) STOP premium=(\d+) stop=(\d+) entry=(\d+) best=(\d+)$/, m =>
             `${m[1] === 'RAISED' ? 'Raised' : 'Hand-set'} stop hit: the price fell to ${rupees(m[2])}, at or below the stop ${rupees(m[3])} (bought at ${rupees(m[4])}, best ${rupees(m[5])}).`],
+        [/^TG CALLER book small profit premium=(\d+) entry=(\d+) msg=(\S+)$/, m =>
+            `The caller advised to book a small profit: sold at about ${rupees(m[1])} (bought at ${rupees(m[2])}).`],
         [/^TG CALLER (\w+) msg=(\S+)$/, m => `Sold because the caller's message said ${m[1].toLowerCase().replace(/_/g, ' ')}.`],
+    ],
+    BOOK_SKIPPED: [
+        [/^premium (\d+) not above entry (\d+), stop (\d+) kept, caller (\S+)$/, m =>
+            `The caller advised to book a small profit, but the price ${rupees(m[1])} is not above our buy price ${rupees(m[2])}. Trade kept, stop loss ${rupees(m[3])}.`],
+        [/^not bought yet, caller (\S+)$/, () => 'The caller advised to book a small profit, but this call is not bought yet. It keeps waiting.'],
+        [/^entry order not filled yet, caller (\S+)$/, () => 'The caller advised to book a small profit, but our buy order is not filled yet. It keeps waiting.'],
     ],
     ENTRY_REFUSED: [
         [/^not filled: TG TARGET premium=(\d+) target=(\d+)\b.*$/, m =>

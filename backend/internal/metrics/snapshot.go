@@ -66,8 +66,42 @@ type OrderSnapshot struct {
 	Arming    bool   `json:"arming,omitempty"`
 	ArmError  string `json:"arm_error,omitempty"`
 	CanArm    bool   `json:"can_arm"`
-	UpdatedAt string `json:"updated_at"`
+	// ServerIP is the address stratengine's orders leave from.
+	ServerIP  *ServerIPSnapshot `json:"server_ip,omitempty"`
+	UpdatedAt string            `json:"updated_at"`
 }
+
+// ServerIPSnapshot is the server's outgoing public IP, which must be the
+// one registered with Angel for API orders.
+type ServerIPSnapshot struct {
+	IP         string `json:"ip"`                   // "" until the first lookup worked
+	Registered string `json:"registered,omitempty"` // ANGEL_CLIENT_PUBLIC_IP
+	Previous   string `json:"previous,omitempty"`   // the address before the last change
+	ChangedAt  string `json:"changed_at,omitempty"` // RFC3339
+	CheckedAt  string `json:"checked_at,omitempty"` // RFC3339, last good lookup
+	Error      string `json:"error,omitempty"`      // why the last lookup failed
+	// Test is the last dashboard test of the address with Angel.
+	Test *ServerIPTest `json:"test,omitempty"`
+}
+
+// Results of a ServerIPTest.
+const (
+	IPAccepted = "accepted" // Angel took an order request from the address
+	IPRefused  = "refused"  // Angel named the address as the reason
+	IPUnclear  = "unclear"  // anything else
+)
+
+// ServerIPTest is Angel's answer to a cancel of an order that does not
+// exist, sent to learn whether it takes order requests from this address.
+type ServerIPTest struct {
+	Result  string `json:"result"`
+	Message string `json:"message"` // Angel's words, or why there are none
+	IP      string `json:"ip"`      // the address tested
+	At      string `json:"at"`      // RFC3339
+}
+
+// Matches reports whether the address is the registered one.
+func (s ServerIPSnapshot) Matches() bool { return s.IP != "" && s.IP == s.Registered }
 
 // PlaceAckSample is one real order's send→ack time.
 type PlaceAckSample struct {

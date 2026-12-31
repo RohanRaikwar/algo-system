@@ -150,16 +150,22 @@ func (svc *Service) applyTGFollowUp(ctx context.Context, f model.TGFollowUp, now
 		svc.tfEngine.SendSignal(*sig)
 		return // handleSignal saves the position
 	}
-	if tg := svc.tgForChat(f.ChatID); f.Action == model.TGActivate && tg.AwaitsPrice(key) {
-		// No price of the contract yet: its first tick checks the call and
-		// buys. A feed that stays silent does not block the caller's signal.
-		time.AfterFunc(strategy.TGPriceWait, func() {
-			if sig := tg.BuyUnpriced(key, svc.now()); sig != nil {
-				svc.tfEngine.SendSignal(*sig)
-			}
-		})
-	}
+	svc.buyWithoutPrice(svc.tgForChat(f.ChatID), key)
 	svc.saveTGPosition(ctx, svc.tgForChat(f.ChatID).Name())
+}
+
+// buyWithoutPrice covers a confirmed call whose contract has no price yet:
+// its first tick checks the call and buys. A feed that stays silent does not
+// block the caller's signal.
+func (svc *Service) buyWithoutPrice(tg *strategy.TelegramSignal, key string) {
+	if !tg.AwaitsPrice(key) {
+		return
+	}
+	time.AfterFunc(strategy.TGPriceWait, func() {
+		if sig := tg.BuyUnpriced(key, svc.now()); sig != nil {
+			svc.tfEngine.SendSignal(*sig)
+		}
+	})
 }
 
 // observeTGStages records the Telegram stages of a call or follow-up:
@@ -328,6 +334,9 @@ func (svc *Service) armTGSignal(ctx context.Context, call model.TGSignal, now ti
 		// The caller edited the call before our entry filled: cancel that
 		// entry (exit of a resting order) and wait for a new Active.
 		svc.tfEngine.SendSignal(*sig)
+		if m := tg.MissingLevels(call.Key()); m != "" {
+			svc.publishTGOutcome(ctx, call.Key(), strategy.TGLevelsMissing, strategy.WaitingForLevels(m))
+		}
 		svc.startPastCheck(ctx, call.Key(), prof.FNOExchange, info.Token)
 		log.Printf("[stratengine] ✏️ telegram call %s edited before fill: entry cancelled, %s waits for Active", call.Key(), info.Symbol)
 		return strategy.TGReplaced, nil
@@ -352,6 +361,10 @@ func (svc *Service) armTGSignal(ctx context.Context, call model.TGSignal, now ti
 		svc.publishTGOutcome(ctx, call.Key(), res, detail)
 	}
 	log.Printf("[stratengine] 📨 telegram call %s %s: %s", call.Key(), res, detail)
+	if m := tg.MissingLevels(call.Key()); m != "" {
+		svc.publishTGOutcome(ctx, call.Key(), strategy.TGLevelsMissing, strategy.WaitingForLevels(m))
+	}
+	svc.buyWithoutPrice(tg, call.Key()) // an edit gave a confirmed call its levels
 	if res != strategy.TGSLRaised && res != strategy.TGSuperseded {
 		svc.startPastCheck(ctx, call.Key(), prof.FNOExchange, info.Token)
 	}

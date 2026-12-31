@@ -11,9 +11,10 @@ import (
 
 // makePositionCommandHandler handles POST /api/positions/command: a
 // dashboard edit of an open position (move stop/target, exit). It only
-// checks the shape and forwards it; stratengine decides, and refuses
-// real-order strategies.
-func makePositionCommandHandler(publish func(ctx context.Context, payload string) error) http.HandlerFunc {
+// checks the shape and forwards it; stratengine decides. loginOn: the
+// gateway has TG_ADMIN_PIN, so AuthGate let only a logged-in user through;
+// stratengine sells a real trade only with that.
+func makePositionCommandHandler(loginOn bool, publish func(ctx context.Context, payload string) error) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		SetCORS(w, r)
 		w.Header().Set("Content-Type", "application/json")
@@ -35,7 +36,7 @@ func makePositionCommandHandler(publish func(ctx context.Context, payload string
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		cmd.TS = time.Now()
+		cmd.TS, cmd.LoggedIn = time.Now(), loginOn
 		b, _ := json.Marshal(cmd)
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 		defer cancel()

@@ -24,6 +24,32 @@ type chatSet struct {
 	// price: chats that buy on price, no caller confirmation
 	// (TGChannel.BuyOnPrice).
 	price atomic.Pointer[map[int64]bool]
+	// needSL, needTarget: chats whose calls are bought only with the
+	// caller's own stop / target (TGChannel.NeedSL, NeedTarget).
+	needSL, needTarget atomic.Pointer[map[int64]bool]
+}
+
+func (c *chatSet) needs(id int64) (sl, target bool) {
+	if m := c.needSL.Load(); m != nil {
+		sl = (*m)[id]
+	}
+	if m := c.needTarget.Load(); m != nil {
+		target = (*m)[id]
+	}
+	return sl, target
+}
+
+func (c *chatSet) setNeeds(sl, target []int64) {
+	c.needSL.Store(idSet(sl))
+	c.needTarget.Store(idSet(target))
+}
+
+func idSet(ids []int64) *map[int64]bool {
+	m := make(map[int64]bool, len(ids))
+	for _, id := range ids {
+		m[id] = true
+	}
+	return &m
 }
 
 // buysOnPrice reports a chat the dashboard marks buy-on-price.
@@ -34,13 +60,7 @@ func (c *chatSet) buysOnPrice(id int64) bool {
 	return false
 }
 
-func (c *chatSet) setPrice(ids []int64) {
-	m := make(map[int64]bool, len(ids))
-	for _, id := range ids {
-		m[id] = true
-	}
-	c.price.Store(&m)
-}
+func (c *chatSet) setPrice(ids []int64) { c.price.Store(idSet(ids)) }
 
 func newChatSet(ids []int64) *chatSet {
 	c := &chatSet{}
@@ -55,13 +75,7 @@ func (c *chatSet) has(id int64) bool {
 	return false
 }
 
-func (c *chatSet) set(ids []int64) {
-	m := make(map[int64]bool, len(ids))
-	for _, id := range ids {
-		m[id] = true
-	}
-	c.p.Store(&m)
-}
+func (c *chatSet) set(ids []int64) { c.p.Store(idSet(ids)) }
 
 // ids is the followed chats, sorted.
 func (c *chatSet) ids() []int64 {
@@ -219,14 +233,21 @@ func (svc *Service) applyChannels(raw string) {
 		return
 	}
 	ids := make([]int64, len(list))
-	var price []int64
+	var price, needSL, needTarget []int64
 	for i, c := range list {
 		ids[i] = c.ChatID
 		if c.BuyOnPrice {
 			price = append(price, c.ChatID)
 		}
+		if c.NeedSL {
+			needSL = append(needSL, c.ChatID)
+		}
+		if c.NeedTarget {
+			needTarget = append(needTarget, c.ChatID)
+		}
 	}
 	svc.h.chats.setPrice(price)
+	svc.h.chats.setNeeds(needSL, needTarget)
 	slices.Sort(ids)
 	if slices.Equal(ids, svc.h.chats.ids()) {
 		return

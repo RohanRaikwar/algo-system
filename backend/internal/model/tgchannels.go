@@ -33,6 +33,11 @@ type TGChannel struct {
 	// (park them and arm at the next session's open). Default off: a
 	// next-day call on a channel without this is refused, not traded.
 	BTST bool `json:"btst,omitempty"`
+	// NeedSL / NeedTarget: buy only calls whose stop loss / target the
+	// caller gave. One on our default ("SL VIP") waits, unbought, until the
+	// caller posts the level. Default off: our defaults are used.
+	NeedSL     bool `json:"need_sl,omitempty"`
+	NeedTarget bool `json:"need_target,omitempty"`
 	// Live: this channel's calls place real Angel orders. Default off
 	// (paper). Real money moves only with this AND STRAT_LIVE_ORDERS=true
 	// AND a healthy broker session; STRAT_LIVE_STRATEGIES still names

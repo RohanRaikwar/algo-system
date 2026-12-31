@@ -26,11 +26,11 @@ import (
 // the LLM read an exit.
 func exitLike(text string, res LLMResult) bool {
 	r := lexicon.Read(text)
-	if r.Has(lexicon.KindExit) || r.Has(lexicon.KindSLHit) || r.Has(lexicon.KindAllTargets) || saysExit(text) {
+	if r.Has(lexicon.KindExit) || r.Has(lexicon.KindSLHit) || r.Has(lexicon.KindAllTargets) || saysExit(text) || saysSafeBook(text) {
 		return true
 	}
 	switch res.Action {
-	case "exit", "sl_hit", "target_hit":
+	case "exit", "sl_hit", "target_hit", "safe_book":
 		return true
 	}
 	return false

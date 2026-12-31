@@ -9,6 +9,7 @@ import { Spinner } from '@/components/ui/spinner';
 import { Switch } from '@/components/ui/switch';
 import { useWSStore } from '../../store/useWSStore';
 import { errorText } from './classes';
+import { ServerIp } from './ServerIp';
 
 const cardTitle = 'text-[1rem] font-semibold';
 const cardDesc = 'mt-[4px] max-w-[60ch] text-sg-muted text-[0.86rem] leading-[1.5]';
@@ -161,6 +162,7 @@ export function TradingSettingsTab() {
                                             ? <><CheckCircle size={16} /> Paper only. The Angel session stays up for any open real position.</>
                                             : <><CheckCircle size={16} /> Paper only. No real order can be sent.</>}
                 </Alert>
+                <ServerIp ip={orders?.server_ip} />
                 {confirmReal && (
                     <div className="flex items-center gap-[10px] flex-wrap mt-[12px] p-[12px] border border-solid border-sg-line rounded-ctrl bg-sg-surface text-[0.86rem]">
                         <p className="flex-[1_1_260px] text-sg-text-2">Turn real orders on? Calls of channels switched Live will spend real money.</p>

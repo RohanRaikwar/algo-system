@@ -15,8 +15,8 @@ const (
 // PositionCommandChannel. Levels are paise; a zero level is left
 // unchanged and -1 removes it (index stop, index target, index trail,
 // premium target). IndexTrail is a distance: the index stop follows the
-// 1m close at that many paise. Real-order strategies are refused by
-// stratengine.
+// 1m close at that many paise. For a real-order strategy stratengine takes
+// only an exit, of a logged-in user.
 type PositionCommand struct {
 	Strategy    string    `json:"strategy"`
 	Side        string    `json:"side"` // CALL or PUT
@@ -28,6 +28,9 @@ type PositionCommand struct {
 	FNOSL       int64     `json:"fno_sl,omitempty"`
 	FNOTarget   int64     `json:"fno_target,omitempty"`
 	TS          time.Time `json:"ts"`
+	// LoggedIn is set by the gateway, never by the browser: the request
+	// passed the dashboard login. A real trade is sold only with it.
+	LoggedIn bool `json:"logged_in,omitempty"`
 }
 
 // Validate checks the action and the levels.

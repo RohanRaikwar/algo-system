@@ -215,3 +215,20 @@ func TestPendingExitBeforeItsBuyRan(t *testing.T) {
 		t.Fatalf("%d pending exits left", n)
 	}
 }
+
+// "Book small profit" sold the trade while it was in profit; a restart
+// before the order ran sends that sale again, whatever the price is then.
+func TestPendingSafeBookSurvivesCrash(t *testing.T) {
+	ctx := context.Background()
+	a := pendHeld(t)
+	a.tgByName(strategy.TelegramSignalName).OnTick(model.Tick{Exchange: "NFO", Token: "CE24500", Price: 12500, EventTS: pendNow.Add(2 * time.Minute)})
+	// The saved trade still has the buy price as its last price.
+	a.applyTGFollowUp(ctx, pendExit("safe_book"), pendNow)
+	if got := queued(a); len(got) != 1 || got[0].Action != strategy.ActionExit {
+		t.Fatalf("no exit: %+v", got)
+	}
+	b := pendService(t, a, pendNow.Add(5*time.Minute))
+	if got := queued(b); len(got) != 1 || got[0].Action != strategy.ActionExit {
+		t.Fatalf("exit not sent again: %+v", got)
+	}
+}

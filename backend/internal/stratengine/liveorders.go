@@ -50,8 +50,10 @@ type liveOrderPayload struct {
 	TargetPrice     int64                 `json:"target_price,omitempty"`
 	IndexStop       int64                 `json:"index_stop,omitempty"`
 	IndexTarget     int64                 `json:"index_target,omitempty"`
-	Manual          bool                  `json:"manual,omitempty"` // index levels moved by hand
-	Real            bool                  `json:"real,omitempty"`   // real orders: read-only on the dashboard
+	Manual          bool                  `json:"manual,omitempty"`     // index levels moved by hand
+	Real            bool                  `json:"real,omitempty"`       // real orders: only Sell now on the dashboard
+	RealEntry       bool                  `json:"real_entry,omitempty"` // this trade was bought at the broker (false: paper)
+	Qty             int64                 `json:"qty,omitempty"`        // units held, for the Sell now question
 	Leg             string                `json:"leg,omitempty"`
 	Strike          int64                 `json:"strike,omitempty"`
 	Short           bool                  `json:"short,omitempty"`
@@ -318,6 +320,9 @@ func (svc *Service) liveOrderPayload(strategyName string, side strategy.Position
 // and any hand-set premium stop to a single-leg order.
 func (svc *Service) addPositionLevels(p *liveOrderPayload) {
 	p.Real = svc.isRealStrategy(p.StrategyName)
+	if rec, ok := svc.orderExecutor.GetEntryOrder(p.StrategyName, p.Side); ok && rec.Token == svc.unqualifyToken(p.FNOToken) {
+		p.Qty, p.RealEntry = rec.Quantity, rec.Real
+	}
 	if strategy.IsTelegramStrategy(p.StrategyName) {
 		svc.addTGLevels(p)
 	}

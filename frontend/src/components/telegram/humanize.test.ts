@@ -7,6 +7,9 @@ group('helpers', () => {
         expect(rupees(123456)).toBe('₹1,234.56');
         expect(contract('NIFTY01DEC2625800PE')).toBe('NIFTY 25800 PE (1 Dec)');
         expect(contract('SENSEX26N0564600CE')).toBe('SENSEX26N0564600CE');
+        // Monthly BSE symbols: year, month, strike (no day).
+        expect(contract('SENSEX26DEC81800PE')).toBe('SENSEX 81800 PE (Dec 2026)');
+        expect(contract('BANKNIFTY26JAN2757000CE')).toBe('BANKNIFTY 57000 CE (26 Jan)');
         expect(duration('1h30m0s')).toBe('1 h 30 min');
         expect(duration('90m')).toBe('90 min');
         expect(stepName('FIRST_TICK')).toBe('First price');
@@ -39,6 +42,31 @@ group('describe', () => {
         expect(describe('EXIT', 'TG TARGET premium=13210 target=13200 entry=10520')).toBe(
             'Sold at target: the price ₹132.10 reached the target ₹132.00 (bought at ₹105.20).');
         expect(describe('SL_RAISED', 'T1 hit → stop 10520 (was 10300)')).toBe('Stop loss moved from ₹103.00 to ₹105.20 (T1 hit).');
+    });
+
+    it('reads the advice to book a small profit', () => {
+        expect(describe('EXIT', 'TG CALLER book small profit premium=8800 entry=7265 msg=1:9')).toBe(
+            'The caller advised to book a small profit: sold at about ₹88.00 (bought at ₹72.65).');
+        expect(describe('BOOK_SKIPPED', 'premium 7000 not above entry 7265, stop 4000 kept, caller 1:9')).toBe(
+            'The caller advised to book a small profit, but the price ₹70.00 is not above our buy price ₹72.65. Trade kept, stop loss ₹40.00.');
+        expect(describe('BOOK_SKIPPED', 'not bought yet, caller 1:9')).toBe(
+            'The caller advised to book a small profit, but this call is not bought yet. It keeps waiting.');
+        expect(describe('BOOK_SKIPPED', 'entry order not filled yet, caller 1:9')).toBe(
+            'The caller advised to book a small profit, but our buy order is not filled yet. It keeps waiting.');
+        expect(stepName('BOOK_SKIPPED')).toBe('No profit to book');
+    });
+
+    it('reads a call that waits for its hidden levels', () => {
+        expect(describe('LEVELS_MISSING', "waiting for the caller's stop loss and target")).toBe(
+            "This call does not give a stop loss and target. This channel needs them, so we wait for the caller to post them.");
+        expect(describe('LEVELS_MISSING', "caller 1:9 says Active: waiting for the caller's target")).toBe(
+            "The caller confirmed the call, but it still has no target. We buy as soon as the caller posts it.");
+        expect(describe('LEVELS_READY', 'stop 19000 targets [24000 26000]')).toBe(
+            'The caller gave the missing levels: stop loss ₹190.00, targets ₹240.00, ₹260.00.');
+        expect(describe('DROPPED', 'expired: no stop loss from the caller within 1h30m0s (entry 22000)')).toBe(
+            'Not bought: the caller did not give a stop loss within 1 h 30 min (entry ₹220.00).');
+        expect(stepName('LEVELS_MISSING')).toBe('Waiting for levels');
+        expect(stepName('LEVELS_READY')).toBe('Levels given');
     });
 
     it('keeps unknown text as it is', () => {

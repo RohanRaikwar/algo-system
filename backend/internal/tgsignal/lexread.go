@@ -2,6 +2,7 @@ package tgsignal
 
 import (
 	"regexp"
+	"strings"
 
 	"trading-systemv1/internal/model"
 	"trading-systemv1/internal/tgsignal/lexicon"
@@ -63,6 +64,37 @@ func saysWait(text string) bool {
 func saysExit(text string) bool {
 	return reFastExit.MatchString(text) || reExitAt.MatchString(text) ||
 		lexStrict(text, lexicon.KindExit, lexicon.KindSLHit, lexicon.KindAllTargets)
+}
+
+// reSafeBook is the caller's advice to take a small profit, over the words
+// of the whole post: "safe trade book small profit and safe day", "safe
+// trader can book", "book small profit", "small profit book kar lo". Only
+// these words: a number, a contract, a negation or "booked" (a result)
+// never matches. Half or some profit is partial booking, not this.
+var reSafeBook = func() *regexp.Regexp {
+	const (
+		who    = `safe (?:trade|trades|trader|traders|player|players)`
+		can    = `(?: (?:can|may|should|please|pls|now|ab|abhi))*`
+		do     = `(?: (?:karo|kare|karen|karlo|karle|(?:kar|kr) (?:lo|le|lena|do|dena|lijiye|sakte (?:h|he|hai|hain|ho))))?`
+		profit = `(?: (?:your|small|chota|chhota))*(?: profits?)?`
+		tail   = `(?: (?:here|now|abhi))?(?: (?:and )?(?:(?:be|stay|have a) )?safe(?: day)?)?`
+	)
+	return regexp.MustCompile(`^(?:` +
+		who + can + ` (?:book|exit)` + profit + do +
+		`|(?:` + who + can + ` )?(?:book (?:a |your )?small profits?|small profits? book)` + do +
+		`)` + tail + `$`)
+}()
+
+// reNotWord separates the words of a post.
+var reNotWord = regexp.MustCompile(`[^\p{L}\p{N}]+`)
+
+// saysSafeBook: the caller advises safe traders to take a small profit. We
+// sell only when the trade is in profit (strategy safeBook).
+func saysSafeBook(text string) bool {
+	if strings.Contains(text, "?") {
+		return false
+	}
+	return reSafeBook.MatchString(strings.TrimSpace(reNotWord.ReplaceAllString(strings.ToLower(text), " ")))
 }
 
 // saysCTC: stop to cost ("Sl ctc kar lena", "sl cost pe").

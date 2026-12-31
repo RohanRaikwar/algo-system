@@ -79,9 +79,17 @@ const (
 	// stratengine).
 	PositionCommandChannel = "cmd:position"
 
+	// IPCheckChannel asks stratengine to test whether Angel takes order
+	// requests from this server's IP (gateway → stratengine, no payload).
+	// It sends no order.
+	IPCheckChannel = "cmd:ipcheck"
+
 	// TGSignalChannel carries option calls parsed from Telegram group
 	// messages (tgsignal → stratengine), payload TGSignal.
 	TGSignalChannel = "cmd:tgsignal"
+	// ServerIPKey keeps stratengine's last outgoing public IP
+	// (metrics.ServerIPSnapshot), so a change is noticed after a restart.
+	ServerIPKey = "stratengine:serverip"
 	// TGPrepareChannel names a call tgsignal read but still checks with the
 	// LLM, payload TGSignal: stratengine streams its contract and reads its
 	// past candles meanwhile. Never a trade; a lost message only costs time.
