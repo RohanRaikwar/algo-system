@@ -1,6 +1,6 @@
 # Real orders: gaps found in the buy and sell path, and the fixes
 
-Status: not started. Audit date: 2026-12-31, branch `feat/tg-active-price`.
+Status: gaps 2 and 3 fixed (2026-12-31, `orderexec/exit_retry.go`, tested with the fake broker only). Gaps 1, 4, 5 and 6 are open. Gap 1 is avoided by a rule: sell only through our system, never in the Angel app. Audit date: 2026-12-31, branch `feat/tg-active-price`.
 
 Source for the Angel notice in gap 2: https://www.angelone.in/news/market-updates/what-s-changing-in-angel-one-s-smartapi-access-from-april-1-2026 (forum reply: https://smartapi.angelone.in/smartapi/forum/post/18960)
 
@@ -49,6 +49,8 @@ The user asked to check the real-order code for gaps in buying and selling. I re
 7. Update the order section in `CLAUDE.md`.
 
 The rules for when an order is real do not change.
+
+**As built (fixes 2 and 3):** a stuck sell is priced 5 % under the bid and re-priced every 2 seconds, also after a restart. A failed sell is sent again every 2 seconds for 2 minutes, then every 15 seconds until the market closes. "Flat" is believed only after two readings. Before any repeated sell, the order book is checked for an earlier sell that arrived late, so our own system does not sell twice (`double_sell_test.go`).
 
 ## For you to do (settings, no code)
 

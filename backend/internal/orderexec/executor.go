@@ -163,9 +163,11 @@ type OrderExecutor struct {
 	// via SetIntentPersister.
 	persistIntent func() error
 
-	// exitRetries counts automatic resends of a failed real exit per
-	// position key; see scheduleExitRetry.
-	exitRetries map[string]int
+	// exitRetries is the state of a failed real exit being sent again, per
+	// position key (exit_retry.go).
+	exitRetries map[string]*exitRetry
+	// marketOpen, when set, ends exit retries at the close.
+	marketOpen func() bool
 	// restored: real positions of a restored snapshot whose first new SELL
 	// still has to be checked at the broker (restored_exit.go).
 	restored map[string]bool
@@ -388,7 +390,7 @@ func NewOrderExecutor(cfg Config) *OrderExecutor {
 		inflight:       make(map[string]inflightBuy),
 		positionInst:   make(map[string]fnoInstrument),
 		entryOrders:    make(map[string]OrderRecord),
-		exitRetries:    make(map[string]int),
+		exitRetries:    make(map[string]*exitRetry),
 		live:           cfg.LiveOrders,
 		cb:             circuitbreaker.NewCircuitBreaker(cbMaxFailures, cbTimeout),
 		rl:             NewRateLimiter(rlMaxOrders, rlWindow),
@@ -972,7 +974,8 @@ func (oe *OrderExecutor) ExecuteSignal(sig model.Signal) {
 			log.Printf("%s ⏳ EXIT for %s deferred — BUY still settling; will be sent once it fills", prefix, posKey)
 			return
 		case realEntry && !live:
-			oe.alertf("EXIT for REAL position %s %s but no live broker session — position left OPEN, close manually", posKey, entry.Symbol)
+			oe.alertf("EXIT for REAL position %s %s but no live broker session — position left OPEN, retrying; close manually if it stays open", posKey, entry.Symbol)
+			oe.scheduleExitRetry(sig)
 			return
 		}
 		if !realEntry && sendReal {
@@ -1083,6 +1086,12 @@ func (oe *OrderExecutor) ExecuteSignal(sig model.Signal) {
 			return
 		}
 		qty = q
+	}
+	if isExit && realEntry && oe.exitFailedBefore(posKey) {
+		// An earlier SELL of this position failed or got lost: look for it
+		// at the broker first, like an automatic retry.
+		oe.retryExitLocked(sig, 0)
+		return
 	}
 	oe.executeReal(sig, posKey, direction, fnoToken, fnoSymbol, ltp, qty, idempotencyKey)
 }
@@ -1419,7 +1428,7 @@ func (oe *OrderExecutor) executeReal(sig model.Signal, posKey, direction, fnoTok
 			if isExit {
 				oe.updateEntry(posKey, func(r *OrderRecord) { r.ExitOrderID = "" })
 				oe.rearmStop(posKey)
-				oe.alertf("EXIT FAILED — %s position still OPEN at broker: %v", fnoSymbol, cbErr)
+				oe.exitAlertf(posKey, "EXIT FAILED — %s position still OPEN at broker, retrying: %v", fnoSymbol, cbErr)
 				oe.scheduleExitRetry(sig)
 			} else {
 				oe.dropEntry(sig)
@@ -1441,11 +1450,13 @@ func (oe *OrderExecutor) executeReal(sig model.Signal, posKey, direction, fnoTok
 		case perr != nil:
 			oe.updateEntry(posKey, func(r *OrderRecord) { r.ExitOrderID = "" })
 			oe.rearmStop(posKey)
-			oe.alertf("SELL %s rejected as flat but broker positions unreadable (%v) — %s kept OPEN with GTT protection; verify manually", fnoSymbol, perr, posKey)
+			oe.exitAlertf(posKey, "SELL %s rejected as flat but broker positions unreadable (%v) — %s kept OPEN, retrying", fnoSymbol, perr, posKey)
+			oe.scheduleExitRetry(sig)
 		case held != 0:
 			oe.updateEntry(posKey, func(r *OrderRecord) { r.ExitOrderID = "" })
 			oe.rearmStop(posKey)
-			oe.alertf("SELL %s rejected as flat but broker still holds %d — %s kept OPEN with GTT protection; close manually", fnoSymbol, held, posKey)
+			oe.exitAlertf(posKey, "SELL %s rejected as flat but broker still holds %d — %s kept OPEN, retrying", fnoSymbol, held, posKey)
+			oe.scheduleExitRetry(sig)
 		default:
 			// Closed at the exchange (GTT) at a price we don't know: book
 			// the exit at LTP so P&L doesn't carry a phantom open trade.
@@ -1477,7 +1488,7 @@ func (oe *OrderExecutor) executeReal(sig model.Signal, posKey, direction, fnoTok
 		oe.journalFill(key, orderID, fill, "fill-confirm")
 	}
 	if isExit {
-		oe.settleExit(sig, posKey, fnoSymbol, orderID, ltp, qty, fill, ferr)
+		oe.settleExit(sig, posKey, fnoSymbol, fnoToken, orderID, "NORMAL", ltp, qty, fill, ferr)
 		return
 	}
 	if ferr == nil && fill.Rejected() {
@@ -1540,7 +1551,7 @@ func (oe *OrderExecutor) fillOutcome(direction, symbol, orderID string, ltp int6
 // settleExit applies the inline fill result of a real exit order: closed,
 // ended without a fill (re-armed by applyExitResult), or still working
 // (followed in the background). Caller holds the position lock.
-func (oe *OrderExecutor) settleExit(sig model.Signal, posKey, fnoSymbol, orderID string, ltp, qty int64, fill fillResult, ferr error) {
+func (oe *OrderExecutor) settleExit(sig model.Signal, posKey, fnoSymbol, fnoToken, orderID, variety string, ltp, qty int64, fill fillResult, ferr error) {
 	prefix := oe.logPrefix()
 	if ferr == nil && fill.terminal() && fill.Status != "complete" {
 		oe.applyExitResult(sig, orderID, fill)
@@ -1566,6 +1577,7 @@ func (oe *OrderExecutor) settleExit(sig model.Signal, posKey, fnoSymbol, orderID
 	oe.pollOrderAsync(posKey, "SELL "+orderID, orderID, matchByID(orderID), func(_ string, f fillResult) {
 		oe.applyExitResult(sig, orderID, f)
 	}, nil)
+	oe.keepSellMoving(posKey, orderID, variety, fnoSymbol, fnoToken, qty)
 }
 
 // settleUnknown handles an order whose outcome could not be settled
@@ -1618,14 +1630,16 @@ func (oe *OrderExecutor) settleUnknown(sig model.Signal, posKey, direction, fnoT
 	}
 
 	oe.updateEntry(posKey, func(r *OrderRecord) { r.ExitOrderID = "tag:" + key })
-	oe.pollOrderAsync(posKey, "unknown SELL "+key, "", match, func(orderID string, f fillResult) {
+	oe.pollOrderAsync(posKey, "unknown SELL "+key, "", oe.adoptOpenSell(posKey, "tag:"+key, fnoSymbol, fnoToken, qty, match), func(orderID string, f fillResult) {
 		log.Printf("%s unknown SELL %s settled: orderID=%s status=%s", prefix, key, orderID, f.Status)
 		oe.applyExitResult(sig, orderID, f)
 	}, func() {
 		oe.ledgerApply(oms.Event{ClientOrderID: key, State: oms.StateAbsent, Reason: "not in order book", Source: "poll"})
 		oe.updateEntry(posKey, func(r *OrderRecord) { r.ExitOrderID = "" })
 		oe.rearmStop(posKey)
-		oe.alertf("unknown SELL %s never reached broker — %s position still OPEN, close manually", key, fnoSymbol)
+		oe.noteLostSell(posKey, key)
+		oe.exitAlertf(posKey, "unknown SELL %s never reached broker — %s position still OPEN, retrying", key, fnoSymbol)
+		oe.scheduleExitRetry(sig)
 	})
 }
 

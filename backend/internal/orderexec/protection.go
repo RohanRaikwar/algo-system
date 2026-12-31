@@ -39,11 +39,11 @@ func (oe *OrderExecutor) placeStop(posKey string, rec OrderRecord) string {
 		return ""
 	}
 	if rec.Price <= 0 || rec.Price-oe.cfg.FNOStopLossPaise <= 0 || rec.Quantity <= 0 {
-		oe.alertf("STOP not placed for %s: entry price %d / qty %d unusable — position has NO exchange-side stop", posKey, rec.Price, rec.Quantity)
+		oe.exitAlertf(posKey, "STOP not placed for %s: entry price %d / qty %d unusable — position has NO exchange-side stop", posKey, rec.Price, rec.Quantity)
 		return ""
 	}
 	if oe.brokerAPI() == nil {
-		oe.alertf("STOP not placed for %s: no broker session — position has NO exchange-side stop", posKey)
+		oe.exitAlertf(posKey, "STOP not placed for %s: no broker session — position has NO exchange-side stop", posKey)
 		return ""
 	}
 	trigger, limit := oe.stopLevels(rec)
@@ -90,7 +90,7 @@ func (oe *OrderExecutor) placeStop(posKey string, rec OrderRecord) string {
 	id, err := attempt.run()
 	oe.journalPlacement(tag, id, err, false)
 	if err != nil {
-		oe.alertf("STOP failed for %s %s: %v — position has NO exchange-side stop", posKey, rec.Symbol, err)
+		oe.exitAlertf(posKey, "STOP failed for %s %s: %v — position has NO exchange-side stop", posKey, rec.Symbol, err)
 		return ""
 	}
 	log.Printf("%s 🛡️  STOP placed: %s SELL %d trigger %s limit %s orderID=%s",
@@ -152,7 +152,7 @@ func (oe *OrderExecutor) cancelStopForExit(sig model.Signal, posKey string) stop
 		oe.updateEntry(posKey, func(r *OrderRecord) { r.SLOrderID = "" })
 		return stopGone
 	case err != nil || !f.terminal():
-		oe.alertf("stop %s for %s not confirmed cancelled (status %q, err %v) — exit held back to avoid selling twice; retrying",
+		oe.exitAlertf(posKey, "stop %s for %s not confirmed cancelled (status %q, err %v) — exit held back to avoid selling twice; retrying",
 			id, posKey, f.Status, err)
 		return stopUnknown
 	case f.Status == "complete":
@@ -341,6 +341,6 @@ func (oe *OrderExecutor) exitByStopModify(sig model.Signal, posKey, token, symbo
 	if ferr == nil {
 		oe.journalFill(key, id, fill, "fill-confirm")
 	}
-	oe.settleExit(sig, posKey, symbol, id, ltp, qty, fill, ferr)
+	oe.settleExit(sig, posKey, symbol, token, id, stopVariety, ltp, qty, fill, ferr)
 	return true
 }

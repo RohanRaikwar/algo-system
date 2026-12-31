@@ -24,6 +24,20 @@ func (q *risingQuotes) BidAsk(string, time.Time) (int64, int64, bool) {
 	return bid, ask, true
 }
 
+// vanishingQuotes knows a bid once, then nothing.
+type vanishingQuotes struct {
+	mu  sync.Mutex
+	bid int64
+}
+
+func (q *vanishingQuotes) BidAsk(string, time.Time) (int64, int64, bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	b := q.bid
+	q.bid = 0
+	return b, b + 10, b > 0
+}
+
 func chaseExecutor(t *testing.T, f *fakeAPI) *OrderExecutor {
 	t.Helper()
 	oe := liveExecutor(t, f)
@@ -109,14 +123,16 @@ func TestChase_EntryCapStopsChasing(t *testing.T) {
 	}
 }
 
-// An exit that will not fill as LIMIT ends as MARKET.
-func TestChase_ExitEndsAsMarket(t *testing.T) {
+// An exit with no known price is re-priced to MARKET at the end.
+func TestChase_ExitWithoutPriceEndsAsMarket(t *testing.T) {
 	f := &fakeAPI{autoStatus: "complete", autoAvg: 100.0}
 	oe := chaseExecutor(t, f)
 	oe.ExecuteSignal(realSig(model.ActionBuy))
 	f.mu.Lock()
 	f.autoStatus = "open"
 	f.mu.Unlock()
+	oe.SetQuoteSource(&vanishingQuotes{bid: 9990})
+	oe.UpdateLTP(model.Tick{Token: "111", Price: 0})
 	oe.ExecuteSignal(realSig(model.ActionExit))
 	m := f.modifies()
 	if len(m) == 0 || m[len(m)-1]["ordertype"] != "MARKET" {

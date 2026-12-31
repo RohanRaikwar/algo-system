@@ -13,7 +13,8 @@ import (
 //     bid − N ticks for a SELL), re-priced up to ChaseReprices times while
 //     it rests. A BUY that still has not filled is cancelled (any partial
 //     fill is kept) — and never chased more than ChaseMaxBps above its
-//     first price. A SELL ends as MARKET: an exit must happen.
+//     first price. A SELL ends 5 % under the bid and keeps following the
+//     price until it fills (exit_retry.go): an exit must happen.
 //   - ExecMarket ("market"): the legacy FNOOrderType (MARKET or LIMIT).
 const (
 	ExecChase  = "chase"
@@ -71,7 +72,7 @@ func (oe *OrderExecutor) orderPrice(direction, token string, ltp int64) int64 {
 }
 
 // awaitFill waits for a placed order's outcome: in chase mode it re-prices
-// a resting LIMIT, then cancels a BUY or turns a SELL into MARKET; else it
+// a resting LIMIT, then cancels a BUY or prices a SELL 5 % under the bid; else it
 // polls the book. A non-terminal result means it is still working (the
 // caller follows it in the background).
 // variety is the order's Angel variety (NORMAL, or STOPLOSS for a stop
@@ -117,11 +118,7 @@ func (oe *OrderExecutor) awaitFill(orderID, variety, direction, symbol, token st
 		}
 		return confirmFill(oe.readOrderBook, &oe.pushes, orderID, defaultFillPollDelays)
 	}
-	if err := oe.modifyOrder(orderID, variety, symbol, token, "MARKET", qty, 0); err != nil {
-		log.Printf("%s 🏃 chase SELL %s: switch to MARKET refused: %v", oe.logPrefix(), orderID, err)
-	} else {
-		log.Printf("%s 🏃 chase SELL %s: still open — switched to MARKET", oe.logPrefix(), orderID)
-	}
+	oe.forceSell(orderID, variety, symbol, token, qty, 0)
 	return confirmFill(oe.readOrderBook, &oe.pushes, orderID, defaultFillPollDelays)
 }
 

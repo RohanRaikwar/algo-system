@@ -280,6 +280,14 @@ func liveExecutor(t *testing.T, fake *fakeAPI) *OrderExecutor {
 		RLWindow:         time.Minute,
 	})
 	oe.lotSizeOf = func(string) (int64, error) { return 75, nil }
+	// Exit retries outlive a test: stop them, and let one in progress end,
+	// before the timing variables are put back.
+	t.Cleanup(func() {
+		oe.Shutdown()
+		kl := oe.keyLock(oe.positionKey(realSig(model.ActionExit)))
+		kl.Lock()
+		defer kl.Unlock()
+	})
 	oe.mu.Lock()
 	oe.api = fake
 	oe.live = true
